@@ -133,10 +133,7 @@
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
     return 'f' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 18);
   }
-  function isStorageMediaReference(value) {
-    return /^supabase-storage:\/\/knowledge-media\/[0-9a-f-]{36}\/[a-z0-9][a-z0-9._-]{0,159}$/i.test(String(value || ''));
-  }
-  async function uploadBlobToStorage(blob, mime, filename) {
+    async function uploadBlobToStorage(blob, mime, filename) {
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API，请检查 SDK 是否加载成功。');
     const safeMime = String(mime || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
