@@ -39,3 +39,22 @@ test('global motion honors reduced-motion preferences', () => {
   assert.match(css, /#modal-root \.modal\.is-closing/);
   assert.match(css, /#rich-media-lightbox\.is-closing/);
 });
+
+
+test('page entrances only run after an actual page change', () => {
+  assert.match(app, /let lastRenderedPage=null;/);
+  assert.match(app, /const pageChanged=lastRenderedPage!==ui\.page;/);
+  assert.match(app, /if\(pageChanged\)\{/);
+  assert.match(app, /main\.classList\.remove\('is-page-entering'\)/);
+  assert.match(css, /\.main\.is-page-entering>\.page-head/);
+  assert.match(css, /\.main\.is-page-entering \.knowledge-grid>\.note-card/);
+});
+
+test('knowledge cards can be filtered and are grouped by their category', () => {
+  assert.match(app, /function knowledgeCategoryName\(note\)/);
+  assert.match(app, /function renderKnowledgeNoteCard\(n\)/);
+  assert.match(app, /data-action="knowledge-filter"/);
+  assert.match(app, /knowledgeCategory:''/);
+  assert.match(app, /knowledge-category-section/);
+  assert.match(app, /按分类浏览/);
+});

@@ -1,6 +1,6 @@
 # 我的学习站 · My Learning Hub
 
-**当前版本：V20.4（全局动效与弹窗开合体验优化）**
+**当前版本：V20.5（知识库分类浏览与页面动效触发修复）**
 
 一个无需构建步骤的中文嵌入式学习工作台，可直接部署到 GitHub Pages。网站使用原生 HTML、CSS 和 JavaScript；本地数据保存在浏览器中，可选接入 Supabase Auth 与 PostgreSQL 实现跨设备同步。
 
@@ -115,6 +115,13 @@ python -m http.server 8000
 
 安全边界：SQL RPC 已撤销 `PUBLIC`、`anon` 和 `authenticated` 的执行权限，只允许 `service_role` 调用，并以调用者权限运行；Edge Function 再验证真实登录用户并检查 UUID 白名单。不要移除白名单校验或把 `service_role`/secret key 暴露给浏览器。若新增其他授权管理员，应将其 Auth UUID 加入 `USAGE_MONITOR_ALLOWED_USER_IDS`。
 
+### 知识库分类浏览与页面动效触发修复（V20.5）
+
+- **分类导航：** 「我的知识库」会根据现有知识卡片的分类动态生成筛选项，并显示每类卡片数量；选择分类后只显示对应卡片。
+- **分组浏览：** 默认「全部」视图按分类分组展示卡片，未填写分类的卡片统一归入「未分类」；分类名称和数量均来自当前工作区数据，不需要单独维护分类配置。
+- **旧数据兼容：** 不修改知识卡片的数据结构，也不触碰本地或 Supabase 中已保存的笔记内容；空分类仅在界面中显示为「未分类」。
+- **页面动效隔离：** 页面和卡片进场动画只在实际切换 `ui.page` 时触发。分类筛选、打开/关闭弹窗、编辑和其他同页重绘不会重新播放整页进场动画；按钮本身的按下反馈、弹窗和 Toast 等独立动效继续保留。
+
 ## 大型图片与附件说明（V19.2 历史行为）
 
 V19.2 曾移除应用自身设定的 768 KiB 单文件限制、1 MiB 内嵌媒体总量限制、约 2 MB Data URL 字符长度限制、图片 12,000 px 尺寸拦截，以及 12 MiB JSON 备份导入上限；当时图片和附件以 Base64 Data URL 存入工作区。
@@ -190,8 +197,9 @@ node --test tests/*.test.cjs
 | V20.2 | 删除模块、课程、课时或知识卡片时计算被移除的媒体引用，等待 10 秒撤销期结束后自动回收未再引用的 Storage 对象；加入设置页手动扫描/清理孤儿文件；清理时复核本机、云端和待撤销引用，只处理当前用户 UUID 目录并通过 Storage API 分批删除；同时保护撤销记录和未提交编辑中的附件。 |
 | V20.3 | 网站名称统一为「我的学习站」；附件上传界面增加真实字节进度、文件名和成功/失败状态提示，保留 Supabase Storage 私有对象存储与离线本地暂存机制。 |
 | V20.4 | 统一全局动画节奏；为弹窗加入真实退出动画、关闭后焦点恢复与快速重开保护；优化移动端侧栏、页面内容、卡片、图片 Lightbox 和 Toast 的进出场效果；全面尊重减少动态效果偏好。 |
+| V20.5 | 「我的知识库」增加动态分类筛选、分类数量和按类分组视图；页面/卡片进场动画改为仅在真正切换页面时触发，避免同页按钮操作反复播放整页动画。 |
 
 ---
 
 **项目类型：** 静态 HTML/CSS/JavaScript 应用，无构建步骤。  
-**当前发行版本：** V20.4 · Global Motion Polish + Supabase Storage Orphan Cleanup + Workspace Data Safety
+**当前发行版本：** V20.5 · Knowledge Library Categories + Page-Entry Motion Scoping + Supabase Storage Orphan Cleanup + Workspace Data Safety
