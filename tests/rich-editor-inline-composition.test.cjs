@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const app = require('./helpers/runtime-source.cjs').readApplicationSource();
 const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 
 const sanitizerStart = app.indexOf('function sanitizeKnowledgeHtml(');
@@ -40,12 +40,12 @@ test('inline normalization is idempotent and preserves size-bearing spans', () =
 });
 
 test('indent toolbar still invokes native undo-aware indent and marks only generated indent wrappers', () => {
-  const handler = app.slice(app.indexOf("document.addEventListener('click',function(e){const action=e.target.closest('[data-rich-action]')"));
-  assert.match(handler, /document\.execCommand\(btn\.dataset\.richCommand,false/);
-  assert.match(handler, /btn\.dataset\.richCommand==='indent'/);
-  assert.match(handler, /const markIndent=btn\.dataset\.richCommand==='indent'/);
-  assert.match(handler, /nativeIndent=.*block\.style\.borderStyle==='none'/);
-  assert.match(handler, /if\(nativeIndent\)block\.classList\.add\('rich-plain-indent'\)/);
+  const handler = fs.readFileSync(path.join(__dirname, '..', 'editor/rich-editor-controller.mjs'), 'utf8');
+  assert.match(handler, /document\.execCommand\(button\.dataset\.richCommand, false/);
+  assert.match(handler, /button\.dataset\.richCommand === 'indent'/);
+  assert.match(handler, /const markIndent = button\.dataset\.richCommand === 'indent'/);
+  assert.match(handler, /nativeIndent = \(block\.style\.borderStyle === 'none'/);
+  assert.match(handler, /if \(nativeIndent\) block\.classList\.add\('rich-plain-indent'\)/);
 });
 
 test('plain-indent presentation is distinct from semantic quote presentation', () => {

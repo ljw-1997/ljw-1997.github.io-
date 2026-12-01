@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const app = require('./helpers/runtime-source.cjs').readApplicationSource();
 const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 const sanitizerStart = app.indexOf('function sanitizeKnowledgeHtml(');
 const sanitizerEnd = app.indexOf('\nfunction knowledgeEditorHtml', sanitizerStart);
@@ -38,8 +38,8 @@ test('font-size toolbar reads the selected script run as its chosen base size', 
 
 test('superscript and subscript use the same explicit 5/6 glyph scale in editing and reading views', () => {
   for (const selector of [
-    '.rich-editor-surface sup,.knowledge-rich-content sup,.editable-lesson-body sup',
-    '.rich-editor-surface sub,.knowledge-rich-content sub,.editable-lesson-body sub',
+    '.rich-editor-surface sup,.knowledge-rich-content sup', '.knowledge-plain-body sup',
+    '.rich-editor-surface sub,.knowledge-rich-content sub', '.knowledge-plain-body sub',
   ]) {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const match = css.match(new RegExp(`${escaped}\\{([^}]*)\\}`));
@@ -56,12 +56,10 @@ test('quote styles are unchanged and only explicit native indent wrappers receiv
 });
 
 test('toolbar indentation marks only newly-created blockquotes, leaving pre-existing semantic quotes alone', () => {
-  const handlerStart = app.indexOf("document.addEventListener('click',function(e){const action=e.target.closest('[data-rich-action]')");
-  const handlerEnd = app.indexOf("document.addEventListener('change',function(e){\n const select=e.target.closest('[data-rich-select]')", handlerStart);
-  const handler = app.slice(handlerStart, handlerEnd);
-  assert.match(handler, /const markIndent=btn\.dataset\.richCommand==='indent'/);
-  assert.match(handler, /nativeIndent=.*block\.style\.borderStyle==='none'/);
-  assert.match(handler, /if\(nativeIndent\)block\.classList\.add\('rich-plain-indent'\)/);
+  const handler = fs.readFileSync(path.join(__dirname, '..', 'editor/rich-editor-controller.mjs'), 'utf8');
+  assert.match(handler, /const markIndent = button\.dataset\.richCommand === 'indent'/);
+  assert.match(handler, /nativeIndent = \(block\.style\.borderStyle === 'none'/);
+  assert.match(handler, /if \(nativeIndent\) block\.classList\.add\('rich-plain-indent'\)/);
 });
 
 test('paragraph alignment moves onto list and list items when Chromium repairs P/UL nesting', () => {

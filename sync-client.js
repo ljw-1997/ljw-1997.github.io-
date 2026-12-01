@@ -1475,3 +1475,6 @@
   // If config is supplied in sync-config.js, it is picked up automatically on page load.
   initialiseFromConfig().then(() => refreshUploadQueueStatus(true)).catch(() => {});
 })();
+
+// Executed as an ES module; the public compatibility API remains window.EmbeddedSync.
+export {};

@@ -2,10 +2,11 @@
 """Chromium matrix for every ordered pair of rich-editor tools and all standalone effects."""
 from pathlib import Path
 import json
+import os
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = (ROOT / 'app.js').read_text(encoding='utf-8')
+APP = (ROOT / 'views' / 'page-renderers.mjs').read_text(encoding='utf-8')
 CSS = (ROOT / 'styles.css').read_text(encoding='utf-8')
 start = APP.index('function sanitizeKnowledgeHtml(')
 end = APP.index('\nfunction knowledgeEditorHtml', start)
@@ -124,7 +125,10 @@ MATRIX_JS = r"""
 """
 
 with sync_playwright() as p:
-    browser=p.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox','--disable-dev-shm-usage'])
+    launch_options = {'headless': True, 'args': ['--no-sandbox', '--disable-dev-shm-usage']}
+    if os.environ.get('CHROMIUM_EXECUTABLE'):
+        launch_options['executable_path'] = os.environ['CHROMIUM_EXECUTABLE']
+    browser = p.chromium.launch(**launch_options)
     page=browser.new_page()
     page.set_content(f'<html><head><style>{CSS}</style></head><body><div id="editor" class="rich-editor-surface" contenteditable="true" style="font-size:16px"><p id="run">Alpha</p></div></body></html>')
     page.add_script_tag(content=SANITIZER+'\nwindow.auditSanitize=sanitizeKnowledgeHtml;')

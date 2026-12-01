@@ -5,8 +5,9 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+const app = require('./helpers/runtime-source.cjs').readApplicationSource();
 const media = fs.readFileSync(path.join(root, 'media-service.js'), 'utf8');
+const store = fs.readFileSync(path.join(root, 'core/workspace-store.mjs'), 'utf8');
 const sync = fs.readFileSync(path.join(root, 'sync-client.js'), 'utf8');
 const storageSql = fs.readFileSync(path.join(root, 'supabase/sql/storage-media.sql'), 'utf8');
 const rlsHtml = fs.readFileSync(path.join(root, 'supabase/tests/rls-smoke-test.html'), 'utf8');
@@ -15,7 +16,7 @@ const rlsJs = fs.readFileSync(path.join(root, 'supabase/tests/rls-smoke-test.js'
 test('tus-js-client is pinned and loaded before the sync client', () => {
   const supabaseSdk = html.indexOf('supabase-js@2.119.0');
   const tusSdk = html.indexOf('tus-js-client@4.3.1');
-  const syncClient = html.indexOf('src="./sync-client.js"');
+  const syncClient = html.indexOf("syncModule.src = './sync-client.js'");
   assert.ok(supabaseSdk >= 0 && tusSdk > supabaseSdk && syncClient > tusSdk);
   assert.match(sync, /TUS_THRESHOLD_BYTES\s*=\s*6\s*\*\s*1000\s*\*\s*1000/);
   assert.match(sync, /retryDelays:\s*\[0,\s*3000,\s*5000,\s*10000,\s*20000\]/);
@@ -56,10 +57,10 @@ test('Storage bucket enforces the free-plan 50 MB file ceiling and keeps per-use
 });
 
 test('browser local workspace detects stale tabs and pauses overwriting saves', () => {
-  assert.match(app, /new BroadcastChannel\('my-learning-hub-workspace-v1'\)/);
-  assert.match(app, /addEventListener\('storage'/);
+  assert.match(store, /new BroadcastChannelCtor\(broadcastName\)/);
+  assert.match(store, /addEventListener\?\.\('storage'/);
   assert.match(app, /persistWorkspaceSerialized\(serialized\)/);
-  assert.match(app, /current!==lastPersistedWorkspaceSerialized/);
+  assert.match(store, /current !== lastPersistedSerialized/);
   assert.match(app, /已阻止覆盖另一个标签页的新数据/);
   assert.match(app, /isWorkspaceStaleFromOtherTab/);
 });

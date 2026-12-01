@@ -1,9 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-
-const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const app = require('./helpers/runtime-source.cjs').readApplicationSource();
 const submitStart = app.indexOf("document.addEventListener('submit'");
 const submitEnd = app.indexOf("document.addEventListener('change'", submitStart);
 const submit = app.slice(submitStart, submitEnd);
@@ -16,19 +13,27 @@ function branch(start, end) {
   return submit.slice(i, j);
 }
 
-test('new lesson, course, record, resource and knowledge card rollback when local save fails', () => {
+test('new record, resource and knowledge card roll back when local save fails', () => {
   const cases = [
-    ["if(type==='lesson-create')", "if(type==='course-edit')", 'lessonBucket.pop()'],
-    ["if(type==='record')", "if(type==='course')", 'state.records.pop()'],
-    ["if(type==='course')", "if(type==='resource-edit')", 'state.customCourses.pop()'],
+    ["if(type==='record')", "if(type==='resource-edit')", 'state.records.pop()'],
     ["if(type==='resource')", "if(type==='note')", 'state.resources.pop()'],
     ["if(type==='note')", "if(type==='settings')", 'state.notes.pop()']
   ];
   for (const [start, end, rollback] of cases) {
     const source = branch(start, end);
     assert.match(source, /if\(!save\(\)\)/, `${start} must check persistence result`);
-    assert.ok(source.includes(rollback), `${start} must roll back its in-memory append`);
-    assert.ok(source.indexOf('if(!save())') < source.indexOf('renderApp()'), `${start} must not leave the form before persistence succeeds`);
+    assert.ok(source.includes(rollback), `${start} must roll back its append`);
+    assert.ok(source.indexOf('if(!save())') < source.indexOf('renderApp()'), `${start} must not render success before persistence`);
+  }
+});
+
+test('new and edited daily records keep a validated work/study/life domain and non-negative duration', () => {
+  const create = branch("if(type==='record')", "if(type==='resource-edit')");
+  const edit = branch("if(type==='record-edit')", "if(type==='record')");
+  for (const source of [create, edit]) {
+    assert.match(source, /\['work','study','life'\]\.includes\(val\('domain'\)\)/);
+    assert.match(source, /minutes:Math\.max\(0,Math\.min\(1440/);
+    assert.match(source, /if\(!save\(\)\)/);
   }
 });
 
@@ -38,16 +43,7 @@ test('profile settings roll back when local persistence fails', () => {
   assert.match(settings, /if\(!save\(\)\)\{state\.profileName=previousProfileName;return;\}/);
 });
 
-test('course completion toggles roll back when local persistence fails', () => {
-  const start = app.indexOf('function toggleLesson(');
-  const end = app.indexOf('\nfunction collectWorkspaceStorageMediaReferences', start);
-  const toggle = app.slice(start, end);
-  assert.match(toggle, /if\(!save\(\)\)/);
-  assert.match(toggle, /state\.completedLessons\.splice/);
-  assert.ok(toggle.indexOf('if(!save())') < toggle.indexOf('renderApp()'));
-});
-
-test('delete undo checks persistence and restores its pending undo record when saving fails', () => {
+test('delete undo checks persistence and restores pending undo state on failure', () => {
   const start = app.indexOf('function undoLastDelete(');
   const end = app.indexOf('\nfunction showToast', start);
   const undo = app.slice(start, end);
@@ -56,4 +52,8 @@ test('delete undo checks persistence and restores its pending undo record when s
   assert.match(undo, /state=previousState/);
   assert.match(undo, /pendingDeleteUndos\.splice/);
   assert.match(undo, /persistPendingDeleteUndos\(\)/);
+});
+
+test('legacy course, lesson and stage form submit handlers are absent', () => {
+  assert.doesNotMatch(submit, /type==='(?:lesson-create|course|course-edit|lesson-edit|stage-edit)'/);
 });

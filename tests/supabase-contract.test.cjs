@@ -6,7 +6,8 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const sql = fs.readFileSync(path.join(root, 'supabase/sql/workspace-schema.sql'), 'utf8');
 const sync = fs.readFileSync(path.join(root, 'sync-client.js'), 'utf8');
-const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+const app = require('./helpers/runtime-source.cjs').readApplicationSource();
+const store = fs.readFileSync(path.join(root, 'core/workspace-store.mjs'), 'utf8');
 
 test('workspace SQL defines the client contract', () => {
   assert.match(sql, /create table if not exists public\.embedded_learning_workspaces/i);
@@ -39,8 +40,11 @@ test('sync client retains revision compare-and-swap and per-user filtering', () 
 });
 
 test('recovery mode blocks save, cloud read-apply, and exposes original-data export', () => {
-  assert.match(app, /if\(workspaceRecovery\.active\)\{showToast\('本地数据处于恢复保护模式/);
-  assert.match(app, /normalizeWorkspaceState\(saved,true\)/);
+  assert.match(app, /if\(workspaceRecovery\.active\)\{showToast\('本地工作区处于恢复保护模式/);
+  assert.match(app, /normalizeWorkspaceState/);
+  assert.match(app, /workspaceStore\.load\(\{defaultState,normalize:normalizeWorkspaceState\}\)/);
+  assert.match(store, /normalize\(parsed, true\)/);
+  assert.doesNotMatch(store, /legacyTasks|legacyLearningPathEdits/);
   assert.match(app, /workspaceRecovery\.active&&typeof workspaceRecovery\.raw==='string'&&!workspaceRecovery\.originalExported/);
   assert.match(app, /recovery-export-original/);
   assert.match(app, /if\(workspaceRecovery\.active\)throw new Error\('本机工作区处于恢复保护模式/);
@@ -115,11 +119,11 @@ test('rich-media uploads save locally first and expose accessible local-save sta
   assert.match(app, /准备保存/);
 });
 
-test('V20.3 public site branding is renamed to 我的学习站', () => {
+test('V24.2 public site branding uses the short 拾序 identity', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(html, /<title>我的学习站 · 学习工作台<\/title>/);
-  assert.match(html, /aria-label="我的学习站"/);
-  assert.match(html, /<div class="brand-title">我的学习站<\/div>/);
-  assert.match(html, /<span>我的学习站<\/span>/);
-  assert.doesNotMatch(html, /嵌入式学习站|EMBEDDED LEARNING STATION/);
+  assert.match(html, /<title>拾序 · 个人工作台<\/title>/);
+  assert.match(html, /aria-label="拾序个人工作台"/);
+  assert.match(html, /<div class="brand-title">拾序<\/div>/);
+  assert.match(html, /<span>拾序<\/span>/);
+  assert.doesNotMatch(html, /我的工作学习生活站|我的学习站|学习总览|学习地图|EMBEDDED LEARNING STATION/);
 });

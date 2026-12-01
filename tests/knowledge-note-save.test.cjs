@@ -3,16 +3,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const app = require('./helpers/runtime-source.cjs').readApplicationSource();
 const submitStart = app.indexOf("document.addEventListener('submit'");
 const submitEnd = app.indexOf("document.addEventListener('change'", submitStart);
 assert.notEqual(submitStart, -1, 'form submit listener must exist');
 assert.notEqual(submitEnd, -1, 'form submit listener must have a boundary');
 const submitHandler = app.slice(submitStart, submitEnd);
 const editStart = submitHandler.indexOf("if(type==='note-edit')");
-const editEnd = submitHandler.indexOf("if(type==='lesson-create')", editStart);
+const editEnd = submitHandler.indexOf("if(type==='record-edit')", editStart);
 assert.notEqual(editStart, -1, 'note edit submit branch must exist');
-assert.notEqual(editEnd, -1, 'note edit branch must end before lesson creation');
+assert.notEqual(editEnd, -1, 'note edit branch must end before record editing');
 const noteEdit = submitHandler.slice(editStart, editEnd);
 
 test('note edit reads the current rich editor DOM instead of relying on a possibly stale FormData value', () => {
@@ -36,11 +36,8 @@ test('successful note edits only show completion after save returns true', () =>
   assert.match(noteEdit, /if\(!save\(\)\)[\s\S]*?ui\.noteMode='view'[\s\S]*?showToast\('知识卡片已更新'\)/);
 });
 
-test('other edit forms also preserve the editor when persistence fails', () => {
+test('record and resource edit forms preserve their current view when persistence fails', () => {
   const branches = [
-    ["if(type==='course-edit')", "if(type==='lesson-edit')"],
-    ["if(type==='lesson-edit')", "if(type==='stage-edit')"],
-    ["if(type==='stage-edit')", "if(type==='record-edit')"],
     ["if(type==='record-edit')", "if(type==='record')"],
     ["if(type==='resource-edit')", "if(type==='resource')"]
   ];
@@ -51,7 +48,7 @@ test('other edit forms also preserve the editor when persistence fails', () => {
     assert.notEqual(to, -1, `${end} boundary must exist`);
     const branch = submitHandler.slice(from, to);
     assert.match(branch, /if\(!save\(\)\)/, `${start} must check save result`);
-    assert.ok(branch.indexOf('if(!save())') < branch.indexOf('renderApp()'), `${start} must not render the success view before persistence`);
+    assert.ok(branch.indexOf('if(!save())') < branch.indexOf('renderApp()'), `${start} must not render success before persistence`);
   }
 });
 
@@ -111,7 +108,7 @@ test('failed localStorage writes do not clear pending delete undo state or notif
   const context = {
     workspaceRecovery: {active:false},
     STORAGE_KEY: 'embedded-lab-workspace-v1',
-    lastWorkspacePersistError: Object.assign(new Error('quota'),{name:'QuotaExceededError'}), workspaceStaleFromOtherTab: false,
+    workspaceStore: { getLastError: () => Object.assign(new Error('quota'),{name:'QuotaExceededError'}), isStale: () => false },
     persistWorkspaceSerialized(){events.push('write');return false;},
     preserveUndoOnNextSave: false,
     clearPendingDeleteUndo: () => events.push('clear-undo'),
@@ -137,7 +134,7 @@ test('pending delete undo state is cleared only after the localStorage write suc
   const context = {
     workspaceRecovery: {active:false},
     STORAGE_KEY: 'embedded-lab-workspace-v1',
-    lastWorkspacePersistError: null, workspaceStaleFromOtherTab: false,
+    workspaceStore: { getLastError: () => null, isStale: () => false },
     persistWorkspaceSerialized(){events.push('write');return true;},
     preserveUndoOnNextSave: false,
     clearPendingDeleteUndo: () => events.push('clear-undo'),

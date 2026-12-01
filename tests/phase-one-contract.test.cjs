@@ -5,17 +5,26 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+const app = require('./helpers/runtime-source.cjs').readApplicationSource();
 const sync = fs.readFileSync(path.join(root, 'sync-client.js'), 'utf8');
 const media = fs.readFileSync(path.join(root, 'media-service.js'), 'utf8');
 const backup = fs.readFileSync(path.join(root, 'backup-service.js'), 'utf8');
 const migrations = fs.readFileSync(path.join(root, 'workspace-migrations.js'), 'utf8');
 
-test('phase 1 services load before the application and cloud sync', () => {
-  const names = ['workspace-schema.js', 'workspace-migrations.js', 'media-service.js', 'backup-service.js', 'app.js', 'sync-client.js'];
-  const positions = names.map(name => html.indexOf(`src="./${name}"`));
+test('phase 1 services are imported before the application bootstrap and cloud sync module', () => {
+  const imports = [
+    "import './workspace-schema.js'",
+    "import './workspace-migrations.js'",
+    "import './media-service.js'",
+    "import './backup-service.js'"
+  ];
+  const positions = imports.map(reference => app.indexOf(reference));
   assert.ok(positions.every(position => position >= 0));
   assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
+  const appModule = html.indexOf("appModule.src = './app.js'");
+  const appLoaded = html.indexOf('appModule.onload = () =>');
+  const syncModule = html.indexOf("syncModule.src = './sync-client.js'");
+  assert.ok(appModule >= 0 && appLoaded > appModule && syncModule > appLoaded);
 });
 
 test('legacy Base64 migration is awaited before rendering and cloud initialization', () => {
@@ -59,6 +68,7 @@ test('full backup validates manifest, workspace and media hashes before restore'
 
 test('schema migrations are registered one version at a time and reject future versions', () => {
   assert.match(migrations, /const migrations = Object\.freeze/);
-  assert.match(migrations, /const expectedVersion = version \+ 1/);
-  assert.match(migrations, /高于当前程序支持的版本/);
+  assert.match(migrations, /while \(version < CURRENT_VERSION\)/);
+  assert.match(migrations, /const step = migrations\[version\]/);
+  assert.match(migrations, /高于当前程序支持的/);
 });

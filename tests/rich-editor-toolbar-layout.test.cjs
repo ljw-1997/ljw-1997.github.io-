@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
-const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+const app = require('./helpers/runtime-source.cjs').readApplicationSource();
 
 test('compact toolbar flattens both toolbar rows into one horizontal strip', () => {
   assert.match(css, /rich-editor-toolbar\.is-compact\s+\.rich-toolbar-groups\s*\{[^}]*flex-direction:row!important/s);

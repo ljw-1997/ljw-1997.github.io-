@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const app = require('./helpers/runtime-source.cjs').readApplicationSource();
 const sanitizerStart = app.indexOf('function sanitizeKnowledgeHtml(');
 const sanitizerEnd = app.indexOf('\nfunction knowledgeEditorHtml', sanitizerStart);
 assert.notEqual(sanitizerStart, -1, 'rich HTML sanitizer must exist');
