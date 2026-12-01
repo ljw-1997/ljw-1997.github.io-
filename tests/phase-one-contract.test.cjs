@@ -21,7 +21,7 @@ test('phase 1 services load before the application and cloud sync', () => {
 test('legacy Base64 migration is awaited before rendering and cloud initialization', () => {
   assert.match(app, /const localMediaReady=initializeLocalMediaMigration\(\)/);
   assert.match(app, /EmbeddedLearningApp\.whenReady=localMediaReady/);
-  assert.match(app, /localStorage\.setItem\(STORAGE_KEY,serialized\);\s*state=migrated/s);
+  assert.match(app, /persistWorkspaceSerialized\(serialized\)\)throw new Error[\s\S]{0,240}state=migrated/s);
   assert.match(sync, /appApi\.whenReady[\s\S]{0,100}await appApi\.whenReady/);
 });
 

@@ -3,8 +3,9 @@
   'use strict';
 
   const DB_NAME = 'my-learning-hub-media';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const STORE = 'media';
+  const QUEUE_STORE = 'uploadQueue';
   const REF_PREFIX = 'indexeddb-media://';
   let dbPromise = null;
   const objectUrlCache = new Map();
@@ -43,6 +44,13 @@
           const store = db.createObjectStore(STORE, { keyPath: 'id' });
           store.createIndex('byHash', 'sha256', { unique: false });
           store.createIndex('byCreatedAt', 'createdAt', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(QUEUE_STORE)) {
+          const queue = db.createObjectStore(QUEUE_STORE, { keyPath: 'id' });
+          queue.createIndex('byUser', 'userId', { unique: false });
+          queue.createIndex('byStatus', 'status', { unique: false });
+          queue.createIndex('byUpdatedAt', 'updatedAt', { unique: false });
+          queue.createIndex('byUserStatus', ['userId', 'status'], { unique: false });
         }
       };
       request.onsuccess = () => {
@@ -245,6 +253,106 @@
     return { state: migrated, changed, migratedCount: staged.length, bytes };
   }
 
+
+  function normaliseUploadTask(task) {
+    if (!task || typeof task !== 'object' || !task.id || !task.userId || !task.reference) {
+      throw new TypeError('上传队列任务缺少必要字段。');
+    }
+    const allowed = new Set(['pending', 'uploading', 'failed', 'completed']);
+    const status = allowed.has(task.status) ? task.status : 'pending';
+    const now = new Date().toISOString();
+    return {
+      ...task,
+      id: String(task.id),
+      userId: String(task.userId),
+      mediaId: String(task.mediaId || ''),
+      reference: String(task.reference),
+      objectPath: String(task.objectPath || ''),
+      name: String(task.name || 'media').slice(0, 180),
+      mime: normalizeMime(task.mime),
+      size: Math.max(0, Number(task.size) || 0),
+      sha256: String(task.sha256 || ''),
+      status,
+      progress: Math.max(0, Math.min(100, Number(task.progress) || 0)),
+      uploadedBytes: Math.max(0, Number(task.uploadedBytes) || 0),
+      totalBytes: Math.max(0, Number(task.totalBytes) || Number(task.size) || 0),
+      retryCount: Math.max(0, Number(task.retryCount) || 0),
+      lastError: String(task.lastError || '').slice(0, 1000),
+      tusFingerprint: String(task.tusFingerprint || ''),
+      tusUploadUrl: String(task.tusUploadUrl || ''),
+      createdAt: String(task.createdAt || now),
+      updatedAt: now,
+      completedAt: task.completedAt || null
+    };
+  }
+
+  async function putUploadTask(task) {
+    const record = normaliseUploadTask(task);
+    const db = await openDatabase();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(QUEUE_STORE, 'readwrite');
+      tx.objectStore(QUEUE_STORE).put(record);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error('保存上传队列失败。'));
+      tx.onabort = () => reject(tx.error || new Error('上传队列事务已中止。'));
+    });
+    return record;
+  }
+
+  async function getUploadTask(id) {
+    const db = await openDatabase();
+    return new Promise((resolve, reject) => {
+      const request = db.transaction(QUEUE_STORE, 'readonly').objectStore(QUEUE_STORE).get(String(id));
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error || new Error('读取上传队列失败。'));
+    });
+  }
+
+  async function updateUploadTask(id, patch) {
+    const db = await openDatabase();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(QUEUE_STORE, 'readwrite');
+      const store = tx.objectStore(QUEUE_STORE);
+      const request = store.get(String(id));
+      let updated = null;
+      request.onsuccess = () => {
+        if (!request.result) { tx.abort(); return; }
+        updated = normaliseUploadTask({ ...request.result, ...(patch || {}), id: request.result.id, userId: request.result.userId, reference: request.result.reference });
+        // Preserve creation time while advancing the update timestamp.
+        updated.createdAt = request.result.createdAt;
+        store.put(updated);
+      };
+      request.onerror = () => reject(request.error || new Error('读取待更新的上传任务失败。'));
+      tx.oncomplete = () => resolve(updated);
+      tx.onerror = () => reject(tx.error || new Error('更新上传队列失败。'));
+      tx.onabort = () => resolve(null);
+    });
+  }
+
+  async function listUploadTasks(filter = {}) {
+    const db = await openDatabase();
+    const all = await new Promise((resolve, reject) => {
+      const request = db.transaction(QUEUE_STORE, 'readonly').objectStore(QUEUE_STORE).getAll();
+      request.onsuccess = () => resolve(request.result || []);
+      request.onerror = () => reject(request.error || new Error('枚举上传队列失败。'));
+    });
+    return all.filter(task => (!filter.userId || task.userId === String(filter.userId)) &&
+      (!filter.status || task.status === filter.status) &&
+      (!filter.excludeCompleted || task.status !== 'completed'))
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  }
+
+  async function removeUploadTask(id) {
+    const db = await openDatabase();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(QUEUE_STORE, 'readwrite');
+      tx.objectStore(QUEUE_STORE).delete(String(id));
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error('删除上传任务失败。'));
+      tx.onabort = () => reject(tx.error || new Error('删除上传任务事务已中止。'));
+    });
+  }
+
   async function estimate() {
     try {
       const estimateValue = root.navigator && root.navigator.storage && root.navigator.storage.estimate
@@ -254,9 +362,10 @@
   }
 
   const localAdapter = Object.freeze({
-    DB_NAME, REF_PREFIX, makeId, referenceFor, idFromReference, openDatabase,
+    DB_NAME, DB_VERSION, STORE, QUEUE_STORE, REF_PREFIX, makeId, referenceFor, idFromReference, openDatabase,
     put, putMany, get, getByReference, getBlob, resolveUrl, list, remove,
-    digest, dataUrlToBlob, migrateInlineDataUrls, estimate
+    digest, dataUrlToBlob, migrateInlineDataUrls, estimate,
+    putUploadTask, getUploadTask, updateUploadTask, listUploadTasks, removeUploadTask
   });
   const mediaService = Object.freeze({
     put,
@@ -266,6 +375,7 @@
     getBlob,
     migrateInlineDataUrls,
     estimate,
+    putUploadTask, getUploadTask, updateUploadTask, listUploadTasks, removeUploadTask,
     async getMedia(reference) {
       const value = String(reference || '');
       if (value.startsWith(REF_PREFIX)) return getByReference(value);

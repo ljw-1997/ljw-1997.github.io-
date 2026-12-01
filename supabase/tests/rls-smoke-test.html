@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My Learning Hub · Supabase RLS 验收</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#1e293b;background:#f4f7f5}
+    *{box-sizing:border-box}body{margin:0;padding:24px}.shell{max-width:920px;margin:0 auto;background:white;border:1px solid #dce5df;border-radius:18px;padding:24px;box-shadow:0 12px 40px #163c2410}
+    h1{font-size:24px;margin:0 0 8px}p{line-height:1.65;color:#526158}.warning{background:#fff7e7;border:1px solid #f0d9a4;padding:12px 14px;border-radius:12px;color:#684b17}
+    form{display:grid;grid-template-columns:1fr 1fr;gap:14px}.field{display:flex;flex-direction:column;gap:6px}.field.full{grid-column:1/-1}label{font-weight:650;font-size:13px}input{border:1px solid #cbd5ce;border-radius:9px;padding:11px;font:inherit;min-width:0}button{border:0;border-radius:9px;padding:12px 18px;background:#1e5135;color:white;font:inherit;font-weight:700;cursor:pointer}button:disabled{opacity:.55;cursor:wait}.actions{grid-column:1/-1;display:flex;gap:10px;align-items:center;flex-wrap:wrap}.small{font-size:12px;color:#68786f}
+    #results{list-style:none;padding:0;margin:20px 0 0;display:grid;gap:8px}.result{display:grid;grid-template-columns:26px 1fr;gap:8px;padding:11px;border-radius:10px;background:#f7faf8}.result.pass{background:#eef8f0}.result.fail{background:#fff0ef}.result.skip{background:#f6f7f8}.state{font-weight:800}.detail{font-size:12px;color:#5f6c64;margin-top:3px;overflow-wrap:anywhere}.status{font-weight:700;margin-top:16px}
+    @media(max-width:650px){body{padding:12px}.shell{padding:18px}form{grid-template-columns:1fr}.field.full,.actions{grid-column:auto}}
+  </style>
+</head>
+<body>
+<main class="shell">
+  <h1>Supabase 双账号 RLS 验收</h1>
+  <p>使用两个专门创建的临时测试账号，验证工作区与私有 Storage 的用户隔离。测试不会把密码写入 localStorage、Cookie 或文件；凭据只在当前页面内存中使用。</p>
+  <div class="warning"><strong>重要：</strong>请勿使用含真实学习资料的主账号。测试会在账号 A 的 Storage 目录创建临时探针文件，并在结束时尝试清理；若清理失败，请按结果中的对象路径手动删除。请确保两个账号属于同一个 Supabase 项目。</div>
+  <form id="rls-form" autocomplete="off">
+    <div class="field full"><label for="project-url">Supabase Project URL</label><input id="project-url" type="url" required placeholder="https://your-project.supabase.co"></div>
+    <div class="field full"><label for="publishable-key">Publishable key / anon key</label><input id="publishable-key" type="text" required autocomplete="off" placeholder="sb_publishable_… 或旧版 anon key"></div>
+    <div class="field"><label for="a-email">测试账号 A 邮箱</label><input id="a-email" type="email" required autocomplete="off"></div>
+    <div class="field"><label for="a-password">测试账号 A 密码</label><input id="a-password" type="password" required autocomplete="new-password"></div>
+    <div class="field"><label for="b-email">测试账号 B 邮箱</label><input id="b-email" type="email" required autocomplete="off"></div>
+    <div class="field"><label for="b-password">测试账号 B 密码</label><input id="b-password" type="password" required autocomplete="new-password"></div>
+    <div class="actions"><button id="run" type="submit">运行 RLS 验收</button><span class="small">测试项目：工作区读/更新隔离、Storage 读/列出/上传/覆盖/删除隔离。</span></div>
+  </form>
+  <div id="summary" class="status" role="status" aria-live="polite">尚未运行。</div>
+  <ul id="results" aria-live="polite"></ul>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0"></script>
+<script src="./rls-smoke-test.js"></script>
+</body>
+</html>

@@ -111,6 +111,8 @@ test('failed localStorage writes do not clear pending delete undo state or notif
   const context = {
     workspaceRecovery: {active:false},
     STORAGE_KEY: 'embedded-lab-workspace-v1',
+    lastWorkspacePersistError: Object.assign(new Error('quota'),{name:'QuotaExceededError'}), workspaceStaleFromOtherTab: false,
+    persistWorkspaceSerialized(){events.push('write');return false;},
     preserveUndoOnNextSave: false,
     clearPendingDeleteUndo: () => events.push('clear-undo'),
     state: {notes:[]},
@@ -135,6 +137,8 @@ test('pending delete undo state is cleared only after the localStorage write suc
   const context = {
     workspaceRecovery: {active:false},
     STORAGE_KEY: 'embedded-lab-workspace-v1',
+    lastWorkspacePersistError: null, workspaceStaleFromOtherTab: false,
+    persistWorkspaceSerialized(){events.push('write');return true;},
     preserveUndoOnNextSave: false,
     clearPendingDeleteUndo: () => events.push('clear-undo'),
     state: {notes:[]},

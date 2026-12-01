@@ -1,4 +1,4 @@
-# V21.0 工程回归测试
+# V22.0 工程回归测试
 
 本目录使用 Node.js 内置测试运行器，不需要安装 npm 依赖：
 
@@ -6,9 +6,9 @@
 node --test tests/*.test.cjs
 ```
 
-V21.0 当前回归套件共 172 项测试（以 `node --test tests/*.test.cjs` 的实际输出为准）。测试覆盖工作区 Schema 与 v1→v4 逐版本迁移、本地损坏恢复保护、IndexedDB 媒体 Blob 存储、旧 Base64 写入后切换、云端/本地媒体引用分离、完整 ZIP manifest/CRC32/SHA-256 校验与恢复保护、Supabase SQL/RLS 契约及 revision compare-and-swap 同步条件。
+V22.0 当前回归套件共 183 项测试（以 `node --test tests/*.test.cjs` 的实际输出为准）。测试覆盖工作区 Schema 与 v1→v4 逐版本迁移、本地损坏恢复保护、IndexedDB 媒体 Blob 存储、旧 Base64 写入后切换、云端/本地媒体引用分离、完整 ZIP manifest/CRC32/SHA-256 校验与恢复保护、Supabase SQL/RLS 契约及 revision compare-and-swap 同步条件。
 
-V20.3 覆盖了真实字节上传进度回调、可访问进度 UI 和「我的学习站」品牌文案。V20.4 新增动效契约检查，覆盖弹窗关闭过渡与快速重开保护、移动端侧栏、Toast、图片预览和减少动态效果偏好。这些是无需真实 Supabase 项目的静态/单元级检查，不替代浏览器端交互测试、真实账号 RLS 验证或两台设备的端到端同步测试。RLS 手工检查步骤见 `supabase/tests/workspace-rls-smoke-test.sql`。
+V20.3 覆盖了真实字节上传进度回调、可访问进度 UI 和「我的学习站」品牌文案。V20.4 新增动效契约检查，覆盖弹窗关闭过渡与快速重开保护、移动端侧栏、Toast、图片预览和减少动态效果偏好。这些是无需真实 Supabase 项目的静态/单元级检查，不替代浏览器端交互测试、真实账号 RLS 验证或两台设备的端到端同步测试。基础 SQL RLS 检查见 `supabase/tests/workspace-rls-smoke-test.sql`；第二阶段双账号浏览器验收见 `supabase/tests/rls-smoke-test.html`。
 
 - `motion-polish.test.cjs`：弹窗开合、快速重开、侧栏、Toast、图片预览和减少动态效果偏好的动效契约检查。
 
@@ -51,3 +51,8 @@ V21.0 新增第一阶段数据保护测试：`media-service.test.cjs` 覆盖 Ind
 
 
 V21.0 第一阶段实现边界：本目录的 Node 测试验证媒体服务、迁移顺序、ZIP 二进制解析/校验和本地/云端引用契约；Chromium 富文本测试验证编辑器回归。当前自动化测试不代表真实 Supabase Auth/RLS、真实网络中断、跨设备云同步和完整应用启动/恢复流程已经端到端验收。
+
+
+V22.0 第二阶段新增同步可靠性契约测试：`phase-two-contract.test.cjs` 检查固定版本 TUS 客户端加载顺序、6 MB 上传分流与 6 MiB 分块、TUS fingerprint/URL 持久化、IndexedDB 上传队列、失败状态与手动/自动重试、50 MB Storage 上限、多标签页陈旧写入拦截、Web Locks 与 revision compare-and-swap、首次迁移中断后的队列恢复，以及双账号 RLS 浏览器验收页的凭据处理和跨用户隔离检查。
+
+第二阶段真实 RLS 验收入口为 `supabase/tests/rls-smoke-test.html`。需要在部署后的 HTTPS 页面中使用两个专门的临时 Supabase Auth 测试账号；两个账号应先分别登录主应用并各自创建云端工作区行。验收页凭据只保存在当前页面内存中，测试完成后清空密码输入框；测试会在 A 账号目录写入临时探针文件并尝试清理。静态契约测试不代表已连接真实 Supabase 项目，Storage RLS/网络中断/多标签页竞争仍需在线上环境验收。

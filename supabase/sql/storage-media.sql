@@ -9,7 +9,7 @@ values (
   'knowledge-media',
   'knowledge-media',
   false,
-  null,
+  50000000, -- Supabase Free plan maximum per-file size: 50 MB.
   array[
     'image/png',
     'image/jpeg',
@@ -37,7 +37,7 @@ on conflict (id) do update
 set
   name = excluded.name,
   public = false,
-  file_size_limit = null,
+  file_size_limit = 50000000,
   allowed_mime_types = excluded.allowed_mime_types;
 
 drop policy if exists "knowledge_media_read_own" on storage.objects;

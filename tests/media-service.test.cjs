@@ -3,18 +3,31 @@ const assert = require('node:assert/strict');
 const media = require('../media-service.js');
 
 function fakeIndexedDb() {
-  const records = new Map();
-  const store = {
-    put(value) { records.set(value.id, value); },
-    get(id) { const request = {}; queueMicrotask(() => { request.result = records.get(id) || null; request.onsuccess?.(); }); return request; },
-    delete(id) { records.delete(id); },
-    getAll() { const request = {}; queueMicrotask(() => { request.result = Array.from(records.values()); request.onsuccess?.(); }); return request; }
-  };
+  const stores = new Map();
+  function makeStore(name) {
+    const records = new Map();
+    const value = {
+      records,
+      createIndex() {},
+      put(record) { records.set(record.id, record); },
+      get(id) { const request = {}; queueMicrotask(() => { request.result = records.get(id) || null; request.onsuccess?.(); }); return request; },
+      delete(id) { records.delete(id); },
+      getAll() { const request = {}; queueMicrotask(() => { request.result = Array.from(records.values()); request.onsuccess?.(); }); return request; }
+    };
+    stores.set(name, value);
+    return value;
+  }
   const db = {
-    objectStoreNames: { contains: () => true },
-    transaction() {
+    objectStoreNames: { contains: name => stores.has(name) },
+    createObjectStore(name) { return makeStore(name); },
+    transaction(name) {
+      const requested = Array.isArray(name) ? name : [name];
       const tx = {
-        objectStore: () => store,
+        objectStore(storeName) {
+          if (!requested.includes(storeName)) throw new Error('store not in transaction: ' + storeName);
+          return stores.get(storeName);
+        },
+        abort() { queueMicrotask(() => this._onabort?.()); },
         set oncomplete(fn) { this._oncomplete = fn; queueMicrotask(() => this._oncomplete?.()); },
         set onerror(fn) { this._onerror = fn; },
         set onabort(fn) { this._onabort = fn; }
@@ -24,10 +37,15 @@ function fakeIndexedDb() {
     close() {}
   };
   return {
-    records,
+    stores,
+    records: stores.get('media') && stores.get('media').records,
     open() {
       const request = {};
-      queueMicrotask(() => { request.result = db; request.onsuccess?.(); });
+      queueMicrotask(() => {
+        request.result = db;
+        request.onupgradeneeded?.({ target: { result: db } });
+        request.onsuccess?.();
+      });
       return request;
     }
   };
@@ -107,6 +125,36 @@ test('failed IndexedDB batch write rejects migration without returning rewritten
   try {
     await assert.rejects(isolatedMedia.migrateInlineDataUrls(original), /simulated quota failure/);
     assert.match(original.notes[0].content, /data:image\/png;base64/);
+  } finally {
+    globalThis.indexedDB = previous;
+  }
+});
+
+
+test('IndexedDB v2 persists upload tasks and supports per-user retry filtering', async () => {
+  const previous = globalThis.indexedDB;
+  const modulePath = require.resolve('../media-service.js');
+  delete require.cache[modulePath];
+  const isolatedMedia = require('../media-service.js');
+  const fake = fakeIndexedDb();
+  globalThis.indexedDB = { open: fake.open };
+  try {
+    assert.equal(isolatedMedia.DB_VERSION, 2);
+    assert.equal(isolatedMedia.QUEUE_STORE, 'uploadQueue');
+    const task = await isolatedMedia.putUploadTask({
+      id: 'task-a', userId: 'user-a', mediaId: 'media-a',
+      reference: isolatedMedia.referenceFor('media-a'), objectPath: 'user-a/media-hash.pdf',
+      name: 'reference.pdf', mime: 'application/pdf', size: 1234, sha256: 'hash-a', status: 'pending'
+    });
+    assert.equal(task.status, 'pending');
+    await isolatedMedia.updateUploadTask('task-a', { status: 'failed', retryCount: 1, lastError: 'network' });
+    const failed = await isolatedMedia.getUploadTask('task-a');
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.retryCount, 1);
+    assert.equal((await isolatedMedia.listUploadTasks({ userId: 'user-a', status: 'failed' })).length, 1);
+    assert.equal((await isolatedMedia.listUploadTasks({ userId: 'user-b' })).length, 0);
+    await isolatedMedia.removeUploadTask('task-a');
+    assert.equal(await isolatedMedia.getUploadTask('task-a'), null);
   } finally {
     globalThis.indexedDB = previous;
   }

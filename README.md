@@ -1,6 +1,6 @@
 # 我的学习站 · My Learning Hub
 
-**当前版本：V21.0（四步走优化 · 第一阶段数据保护）**
+**当前版本：V22.0（四步走优化 · 第二阶段同步可靠性）**
 
 一个无需构建步骤的中文嵌入式学习工作台，可直接部署到 GitHub Pages。网站使用原生 HTML、CSS 和 JavaScript；工作区数据保存在浏览器 localStorage，图片和附件 Blob 独立保存在 IndexedDB；可选接入 Supabase Auth、PostgreSQL 与 Storage 实现跨设备同步。
 
@@ -30,7 +30,7 @@
 | `media-service.js` | IndexedDB 媒体 Blob 存储与统一媒体服务入口 |
 | `backup-service.js` | 完整 ZIP 备份、CRC32 与 SHA-256 校验 |
 | `sync-config.js` | Supabase 公共连接配置，可留空 |
-| `sync-client.js` | Supabase 登录、云端保存/恢复、冲突处理、媒体对象管理和 Storage 孤儿清理 |
+| `sync-client.js` | Supabase 登录、云端保存/恢复、revision 冲突保护、TUS/标准媒体上传、持久化队列和 Storage 管理 |
 | `.nojekyll` | GitHub Pages 静态文件发布标记 |
 | `supabase/` | 工作区建表/RLS/Realtime SQL、Storage Bucket 与对象 RLS SQL、容量监控 SQL、`functions/usage-monitor/index.ts` Edge Function 源码、部署配置与安全检查（需部署到 Supabase） |
 | `tests/` | Node.js 内置自动化回归测试，无需安装额外依赖 |
@@ -38,6 +38,8 @@
 | `docs/代码残留与无用代码审计-V20.22.md` | V20.22 代码残留审计基线；不参与运行时加载 |
 | `docs/代码清理记录-V20.23.md` | V20.23 CSS 历史残留清理范围、变更与验证记录；不参与运行时加载 |
 | `docs/四步走优化-第一阶段实施记录-V21.0.md` | 第一阶段数据保护实现、迁移/备份行为、测试结果与限制；不参与运行时加载 |
+| `docs/四步走优化-第二阶段实施记录-V22.0.md` | 第二阶段上传续传、持久化队列、多标签页协调、RLS 验收步骤与测试边界；不参与运行时加载 |
+| `supabase/tests/rls-smoke-test.html` | 双 Auth 测试账号的浏览器 RLS 烟雾测试入口；仅使用临时测试账号 |
 | `README.md` | 使用说明与版本迭代记录 |
 
 部署步骤：
@@ -68,6 +70,17 @@ python -m http.server 8000
 `workspace-schema.sql` 与 `storage-media.sql` 是随包提供的 Supabase 初始化脚本。对于已经有数据的现有项目，执行前应先做数据库备份；前者创建/升级工作区表并配置 RLS/Realtime，后者创建私有媒体 Bucket 并配置每用户对象权限。不要把 `service_role` 或 `sb_secret_...` 密钥写入前端代码、`sync-config.js` 或公开仓库；前端只能使用公开的 publishable/anon key。
 
 如需让新设备自动获得连接地址，可在部署前将默认 Project URL 和公开 publishable key 填入 `sync-config.js`。若留空，则每台设备都可以在网站设置页单独配置。
+
+### V22.0 同步可靠性升级
+
+- **分流上传：** 6 MB 及以下附件继续使用标准 Storage 上传；大于 6 MB 的附件使用固定版本 `tus-js-client` 进行 TUS Resumable Upload，分块大小为 6 MiB。TUS 上传 URL 与 fingerprint 保存在本地 IndexedDB 上传队列，页面刷新或网络中断后可以继续尝试续传；过期/失效会话（HTTP 404/410）会重新创建，原始本地 Blob 不会被删除。
+- **上传队列：** 每项任务记录用户 ID、媒体 ID、对象路径、SHA-256、MIME、大小、进度、重试次数、错误信息和 TUS 上传 URL。登录初始化、网络恢复时会自动重试；设置页可手动重试失败/待处理任务。只有上传成功才标记为 completed。
+- **幂等路径：** 对象路径由当前用户 ID、媒体 SHA-256 和 MIME 扩展名组成，并启用 Storage upsert；重复同步优先复用同一队列任务和账号级媒体映射，减少重复上传。
+- **文件上限：** 工程按 Supabase Free 单文件 50 MB 的上限拒绝更大的云端附件；超过限制的文件仍保留在本机 IndexedDB。`storage-media.sql` 会将 `knowledge-media` Bucket 的 `file_size_limit` 设置为 50,000,000 bytes（50 MB）。若项目在 Dashboard 中设置了更低的全局限制，应以更低限制为准。
+- **多标签页：** `BroadcastChannel` 和 `storage` 事件用于通知其他标签页工作区已变化；发现当前页的内存版本过期后会阻止覆盖写入，并提示用户复制未保存内容后刷新。浏览器支持 Web Locks 时，云端工作区写入及同媒体上传会使用互斥锁；不支持时仍使用 revision compare-and-swap 与陈旧版本检测。此机制不是 localStorage 的跨标签页事务。
+- **双账号 RLS 验收：** 部署后访问 `supabase/tests/rls-smoke-test.html`，用两个专门的临时账号检查工作区 SELECT/UPDATE 隔离，以及 Storage 自身访问和跨用户下载、列出、上传、覆盖、删除隔离。两个测试账号应先分别登录应用并建立云端工作区行，否则工作区跨用户 SELECT 会显示 skip；不要使用保存真实资料的主账号。
+
+**现有 Supabase 项目升级：** V22.0 不改变工作区表结构，不需要重跑 `workspace-schema.sql`。建议先导出完整 ZIP，再在 Supabase Dashboard → SQL Editor 重新运行 `supabase/sql/storage-media.sql`，使 Bucket 文件上限和当前 SQL 中的私有策略保持一致。运行前确认 Dashboard 的 Storage 全局文件限制不低于你希望允许的大小。完成 GitHub Pages 部署后，使用双账号 RLS 验收页进行真实 Auth/RLS 检查。
 
 
 ### 历史媒体实现说明（V20.1–V20.3，已由 V21.0 本地优先媒体架构取代）
@@ -172,7 +185,7 @@ V19.2 曾移除应用自身设定的 768 KiB 单文件限制、1 MiB 内嵌媒�
 - 清除浏览器站点数据、重置工作区或使用旧备份覆盖数据前，请先导出完整 ZIP（含媒体文件），或确认云端同步已经完成。
 - 网站代码仓库不包含个人知识卡片种子文件；已有知识卡片属于用户工作区数据，需通过本地存储、云同步或完整 ZIP 备份（含媒体文件）保留和迁移。
 
-## 基础测试（V21.0）
+## 基础测试（V22.0）
 
 需要 Node.js 18 或更高版本，无需安装 npm 依赖：
 
@@ -180,7 +193,7 @@ V19.2 曾移除应用自身设定的 768 KiB 单文件限制、1 MiB 内嵌媒�
 node --test tests/*.test.cjs
 ```
 
-当前回归套件共 172 项测试，全部通过。测试覆盖工作区 Schema 与 v1→v4 迁移、IndexedDB 媒体存储和旧 Base64 迁移保护、完整 ZIP/manifest/CRC32/SHA-256 校验、云端与本地媒体引用分离、Storage 私有 Bucket 与用户目录授权、10 秒撤销窗口引用保护、孤儿对象清理入口和 revision compare-and-swap 同步条件。它们属于本地静态/单元级检查，不替代真实 Supabase 项目的 RLS 登录态测试或多设备端到端测试。部署后可按 `supabase/tests/workspace-rls-smoke-test.sql` 对真实 Auth 用户执行 RLS 可见性检查。
+当前回归套件共 183 项测试，全部通过。除第一阶段的 Schema、IndexedDB、ZIP 与媒体迁移测试外，新增 TUS 依赖/阈值/续传 URL、IndexedDB 上传队列、失败保留与重试、50 MB Bucket 限制、多标签页陈旧版本保护、Web Locks 与 revision CAS、双账号 RLS 测试页契约检查。静态/单元测试不替代真实 Supabase Auth/RLS 登录态验证或两台设备端到端同步；请部署后运行 `supabase/tests/rls-smoke-test.html`。
 
 ## 安全与隐私
 
@@ -237,11 +250,12 @@ node --test tests/*.test.cjs
 | V20.18 | 完成富文本工具真实浏览器操作与保存审计；修复表格插入标题/段落时的块级结构问题、格式清理丢失及高亮状态污染；上传期间禁用表单外部关联的保存按钮并阻止提交/关闭；保存前读取编辑区实时 HTML，验证新建与编辑往返保存。 |
 | V20.23 | 清除 39 组无引用的历史 CSS 类选择器及 9 个未使用 CSS 自定义属性；新增 CSS 清理回归测试，保留当前课程图解、富文本工具栏和提示组件样式；不改动业务 JavaScript、HTML 结构和工作区数据格式。 |
 | V21.0 | 完成本地优先媒体层、旧 Base64/旧云端媒体迁移、Supabase 云端媒体镜像、本地媒体引用映射、完整 ZIP 备份/恢复（manifest、CRC32、SHA-256）和 v1→v4 Schema 迁移注册表；新增迁移失败、ZIP 路径与 Schema 不匹配等回归测试。 |
+| V22.0 | 完成同步可靠性第二阶段：大于 6 MB 附件使用 TUS 断点续传，IndexedDB 持久化上传队列、重试与进度；使用 BroadcastChannel/storage 检测多标签页陈旧工作区，云端写入和同文件上传在支持的浏览器中使用 Web Locks；新增双账号 Supabase Auth/RLS 浏览器验收页和 50 MB Storage Bucket 限制。真实项目权限测试仍需部署后执行。 |
 
 ---
 
 **项目类型：** 静态 HTML/CSS/JavaScript 应用，无构建步骤。  
-**当前发行版本：** V21.0 · Local-first Media & Full Backup
+**当前发行版本：** V22.0 · Reliable Sync & Resumable Uploads
 
 ## V20.6 编辑器滚动修复
 

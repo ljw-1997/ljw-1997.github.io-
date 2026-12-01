@@ -42,10 +42,16 @@
     revision: 0,
     updatedAt: null,
     error: '',
-    hasLocalChanges: false
+    hasLocalChanges: false,
+    uploadQueue: { pending: 0, uploading: 0, failed: 0, total: 0 }
   };
 
   function clone(value) { return JSON.parse(JSON.stringify(value)); }
+  async function withCrossTabLock(name, callback) {
+    const locks = window.navigator && window.navigator.locks;
+    if (locks && typeof locks.request === 'function') return locks.request(name, { mode: 'exclusive' }, callback);
+    return callback();
+  }
   function app() { return window.EmbeddedLearningApp || null; }
   function currentState() { const a = app(); return a ? a.getState() : null; }
   function toast(message) { const a = app(); if (a && a.notify) a.notify(message); else console.info('[EmbeddedSync]', message); }
@@ -185,22 +191,206 @@
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
     return 'f' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 18);
   }
-    async function uploadBlobToStorage(blob, mime, filename) {
+    const TUS_THRESHOLD_BYTES = 6 * 1000 * 1000;
+  const MAX_STORAGE_OBJECT_BYTES = 50 * 1000 * 1000;
+  const TUS_CHUNK_BYTES = 6 * 1024 * 1024;
+  const uploadProgressCallbacks = new Map();
+
+  function mediaUploadEndpoint(projectUrl) {
+    const parsed = new URL(projectUrl);
+    let host = parsed.host;
+    if (/^[a-z0-9-]+\.supabase\.co$/i.test(parsed.hostname)) {
+      host = parsed.hostname.replace(/\.supabase\.co$/i, '.storage.supabase.co');
+    }
+    return parsed.protocol + '//' + host + '/storage/v1/upload/resumable';
+  }
+
+  function taskIdForUpload(ownerId, hash) {
+    return 'upload-' + String(ownerId).toLowerCase() + '-' + String(hash || makeMediaId()).slice(0, 48);
+  }
+
+  async function refreshUploadQueueStatus(shouldEmit = true) {
+    const api = window.EmbeddedMedia;
+    if (!user) { status.uploadQueue = { pending: 0, uploading: 0, failed: 0, total: 0 }; if (shouldEmit) emit(); return; }
+    if (!api || typeof api.listUploadTasks !== 'function') return;
+    try {
+      const tasks = await api.listUploadTasks({ userId: user ? user.id : '', excludeCompleted: true });
+      status.uploadQueue = {
+        pending: tasks.filter(task => task.status === 'pending').length,
+        uploading: tasks.filter(task => task.status === 'uploading').length,
+        failed: tasks.filter(task => task.status === 'failed').length,
+        total: tasks.length
+      };
+      if (shouldEmit) emit();
+    } catch (error) {
+      status.uploadQueue = { pending: 0, uploading: 0, failed: 0, total: 0, error: String(error.message || error) };
+    }
+  }
+
+  async function updateUploadTask(taskId, patch, shouldEmit = false) {
+    const api = window.EmbeddedMedia;
+    if (!api || typeof api.updateUploadTask !== 'function') throw new Error('本地上传队列不可用；请刷新页面后重试。');
+    const result = await api.updateUploadTask(taskId, patch);
+    if (shouldEmit) await refreshUploadQueueStatus(true);
+    return result;
+  }
+
+  function createTusUrlStorage(taskId) {
+    const api = window.EmbeddedMedia;
+    return {
+      async findAllUploads() {
+        const tasks = await api.listUploadTasks({ userId: user.id });
+        return tasks.filter(task => task.tusUploadUrl).map(task => ({
+          size: task.size,
+          metadata: { bucketName: STORAGE_BUCKET, objectName: task.objectPath, contentType: task.mime },
+          creationTime: task.tusCreatedAt || new Date(task.createdAt).getTime(),
+          urlStorageKey: task.id,
+          uploadUrl: task.tusUploadUrl,
+          parallelUploadUrls: []
+        }));
+      },
+      async findUploadsByFingerprint(fingerprintValue) {
+        const tasks = await api.listUploadTasks({ userId: user.id });
+        return tasks.filter(task => task.tusFingerprint === fingerprintValue && task.tusUploadUrl).map(task => ({
+          size: task.size,
+          metadata: { bucketName: STORAGE_BUCKET, objectName: task.objectPath, contentType: task.mime },
+          creationTime: task.tusCreatedAt || new Date(task.createdAt).getTime(),
+          urlStorageKey: task.id,
+          uploadUrl: task.tusUploadUrl,
+          parallelUploadUrls: []
+        }));
+      },
+      async addUpload(fingerprintValue, upload) {
+        const patch = {
+          tusFingerprint: fingerprintValue,
+          tusUploadUrl: upload && upload.uploadUrl || '',
+          tusCreatedAt: Date.now()
+        };
+        await api.updateUploadTask(taskId, patch);
+        return taskId;
+      },
+      async removeUpload(key) {
+        await api.updateUploadTask(String(key || taskId), { tusUploadUrl: '' });
+      }
+    };
+  }
+
+  async function runTusUpload(blob, task, session, config, onProgress) {
+    const tusClient = window.tus;
+    if (!tusClient || typeof tusClient.Upload !== 'function') {
+      throw new Error('大文件需要 tus-js-client 才能断点续传；该脚本尚未加载。文件已保留在本机上传队列，请检查网络/CDN 后重试。');
+    }
+    const endpoint = mediaUploadEndpoint(config.url);
+    const urlStorage = createTusUrlStorage(task.id);
+    const fingerprintValue = 'my-learning-hub:' + user.id + ':' + task.sha256 + ':' + task.objectPath;
+    const runOnce = async (forceFresh) => new Promise((resolve, reject) => {
+      let settled = false;
+      const upload = new tusClient.Upload(blob, {
+        endpoint,
+        uploadUrl: forceFresh ? null : (task.tusUploadUrl || undefined),
+        retryDelays: [0, 3000, 5000, 10000, 20000],
+        headers: {
+          authorization: 'Bearer ' + session.access_token,
+          apikey: config.publishableKey,
+          'x-upsert': 'true'
+        },
+        metadata: {
+          bucketName: STORAGE_BUCKET,
+          objectName: task.objectPath,
+          contentType: task.mime,
+          cacheControl: '3600'
+        },
+        chunkSize: TUS_CHUNK_BYTES,
+        uploadDataDuringCreation: true,
+        removeFingerprintOnSuccess: true,
+        fingerprint: async () => fingerprintValue,
+        urlStorage,
+        onUploadUrlAvailable: () => {
+          if (upload.url) updateUploadTask(task.id, { tusUploadUrl: upload.url, tusFingerprint: fingerprintValue }).catch(() => {});
+        },
+        onProgress: (uploadedBytes, totalBytes) => {
+          const percentage = totalBytes > 0 ? Math.min(99, Math.round(uploadedBytes / totalBytes * 100)) : 0;
+          if (onProgress) onProgress(percentage);
+          updateUploadTask(task.id, { uploadedBytes, totalBytes, progress: percentage }).catch(() => {});
+        },
+        onError: error => {
+          if (settled) return;
+          settled = true;
+          reject(error || new Error('TUS 上传失败。'));
+        },
+        onSuccess: () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        }
+      });
+      (async () => {
+        try {
+          if (!forceFresh) {
+            const previous = await upload.findPreviousUploads();
+            if (previous && previous.length) upload.resumeFromPreviousUpload(previous[0]);
+          }
+          upload.start();
+        } catch (error) {
+          if (!settled) { settled = true; reject(error); }
+        }
+      })();
+    });
+
+    try {
+      await runOnce(false);
+    } catch (error) {
+      const statusCode = error && error.originalResponse && typeof error.originalResponse.getStatus === 'function'
+        ? Number(error.originalResponse.getStatus()) : 0;
+      if (statusCode !== 404 && statusCode !== 410) throw error;
+      // Supabase resumable upload URLs expire after 24 hours. Discard only the
+      // expired session URL and start a fresh session; the local Blob is retained.
+      await updateUploadTask(task.id, { tusUploadUrl: '', tusFingerprint: '' });
+      await runOnce(true);
+    }
+  }
+
+  async function runStandardUpload(blob, task, session, config, onProgress) {
+    const encodedPath = task.objectPath.split('/').map(segment => encodeURIComponent(segment)).join('/');
+    const endpoint = config.url.replace(/\/+$/, '') + '/storage/v1/object/' + encodeURIComponent(STORAGE_BUCKET) + '/' + encodedPath;
+    if (typeof XMLHttpRequest === 'undefined') {
+      const result = await client.storage.from(STORAGE_BUCKET).upload(task.objectPath, blob, {
+        cacheControl: '3600', contentType: task.mime, upsert: true
+      });
+      if (result.error) throw result.error;
+      if (onProgress) onProgress(100);
+      return;
+    }
+    await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', endpoint, true);
+      xhr.setRequestHeader('apikey', config.publishableKey);
+      xhr.setRequestHeader('Authorization', 'Bearer ' + session.access_token);
+      xhr.setRequestHeader('Content-Type', task.mime);
+      xhr.setRequestHeader('cache-control', 'max-age=3600');
+      xhr.setRequestHeader('x-upsert', 'true');
+      xhr.upload.addEventListener('progress', event => {
+        if (!onProgress) return;
+        onProgress(event.lengthComputable && event.total > 0 ? Math.min(99, Math.round(event.loaded / event.total * 100)) : null);
+      });
+      xhr.onload = () => {
+        let payload = null;
+        try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (_) {}
+        if (xhr.status >= 200 && xhr.status < 300) { if (onProgress) onProgress(100); resolve(); return; }
+        const message = payload && (payload.message || payload.error_description || payload.error) || ('Storage 上传失败（HTTP ' + xhr.status + '）。');
+        reject(new Error(String(message)));
+      };
+      xhr.onerror = () => reject(new Error('网络连接中断，Storage 上传未完成。'));
+      xhr.onabort = () => reject(new Error('上传已取消。'));
+      xhr.send(blob);
+    });
+  }
+
+  async function uploadBlobToStorageCore(blob, mime, filename, options = {}) {
+    if (!(blob instanceof Blob)) throw new TypeError('上传对象必须是 Blob 或 File。');
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API，请检查 SDK 是否加载成功。');
-    const safeMime = String(mime || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
-    const path = String(user.id).toLowerCase() + '/' + makeMediaId() + '.' + extensionForMime(safeMime, filename);
-    const { data, error } = await client.storage.from(STORAGE_BUCKET).upload(path, blob, {
-      cacheControl: '3600',
-      contentType: safeMime,
-      upsert: false
-    });
-    if (error) throw error;
-    return 'supabase-storage://' + STORAGE_BUCKET + '/' + (data && data.path ? data.path : path);
-  }
-  async function uploadMediaFile(file, contentType, options = {}) {
-    if (!file || typeof file !== 'object') throw new Error('没有选择有效的附件文件。');
-    if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
+    if (!window.EmbeddedMedia || typeof window.EmbeddedMedia.putUploadTask !== 'function') throw new Error('本地持久化上传队列尚未就绪，请刷新页面后重试。');
     const config = readConfig();
     const { data: sessionData, error: sessionError } = await client.auth.getSession();
     if (sessionError) throw sessionError;
@@ -208,52 +398,108 @@
     if (!session || !session.access_token || !session.user || String(session.user.id).toLowerCase() !== String(user.id).toLowerCase()) {
       throw new Error('登录状态已失效，请重新登录后上传附件。');
     }
-    const safeMime = String(contentType || file.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
-    const path = String(user.id).toLowerCase() + '/' + makeMediaId() + '.' + extensionForMime(safeMime, file.name || 'attachment.bin');
-    const encodedPath = path.split('/').map(segment => encodeURIComponent(segment)).join('/');
-    const endpoint = config.url.replace(/\/+$/, '') + '/storage/v1/object/' + encodeURIComponent(STORAGE_BUCKET) + '/' + encodedPath;
-    const onProgress = options && typeof options.onProgress === 'function' ? options.onProgress : null;
-
-    // Supabase's standard SDK upload method does not expose byte-level progress.
-    // Use the same authenticated Storage REST upload endpoint through XHR so the
-    // browser can report actual transmitted bytes without exposing a privileged key.
-    if (typeof XMLHttpRequest === 'undefined') {
-      const result = await client.storage.from(STORAGE_BUCKET).upload(path, file, {
-        cacheControl: '3600', contentType: safeMime, upsert: false
-      });
-      if (result.error) throw result.error;
-      if (onProgress) onProgress(100);
-      return 'supabase-storage://' + STORAGE_BUCKET + '/' + (result.data && result.data.path ? result.data.path : path);
+    if (blob.size > MAX_STORAGE_OBJECT_BYTES) throw new Error('当前工程按 Supabase Free 计划限制单个附件不超过 50 MB；文件仍保留在本机媒体库，请压缩后再上传。');
+    const safeMime = String(mime || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim() || 'application/octet-stream';
+    const api = window.EmbeddedMedia;
+    let mediaReference = String(options.mediaReference || '');
+    let mediaId = mediaReference ? api.idFromReference(mediaReference) : null;
+    let mediaRecord = mediaId ? await api.get(mediaId) : null;
+    if (!mediaRecord || !(mediaRecord.blob instanceof Blob)) {
+      const saved = await api.put(blob, { name: filename || blob.name || 'media', mime: safeMime, source: 'sync-upload-queue' });
+      mediaReference = saved.reference;
+      mediaId = api.idFromReference(mediaReference);
+      mediaRecord = await api.get(mediaId);
     }
-
-    await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', endpoint, true);
-      xhr.setRequestHeader('apikey', config.publishableKey);
-      xhr.setRequestHeader('Authorization', 'Bearer ' + session.access_token);
-      xhr.setRequestHeader('Content-Type', safeMime);
-      xhr.setRequestHeader('cache-control', 'max-age=3600');
-      xhr.setRequestHeader('x-upsert', 'false');
-      xhr.upload.addEventListener('progress', event => {
-        if (!onProgress) return;
-        onProgress(event.lengthComputable && event.total > 0 ? Math.min(99, event.loaded / event.total * 100) : null);
-      });
-      xhr.onload = () => {
-        let payload = null;
-        try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (_) {}
-        if (xhr.status >= 200 && xhr.status < 300) {
-          if (onProgress) onProgress(100);
-          resolve();
-          return;
-        }
-        const message = payload && (payload.message || payload.error_description || payload.error) || ('Storage 上传失败（HTTP ' + xhr.status + '）。');
-        reject(new Error(String(message)));
-      };
-      xhr.onerror = () => reject(new Error('网络连接中断，Storage 上传未完成。'));
-      xhr.onabort = () => reject(new Error('上传已取消。'));
-      xhr.send(file);
+    const sha256 = String(options.sha256 || mediaRecord.sha256 || await api.digest(blob) || '');
+    const stableKey = sha256 || makeMediaId();
+    const taskId = String(options.taskId || taskIdForUpload(user.id, stableKey));
+    const extension = extensionForMime(safeMime, filename || mediaRecord.name);
+    const objectPath = String(options.objectPath || String(user.id).toLowerCase() + '/media-' + stableKey.slice(0, 48).toLowerCase() + '.' + extension);
+    if (!objectPath.startsWith(String(user.id).toLowerCase() + '/') || objectPath.includes('..')) throw new Error('上传目标路径不属于当前账号，已拒绝上传。');
+    const now = new Date().toISOString();
+    const prior = await api.getUploadTask(taskId);
+    const task = await api.putUploadTask({
+      ...(prior || {}), id: taskId, userId: user.id, mediaId, reference: mediaReference,
+      objectPath, name: filename || mediaRecord.name || 'media', mime: safeMime,
+      size: blob.size, totalBytes: blob.size, sha256, sourceKey: options.sourceKey || (mediaId ? 'local:' + mediaId : ''),
+      status: prior && prior.status === 'completed' ? 'completed' : 'pending',
+      progress: prior && prior.status === 'completed' ? 100 : Number(prior && prior.progress) || 0,
+      uploadedBytes: Number(prior && prior.uploadedBytes) || 0,
+      retryCount: Number(prior && prior.retryCount) || 0,
+      createdAt: prior && prior.createdAt || now,
+      lastError: '', tusFingerprint: prior && prior.tusFingerprint || '', tusUploadUrl: prior && prior.tusUploadUrl || ''
     });
-    return 'supabase-storage://' + STORAGE_BUCKET + '/' + path;
+    if (task.status === 'completed') return 'supabase-storage://' + STORAGE_BUCKET + '/' + task.objectPath;
+    await updateUploadTask(taskId, { status: 'uploading', lastError: '', updatedAt: now }, true);
+    let lastProgressPersist = 0;
+    const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+    const reportProgress = value => {
+      if (onProgress && Number.isFinite(Number(value))) onProgress(Number(value));
+      const nowMs = Date.now();
+      if (nowMs - lastProgressPersist < 250 && value !== 100) return;
+      lastProgressPersist = nowMs;
+      if (Number.isFinite(Number(value))) updateUploadTask(taskId, { progress: Number(value), uploadedBytes: Math.round(blob.size * Number(value) / 100) }).catch(() => {});
+    };
+    try {
+      if (blob.size > TUS_THRESHOLD_BYTES) await runTusUpload(blob, task, session, config, reportProgress);
+      else await runStandardUpload(blob, task, session, config, reportProgress);
+      await updateUploadTask(taskId, {
+        status: 'completed', progress: 100, uploadedBytes: blob.size,
+        lastError: '', tusUploadUrl: '', completedAt: new Date().toISOString()
+      }, true);
+      return 'supabase-storage://' + STORAGE_BUCKET + '/' + objectPath;
+    } catch (error) {
+      await updateUploadTask(taskId, {
+        status: 'failed', retryCount: task.retryCount + 1,
+        lastError: String(error && error.message || error), updatedAt: new Date().toISOString()
+      }, true).catch(() => {});
+      throw error;
+    }
+  }
+
+  async function uploadBlobToStorage(blob, mime, filename, options = {}) {
+    const digest = window.EmbeddedMedia && typeof window.EmbeddedMedia.digest === 'function'
+      ? await window.EmbeddedMedia.digest(blob) : '';
+    const key = String(user && user.id || 'signed-out') + ':' + String(digest || filename || 'upload');
+    return withCrossTabLock('mlh-storage-upload:' + key, () => uploadBlobToStorageCore(blob, mime, filename, options));
+  }
+
+  async function uploadMediaFile(file, contentType, options = {}) {
+    if (!file || typeof file !== 'object') throw new Error('没有选择有效的附件文件。');
+    return uploadBlobToStorage(file, contentType || file.type, file.name || 'attachment.bin', options);
+  }
+
+  async function retryPendingUploads() {
+    if (!user || !window.EmbeddedMedia || typeof window.EmbeddedMedia.listUploadTasks !== 'function') return { attempted: 0, completed: 0, failed: 0 };
+    const tasks = await window.EmbeddedMedia.listUploadTasks({ userId: user.id });
+    const retryable = tasks.filter(task => task.status === 'failed' || task.status === 'pending' || task.status === 'uploading');
+    let completed = 0;
+    let failed = 0;
+    for (const task of retryable) {
+      try {
+        const media = await window.EmbeddedMedia.get(task.mediaId);
+        if (!media || !(media.blob instanceof Blob)) throw new Error('本地媒体文件缺失；任务保留在队列中，未删除任何工作区引用。');
+        const reference = await uploadBlobToStorage(media.blob, task.mime, task.name, {
+          mediaReference: task.reference, sha256: task.sha256, sourceKey: task.sourceKey,
+          taskId: task.id, objectPath: task.objectPath
+        });
+        if (task.sourceKey && task.sha256) rememberCloudMediaReference(task.sourceKey, task.sha256, reference);
+        completed++;
+      } catch (error) {
+        failed++;
+        await updateUploadTask(task.id, { status: 'failed', lastError: String(error.message || error), retryCount: task.retryCount + 1 }).catch(() => {});
+      }
+    }
+    await refreshUploadQueueStatus(true);
+    if (status.mode === 'needs-upload' && (completed || tasks.some(task => task.status === 'completed'))) {
+      // The first cloud migration can fail after queueing one or more media
+      // objects but before creating the workspace row. Once retries complete,
+      // resume that initial migration rather than merely scheduling a dirty push.
+      await uploadLocal();
+    } else if (completed && dirty) {
+      schedulePush(150);
+    }
+    return { attempted: retryable.length, completed, failed };
   }
   async function resolveMediaUrl(reference, forceDownload, downloadName, forceRefresh) {
     if (!client || !user) throw new Error('请登录 Supabase 账号后查看私有附件。');
@@ -754,6 +1000,7 @@
   async function bootstrapUser(nextUser) {
     if (!nextUser || !nextUser.id) return;
     if (bootPromise && bootUserId === nextUser.id) return bootPromise;
+    refreshUploadQueueStatus(false).catch(() => {});
     if (user && user.id !== nextUser.id) {
       mediaUrlCache.clear();
       for (const key of cloudMediaReferenceCache.keys()) if (!key.startsWith(String(nextUser.id).toLowerCase() + ':')) cloudMediaReferenceCache.delete(key);
@@ -762,6 +1009,7 @@
     bootUserId = nextUser.id;
     bootPromise = (async () => {
       user = nextUser;
+      refreshUploadQueueStatus(false).catch(() => {});
       status.revision = 0;
       status.updatedAt = null;
       status.error = '';
@@ -845,7 +1093,11 @@
       }
     })().catch(err => {
       setStatus('error', '登录成功，但检查云端数据失败；本地数据仍保留。', err);
-    }).finally(() => { bootPromise = null; });
+    }).finally(() => {
+      bootPromise = null;
+      refreshUploadQueueStatus(true).catch(() => {});
+      if (user && (status.mode === 'linked' || status.mode === 'needs-upload')) retryPendingUploads().catch(error => { status.error = String(error.message || error); emit(); });
+    });
     return bootPromise;
   }
   function attachAuthListener() {
@@ -983,25 +1235,36 @@
     toast('密码已更新。');
     return data;
   }
-  async function uploadLocal() {
+  async function uploadLocalUnlocked() {
     if (!user || status.mode !== 'needs-upload') throw new Error('当前账号的云端工作区不是空白，不能走首次迁移流程。');
-    const prepared = await prepareStateForStorage(getAppStateOrThrow());
-    const snapshot = prepared.cloudState;
     setStatus('syncing', '正在将当前设备数据首次迁移到云端…');
-    const now = new Date().toISOString();
-    const { data, error } = await client.from(TABLE).insert({ user_id: user.id, state: snapshot, revision: 1, updated_at: now }).select('user_id,state,revision,updated_at').single();
-    if (error) {
-      if (error.code === '23505') {
-        const row = await fetchRow();
-        conflictRow = row;
-        setStatus('needs-restore', '迁移时发现云端已出现数据。请先恢复云端版本，或明确选择覆盖。');
-        return;
+    try {
+      const prepared = await prepareStateForStorage(getAppStateOrThrow());
+      const snapshot = prepared.cloudState;
+      const now = new Date().toISOString();
+      const { data, error } = await client.from(TABLE).insert({ user_id: user.id, state: snapshot, revision: 1, updated_at: now }).select('user_id,state,revision,updated_at').single();
+      if (error) {
+        if (error.code === '23505') {
+          const row = await fetchRow();
+          conflictRow = row;
+          setStatus('needs-restore', '迁移时发现云端已出现数据。请先恢复云端版本，或明确选择覆盖。');
+          return;
+        }
+        throw error;
       }
+      const row = normaliseCloudRow(data);
+      setLinked(row, prepared.localState);
+      toast('本机学习数据已迁移到云端；本地媒体仍保存在 IndexedDB，可离线访问。');
+    } catch (error) {
+      // Keep the initial migration actionable after a queued media upload fails.
+      // The local Blob and queue task remain intact for an explicit retry.
+      if (status.mode === 'syncing') setStatus('needs-upload', '首次云端迁移尚未完成；本地数据和附件均已保留，可重试上传。', error);
       throw error;
     }
-    const row = normaliseCloudRow(data);
-    setLinked(row, prepared.localState);
-    toast('本机学习数据已迁移到云端；本地媒体仍保存在 IndexedDB，可离线访问。');
+  }
+  async function uploadLocal() {
+    if (!user) throw new Error('请先登录。');
+    return withCrossTabLock('mlh-workspace-cloud-write:' + String(user.id).toLowerCase(), uploadLocalUnlocked);
   }
   async function restoreCloud() {
     if (!user) throw new Error('请先登录。');
@@ -1011,10 +1274,10 @@
     if (!window.confirm('从云端恢复会覆盖此浏览器当前的学习数据。建议先导出本机 JSON 备份。确定继续吗？')) return;
     await applyRemote(row, '已从云端恢复学习数据。');
   }
-  async function overwriteCloudWithLocal(expectedRow) {
+  async function overwriteCloudWithLocalUnlocked(expectedRow) {
     if (!user) throw new Error('请先登录。');
     const row = expectedRow || conflictRow || await fetchRow();
-    if (!row) return uploadLocal();
+    if (!row) return uploadLocalUnlocked();
     const prepared = await prepareStateForStorage(getAppStateOrThrow());
     const snapshot = prepared.cloudState;
     setStatus('syncing', '正在以本机数据更新云端版本…');
@@ -1030,6 +1293,10 @@
     }
     setLinked(normaliseCloudRow(data), prepared.localState);
     toast('云端已更新为此设备的数据；本地媒体仍保存在 IndexedDB。');
+  }
+  async function overwriteCloudWithLocal(expectedRow) {
+    if (!user) throw new Error('请先登录。');
+    return withCrossTabLock('mlh-workspace-cloud-write:' + String(user.id).toLowerCase(), () => overwriteCloudWithLocalUnlocked(expectedRow));
   }
   async function forceUploadLocal() {
     if (!user) throw new Error('请先登录。');
@@ -1060,7 +1327,7 @@
       }
     }), delay == null ? 850 : delay);
   }
-  async function pushLocalNow() {
+  async function pushLocalNowUnlocked() {
     if (!client || !user || status.mode !== 'linked' || !dirty) return;
     if (pushInFlight) { pendingPush = true; return; }
     pushInFlight = true;
@@ -1101,6 +1368,11 @@
       if (shouldPushAgain) schedulePush(150);
     }
   }
+  async function pushLocalNow() {
+    if (!user) return;
+    return withCrossTabLock('mlh-workspace-cloud-write:' + String(user.id).toLowerCase(), pushLocalNowUnlocked);
+  }
+
   async function getProjectUsage() {
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再查看项目容量。');
     if (!client.functions || typeof client.functions.invoke !== 'function') {
@@ -1170,7 +1442,7 @@
   }
 
   window.EmbeddedSync = {
-    getStatus: () => ({ ...status, user: status.user ? { ...status.user } : null, conflict: !!conflictRow }),
+    getStatus: () => ({ ...status, uploadQueue: { ...(status.uploadQueue || {}) }, user: status.user ? { ...status.user } : null, conflict: !!conflictRow }),
     getConfig: readConfig,
     configure,
     signIn,
@@ -1184,6 +1456,7 @@
     syncNow,
     getProjectUsage,
     uploadMediaFile,
+    retryPendingUploads,
     resolveMediaUrl,
     downloadMediaBlob,
     scanStorageCleanup,
@@ -1193,6 +1466,12 @@
     reinitialise: initialiseFromConfig
   };
 
+  window.addEventListener('online', () => {
+    if (!user) return;
+    retryPendingUploads().catch(error => { status.error = String(error.message || error); emit(); });
+    if (dirty && status.mode === 'linked') schedulePush(250);
+  });
+
   // If config is supplied in sync-config.js, it is picked up automatically on page load.
-  initialiseFromConfig();
+  initialiseFromConfig().then(() => refreshUploadQueueStatus(true)).catch(() => {});
 })();
