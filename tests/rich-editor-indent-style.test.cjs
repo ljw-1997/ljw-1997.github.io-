@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
-const app = require('./helpers/runtime-source.cjs').readApplicationSource();
+const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
 
 function ruleFor(selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -15,7 +15,7 @@ function ruleFor(selector) {
 
 test('semantic quote blocks retain their original border, tint and spacing', () => {
   const expected = [
-    ['.knowledge-plain-body blockquote', /border-left:\s*3px solid #9bb99b/i, /background:\s*#f6f9f5/i, /padding:\s*8px 13px/i],
+    ['.editable-lesson-body blockquote', /border-left:\s*3px solid #9fc19d/i, /background:\s*#f3f7f0/i, /padding:\s*10px 13px/i],
     ['.rich-editor-surface blockquote', /border-left:\s*3px solid #9bb99b/i, /background:\s*#f6f9f5/i, /padding:\s*8px 13px/i],
     ['.knowledge-rich-content blockquote', /border-left:\s*3px solid #9bb99b/i, /background:\s*#f6f9f5/i, /padding:\s*8px 13px/i],
   ];
@@ -31,7 +31,7 @@ test('plain indentation has no line, background or shadow while preserving its l
   for (const selector of [
     '.rich-editor-surface blockquote.rich-plain-indent',
     '.knowledge-rich-content blockquote.rich-plain-indent',
-    '.knowledge-plain-body blockquote.rich-plain-indent',
+    '.editable-lesson-body blockquote.rich-plain-indent',
   ]) {
     const rule = ruleFor(selector);
     assert.match(rule, /border\s*:\s*0/i);

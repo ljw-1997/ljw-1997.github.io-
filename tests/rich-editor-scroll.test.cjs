@@ -31,7 +31,7 @@ test('sticky toolbar has compact dimensions and a lightweight transition contrac
 });
 
 test('compact toolbar is present from first render and does not toggle with scroll state', () => {
-  const app = require('./helpers/runtime-source.cjs').readApplicationSource();
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
   assert.match(app, /class=\"rich-editor-toolbar is-compact\"/);
   assert.doesNotMatch(app, /richEditorScrollIntent|expandRichToolbarAtTop/);
   assert.doesNotMatch(app, /classList\.(?:add|remove|toggle)\('is-compact'/);
@@ -83,7 +83,7 @@ test('V20.10 avoids layout-property transitions and expensive toolbar blur', () 
 });
 
 test('V20.11 uses a fixed compact toolbar state instead of scroll-driven expansion callbacks', () => {
-  const app = require('./helpers/runtime-source.cjs').readApplicationSource();
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
   assert.match(app, /class=\"rich-editor-toolbar is-compact\"/);
   assert.doesNotMatch(app, /richEditorExpandPending|is-expanding|expandRichToolbarAtTop/);
 });

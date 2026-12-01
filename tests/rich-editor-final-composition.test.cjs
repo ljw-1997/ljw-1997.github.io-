@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const app = require('./helpers/runtime-source.cjs').readApplicationSource();
+const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
 const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 const sanitizerStart = app.indexOf('function sanitizeKnowledgeHtml(');
 const sanitizerEnd = app.indexOf('\nfunction knowledgeEditorHtml', sanitizerStart);
@@ -68,8 +68,7 @@ test('semantic quote visuals remain unchanged while plain indent has no decorati
 test('only the explicit Chromium indent wrapper receives the plain-indent class', () => {
   assert.match(sanitizer, /hasExplicitPlainFrame=.*child\.style\.borderStyle==='none'/);
   assert.doesNotMatch(sanitizer, /leftMargin>=24&&!child\.style\.borderLeft/);
-  const controller = fs.readFileSync(path.join(__dirname, '..', 'editor/rich-editor-controller.mjs'), 'utf8');
-  assert.match(controller, /if \(nativeIndent\) block\.classList\.add\('rich-plain-indent'\)/);
+  assert.match(app, /if\(nativeIndent\)block\.classList\.add\('rich-plain-indent'\)/);
 });
 
 test('paragraph alignment is transferred to the list and its items after HTML parser repair', () => {

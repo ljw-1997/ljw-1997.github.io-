@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
-const app = require('./helpers/runtime-source.cjs').readApplicationSource();
+const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
 const v212 = css.slice(css.lastIndexOf('/* V20.12:'));
 

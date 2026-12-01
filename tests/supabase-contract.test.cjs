@@ -6,8 +6,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const sql = fs.readFileSync(path.join(root, 'supabase/sql/workspace-schema.sql'), 'utf8');
 const sync = fs.readFileSync(path.join(root, 'sync-client.js'), 'utf8');
-const app = require('./helpers/runtime-source.cjs').readApplicationSource();
-const store = fs.readFileSync(path.join(root, 'core/workspace-store.mjs'), 'utf8');
+const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
 
 test('workspace SQL defines the client contract', () => {
   assert.match(sql, /create table if not exists public\.embedded_learning_workspaces/i);
@@ -40,11 +39,8 @@ test('sync client retains revision compare-and-swap and per-user filtering', () 
 });
 
 test('recovery mode blocks save, cloud read-apply, and exposes original-data export', () => {
-  assert.match(app, /if\(workspaceRecovery\.active\)\{showToast\('本地工作区处于恢复保护模式/);
-  assert.match(app, /normalizeWorkspaceState/);
-  assert.match(app, /workspaceStore\.load\(\{defaultState,normalize:normalizeWorkspaceState\}\)/);
-  assert.match(store, /normalize\(parsed, true\)/);
-  assert.doesNotMatch(store, /legacyTasks|legacyLearningPathEdits/);
+  assert.match(app, /if\(workspaceRecovery\.active\)\{showToast\('本地数据处于恢复保护模式/);
+  assert.match(app, /normalizeWorkspaceState\(saved,true\)/);
   assert.match(app, /workspaceRecovery\.active&&typeof workspaceRecovery\.raw==='string'&&!workspaceRecovery\.originalExported/);
   assert.match(app, /recovery-export-original/);
   assert.match(app, /if\(workspaceRecovery\.active\)throw new Error\('本机工作区处于恢复保护模式/);
@@ -72,9 +68,7 @@ test('browser sync uploads and signs private Storage media, then migrates legacy
   assert.match(sync, /supabase-storage:\/\/' \+ STORAGE_BUCKET/);
   assert.match(app, /supabase-storage:\\\/\\\/knowledge-media/);
   assert.match(app, /data-storage-ref/);
-  assert.match(app, /window\.MediaService\.put\(file,\{mime,name:file\.name\|\|'media',source:'editor-upload'\}\)/);
-  assert.match(sync, /window\.EmbeddedMedia\.getByReference\(mediaReference\)/);
-  assert.match(sync, /uploadBlobToStorage\(blob, legacyMime/);
+  assert.match(app, /uploadMediaFile\(file,mime,\{/);
 });
 
 test('Storage cleanup scans only the authenticated user tree and deletes through the Storage API', () => {
@@ -96,42 +90,32 @@ test('Storage cleanup scans only the authenticated user tree and deletes through
 test('module deletion keeps attachments during undo and reclaims only after undo expiry', () => {
   assert.match(app, /const mediaBefore=collectWorkspaceStorageMediaReferences\(undoBefore\)/);
   assert.match(app, /const mediaAfter=collectWorkspaceStorageMediaReferences\(state\)/);
-  assert.match(app, /mediaCandidates=Array\.from\(new Set\(\[/);
+  assert.match(app, /mediaCandidates=Array\.from\(mediaBefore\)\.filter\(reference=>!mediaAfter\.has\(reference\)\)/);
   assert.match(app, /cleanupExpiredStorageMedia\(entry\)/);
   assert.match(app, /removePendingUndoEntry\(id\);persistPendingDeleteUndos\(\);cleanupExpiredStorageMedia\(entry\)/);
-  assert.match(app, /getPendingUndoMediaReferences:\(\)=>\{const refs=new Set\(pendingDeleteUndos\.flatMap/);
-  assert.match(app, /getActiveEditorStorageMediaReferences:\(\)=>\{const refs=new Set\(\);const sync=window\.EmbeddedSync;document\.querySelectorAll/);
+  assert.match(app, /getPendingUndoMediaReferences:\(\)=>Array\.from\(new Set\(pendingDeleteUndos\.flatMap/);
+  assert.match(app, /getActiveEditorStorageMediaReferences:\(\)=>\{const refs=new Set\(\);document\.querySelectorAll/);
   assert.match(sync, /pendingUndoReferences\.forEach\(reference =>/);
 });
 
 
-test('rich-media uploads save locally first and expose accessible local-save status UI', () => {
+test('V20.3 rich-media uploads expose live byte progress and accessible status UI', () => {
   assert.match(sync, /client\.auth\.getSession\(\)/);
   assert.match(sync, /xhr\.upload\.addEventListener\('progress'/);
   assert.match(sync, /onProgress\(event\.lengthComputable/);
   assert.match(sync, /Authorization', 'Bearer ' \+ session\.access_token/);
   assert.match(app, /data-rich-upload-status/);
-  assert.match(app, /role="progressbar" aria-label="媒体保存状态"/);
-  assert.match(app, /window\.MediaService\.put\(file,\{mime,name:file\.name\|\|'media',source:'editor-upload'\}\)/);
-  assert.match(app, /已保存到本机 IndexedDB/);
-  assert.match(app, /云同步后会迁移到 Supabase Storage/);
+  assert.match(app, /role="progressbar" aria-label="附件上传进度"/);
+  assert.match(app, /onProgress:progress=>setRichUploadProgress/);
   assert.match(app, /finishRichUploadProgress\(wrap,'error'/);
-  assert.match(app, /准备保存/);
+  assert.match(app, /正在读取到本机/);
 });
 
-test('V24.2 public site branding uses the short 拾序 identity', () => {
+test('V20.3 public site branding is renamed to 我的学习站', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(html, /<title>拾序 · 个人工作台<\/title>/);
-  assert.match(html, /aria-label="拾序个人工作台"/);
-  assert.match(html, /<div class="brand-title">拾序<\/div>/);
-  assert.match(html, /<span>拾序<\/span>/);
-  assert.doesNotMatch(html, /我的工作学习生活站|我的学习站|学习总览|学习地图|EMBEDDED LEARNING STATION/);
-});
-
-
-test('sync client exposes the verified local-to-cloud attachment mapping and refreshes usage after cloud writes', () => {
-  assert.match(sync, /function getCloudMediaReferenceForLocalId\(localId\)/);
-  assert.match(sync, /getCloudMediaReferenceForLocalId,/);
-  assert.match(sync, /forgetCloudMediaReferenceForLocalId,/);
-  assert.match(sync, /app\(\)\?\.onStorageUsageChanged\?\.\(\)/);
+  assert.match(html, /<title>我的学习站 · 学习工作台<\/title>/);
+  assert.match(html, /aria-label="我的学习站"/);
+  assert.match(html, /<div class="brand-title">我的学习站<\/div>/);
+  assert.match(html, /<span>我的学习站<\/span>/);
+  assert.doesNotMatch(html, /嵌入式学习站|EMBEDDED LEARNING STATION/);
 });

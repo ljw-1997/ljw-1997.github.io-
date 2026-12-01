@@ -3,23 +3,22 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const app = require('./helpers/runtime-source.cjs').readApplicationSource();
-const editorController = fs.readFileSync(path.join(__dirname, '..', 'editor/rich-editor-controller.mjs'), 'utf8');
+const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
 const sanitizerStart = app.indexOf('function sanitizeKnowledgeHtml(');
 const sanitizerEnd = app.indexOf('\nfunction knowledgeEditorHtml', sanitizerStart);
 assert.notEqual(sanitizerStart, -1, 'rich HTML sanitizer must exist');
 assert.notEqual(sanitizerEnd, -1, 'rich HTML sanitizer must have a boundary');
 const sanitizer = app.slice(sanitizerStart, sanitizerEnd);
-const toolbarChangeStart = editorController.indexOf("on(document, 'change', event => {", editorController.indexOf('function bindRichEditorEvents('));
-const toolbarChangeEnd = editorController.indexOf('let pointerResize = null;', toolbarChangeStart);
+const toolbarChangeStart = app.indexOf("document.addEventListener('change',function(e){\n const select=e.target.closest('[data-rich-select]')");
+const toolbarChangeEnd = app.indexOf("\ndocument.addEventListener('input',function(e){const width=e.target.closest('[data-knowledge-width]')", toolbarChangeStart);
 assert.notEqual(toolbarChangeStart, -1, 'rich select handler must exist');
 assert.notEqual(toolbarChangeEnd, -1, 'rich select handler must have a boundary');
-const toolbarChange = editorController.slice(toolbarChangeStart, toolbarChangeEnd);
-const toolbarActionStart = editorController.indexOf("on(document, 'click', event => {", editorController.indexOf('function bindRichEditorEvents('));
-const toolbarActionEnd = toolbarChangeStart;
+const toolbarChange = app.slice(toolbarChangeStart, toolbarChangeEnd);
+const toolbarActionStart = app.indexOf("document.addEventListener('click',function(e){const action=e.target.closest('[data-rich-action]')");
+const toolbarActionEnd = app.indexOf("\ndocument.addEventListener('change',function(e){\n const select=e.target.closest('[data-rich-select]')", toolbarActionStart);
 assert.notEqual(toolbarActionStart, -1, 'rich action handler must exist');
 assert.notEqual(toolbarActionEnd, -1, 'rich action handler must have a boundary');
-const toolbarAction = editorController.slice(toolbarActionStart, toolbarActionEnd);
+const toolbarAction = app.slice(toolbarActionStart, toolbarActionEnd);
 
 test('sanitizer preserves every semantic inline tag emitted by rich formatting commands', () => {
   for (const tag of ['SUB','SUP','STRIKE','DEL']) {
@@ -48,22 +47,22 @@ test('table cell border colors accept safe computed rgb colors', () => {
 });
 
 test('clearing text highlight does not call removeFormat and resets styleWithCSS', () => {
-  assert.match(toolbarChange, /document\.execCommand\('hiliteColor',\s*false,\s*value\)/);
-  assert.match(toolbarChange, /document\.execCommand\('backColor',\s*false,\s*value\)/);
-  assert.match(toolbarChange, /document\.execCommand\('styleWithCSS',\s*false,\s*false\)/);
-  assert.doesNotMatch(toolbarChange, /command==='hiliteColor'&&value==='transparent'[\s\S]*?removeFormat/);
+  assert.match(toolbarChange, /document\.execCommand\('hiliteColor',false,value\)/);
+  assert.match(toolbarChange, /document\.execCommand\('backColor',false,value\)/);
+  assert.match(toolbarChange, /document\.execCommand\('styleWithCSS',false,false\)/);
+  assert.doesNotMatch(toolbarChange, /cmd==='hiliteColor'&&value==='transparent'[\s\S]*?removeFormat/);
 });
 
 test('link and table insertion use the selection-preserving HTML insertion helper', () => {
-  assert.match(toolbarAction, /replaceSelectionWithHtml\(editor,\s*`<a href=/);
-  assert.match(toolbarAction, /replaceSelectionWithBlockHtml\(editor, html\)/);
+  assert.match(toolbarAction, /replaceSelectionWithHtml\(editor,`<a href=/);
+  assert.match(toolbarAction, /replaceSelectionWithBlockHtml\(editor,html\)/);
 });
 
 test('all rich toolbar command groups still have delegated click and change handlers', () => {
-  assert.match(editorController, /closest\?\.\('\[data-rich-command\]'\)/);
-  assert.match(editorController, /closest\?\.\('\[data-rich-select\]'\)/);
-  assert.match(editorController, /closest\?\.\('\[data-rich-insert\]'\)/);
-  assert.match(editorController, /closest\?\.\('\[data-rich-file-input\]'\)/);
+  assert.match(app, /closest\('\[data-rich-command\]'\)/);
+  assert.match(app, /closest\('\[data-rich-select\]'\)/);
+  assert.match(app, /closest\('\[data-rich-insert\]'\)/);
+  assert.match(app, /closest\('\[data-rich-file-input\]'\)/);
 });
 
 test('knowledge HTML detection recognizes standalone super/subscript and strike-through fragments', () => {

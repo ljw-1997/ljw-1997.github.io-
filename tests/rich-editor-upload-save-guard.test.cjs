@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const app = require('./helpers/runtime-source.cjs').readApplicationSource();
+const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
 const progressStart = app.indexOf('function setRichUploadProgress(');
 const progressEnd = app.indexOf('\nfunction finishRichUploadProgress', progressStart);
 const progress = app.slice(progressStart, progressEnd);

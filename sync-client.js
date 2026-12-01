@@ -7,11 +7,8 @@
   const SIGNED_URL_TTL = 900;
   const mediaUrlCache = new Map();
   const mediaMigrationInFlight = new Map();
-  const cloudMediaReferenceCache = new Map();
-  const cloudRemoteToLocalCache = new Map();
   const CONFIG_KEY = 'embedded-learning-hub-supabase-config-v1';
   const META_KEY = 'embedded-learning-hub-sync-meta-v1';
-  const MEDIA_MAP_PREFIX = 'embedded-learning-hub-cloud-media-map-v1:';
   const SDK = window.supabase;
 
   let client = null;
@@ -42,16 +39,10 @@
     revision: 0,
     updatedAt: null,
     error: '',
-    hasLocalChanges: false,
-    uploadQueue: { pending: 0, uploading: 0, failed: 0, total: 0 }
+    hasLocalChanges: false
   };
 
   function clone(value) { return JSON.parse(JSON.stringify(value)); }
-  async function withCrossTabLock(name, callback) {
-    const locks = window.navigator && window.navigator.locks;
-    if (locks && typeof locks.request === 'function') return locks.request(name, { mode: 'exclusive' }, callback);
-    return callback();
-  }
   function app() { return window.EmbeddedLearningApp || null; }
   function currentState() { const a = app(); return a ? a.getState() : null; }
   function toast(message) { const a = app(); if (a && a.notify) a.notify(message); else console.info('[EmbeddedSync]', message); }
@@ -67,89 +58,6 @@
   }
   function readMeta() { try { return JSON.parse(localGet(META_KEY) || 'null') || {}; } catch (_) { return {}; } }
   function writeMeta(meta) { localSet(META_KEY, JSON.stringify(meta)); }
-  function localMediaMapKey(reference, sha256) {
-    const id = window.EmbeddedMedia && window.EmbeddedMedia.idFromReference(reference);
-    return id ? 'local:' + id : 'sha256:' + String(sha256 || '');
-  }
-  function readCloudMediaMap() {
-    if (!user) return {};
-    try { return JSON.parse(localGet(MEDIA_MAP_PREFIX + String(user.id).toLowerCase()) || '{}') || {}; }
-    catch (_) { return {}; }
-  }
-  function getCachedCloudMediaReference(key, sha256) {
-    if (!key || !sha256 || !user) return null;
-    const cacheKey = String(user.id).toLowerCase() + ':' + key;
-    const memory = cloudMediaReferenceCache.get(cacheKey);
-    if (memory && memory.sha256 === sha256 && mediaReferenceToOwnedPath(memory.reference)) return memory.reference;
-    const item = readCloudMediaMap()[key];
-    if (!item || item.sha256 !== sha256 || !mediaReferenceToOwnedPath(item.reference)) return null;
-    cloudMediaReferenceCache.set(cacheKey, item);
-    return item.reference;
-  }
-  function rememberCloudMediaReference(key, sha256, reference) {
-    if (!key || !mediaReferenceToOwnedPath(reference) || !user) return;
-    const item = { sha256, reference, updatedAt: new Date().toISOString() };
-    cloudMediaReferenceCache.set(String(user.id).toLowerCase() + ':' + key, item);
-    const map = readCloudMediaMap();
-    map[key] = item;
-    const entries = Object.entries(map).sort((a, b) => String(b[1].updatedAt || '').localeCompare(String(a[1].updatedAt || '')));
-    const bounded = Object.fromEntries(entries.slice(0, 5000));
-    localSet(MEDIA_MAP_PREFIX + String(user.id).toLowerCase(), JSON.stringify(bounded));
-  }
-
-  function getCloudMediaReferenceForLocalId(localId) {
-    if (!user || !window.EmbeddedMedia || !localId) return null;
-    const key = 'local:' + String(localId);
-    const cacheKey = String(user.id).toLowerCase() + ':' + key;
-    const item = readCloudMediaMap()[key] || cloudMediaReferenceCache.get(cacheKey);
-    return item && mediaReferenceToOwnedPath(item.reference) ? item.reference : null;
-  }
-  function forgetCloudMediaReferenceForLocalId(localId) {
-    if (!window.EmbeddedMedia || !localId) return 0;
-    const mapKey = 'local:' + String(localId);
-    let removed = 0;
-    // A local media ID can have per-account mappings. Once its Blob is
-    // permanently collected, none of those cached remote URIs may be reused
-    // after a later backup restore; stale objects can instead be found by the
-    // account-scoped orphan scan when that account is next connected.
-    try {
-      for (let index = localStorage.length - 1; index >= 0; index--) {
-        const storageKey = localStorage.key(index);
-        if (!storageKey || !storageKey.startsWith(MEDIA_MAP_PREFIX)) continue;
-        let map;
-        try { map = JSON.parse(localStorage.getItem(storageKey) || '{}') || {}; }
-        catch (_) { continue; }
-        if (!Object.prototype.hasOwnProperty.call(map, mapKey)) continue;
-        delete map[mapKey];
-        localStorage.setItem(storageKey, JSON.stringify(map));
-        removed++;
-      }
-    } catch (_) {}
-    for (const cacheKey of cloudMediaReferenceCache.keys()) {
-      if (cacheKey.endsWith(':' + mapKey)) cloudMediaReferenceCache.delete(cacheKey);
-    }
-    return removed;
-  }
-  async function getCachedLocalMediaReference(cloudReference) {
-    if (!user || !cloudReference || !window.EmbeddedMedia) return null;
-    const cacheKey = String(user.id).toLowerCase() + ':' + cloudReference;
-    const cachedId = cloudRemoteToLocalCache.get(cacheKey);
-    if (cachedId) {
-      const existing = await window.EmbeddedMedia.get(cachedId);
-      if (existing && existing.blob instanceof Blob) return window.EmbeddedMedia.referenceFor(cachedId);
-      cloudRemoteToLocalCache.delete(cacheKey);
-    }
-    for (const [key, item] of Object.entries(readCloudMediaMap())) {
-      if (!key.startsWith('local:') || !item || item.reference !== cloudReference) continue;
-      const id = key.slice(6);
-      const existing = await window.EmbeddedMedia.get(id);
-      if (existing && existing.blob instanceof Blob) {
-        cloudRemoteToLocalCache.set(cacheKey, id);
-        return window.EmbeddedMedia.referenceFor(id);
-      }
-    }
-    return null;
-  }
   function stableStringify(value) {
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
     if (Array.isArray(value)) return '[' + value.map(item => stableStringify(item) ?? 'null').join(',') + ']';
@@ -225,206 +133,22 @@
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
     return 'f' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 18);
   }
-    const TUS_THRESHOLD_BYTES = 6 * 1000 * 1000;
-  const MAX_STORAGE_OBJECT_BYTES = 50 * 1000 * 1000;
-  const TUS_CHUNK_BYTES = 6 * 1024 * 1024;
-  const uploadProgressCallbacks = new Map();
-
-  function mediaUploadEndpoint(projectUrl) {
-    const parsed = new URL(projectUrl);
-    let host = parsed.host;
-    if (/^[a-z0-9-]+\.supabase\.co$/i.test(parsed.hostname)) {
-      host = parsed.hostname.replace(/\.supabase\.co$/i, '.storage.supabase.co');
-    }
-    return parsed.protocol + '//' + host + '/storage/v1/upload/resumable';
-  }
-
-  function taskIdForUpload(ownerId, hash) {
-    return 'upload-' + String(ownerId).toLowerCase() + '-' + String(hash || makeMediaId()).slice(0, 48);
-  }
-
-  async function refreshUploadQueueStatus(shouldEmit = true) {
-    const api = window.EmbeddedMedia;
-    if (!user) { status.uploadQueue = { pending: 0, uploading: 0, failed: 0, total: 0 }; if (shouldEmit) emit(); return; }
-    if (!api || typeof api.listUploadTasks !== 'function') return;
-    try {
-      const tasks = await api.listUploadTasks({ userId: user ? user.id : '', excludeCompleted: true });
-      status.uploadQueue = {
-        pending: tasks.filter(task => task.status === 'pending').length,
-        uploading: tasks.filter(task => task.status === 'uploading').length,
-        failed: tasks.filter(task => task.status === 'failed').length,
-        total: tasks.length
-      };
-      if (shouldEmit) emit();
-    } catch (error) {
-      status.uploadQueue = { pending: 0, uploading: 0, failed: 0, total: 0, error: String(error.message || error) };
-    }
-  }
-
-  async function updateUploadTask(taskId, patch, shouldEmit = false) {
-    const api = window.EmbeddedMedia;
-    if (!api || typeof api.updateUploadTask !== 'function') throw new Error('本地上传队列不可用；请刷新页面后重试。');
-    const result = await api.updateUploadTask(taskId, patch);
-    if (shouldEmit) await refreshUploadQueueStatus(true);
-    return result;
-  }
-
-  function createTusUrlStorage(taskId) {
-    const api = window.EmbeddedMedia;
-    return {
-      async findAllUploads() {
-        const tasks = await api.listUploadTasks({ userId: user.id });
-        return tasks.filter(task => task.tusUploadUrl).map(task => ({
-          size: task.size,
-          metadata: { bucketName: STORAGE_BUCKET, objectName: task.objectPath, contentType: task.mime },
-          creationTime: task.tusCreatedAt || new Date(task.createdAt).getTime(),
-          urlStorageKey: task.id,
-          uploadUrl: task.tusUploadUrl,
-          parallelUploadUrls: []
-        }));
-      },
-      async findUploadsByFingerprint(fingerprintValue) {
-        const tasks = await api.listUploadTasks({ userId: user.id });
-        return tasks.filter(task => task.tusFingerprint === fingerprintValue && task.tusUploadUrl).map(task => ({
-          size: task.size,
-          metadata: { bucketName: STORAGE_BUCKET, objectName: task.objectPath, contentType: task.mime },
-          creationTime: task.tusCreatedAt || new Date(task.createdAt).getTime(),
-          urlStorageKey: task.id,
-          uploadUrl: task.tusUploadUrl,
-          parallelUploadUrls: []
-        }));
-      },
-      async addUpload(fingerprintValue, upload) {
-        const patch = {
-          tusFingerprint: fingerprintValue,
-          tusUploadUrl: upload && upload.uploadUrl || '',
-          tusCreatedAt: Date.now()
-        };
-        await api.updateUploadTask(taskId, patch);
-        return taskId;
-      },
-      async removeUpload(key) {
-        await api.updateUploadTask(String(key || taskId), { tusUploadUrl: '' });
-      }
-    };
-  }
-
-  async function runTusUpload(blob, task, session, config, onProgress) {
-    const tusClient = window.tus;
-    if (!tusClient || typeof tusClient.Upload !== 'function') {
-      throw new Error('大文件需要 tus-js-client 才能断点续传；该脚本尚未加载。文件已保留在本机上传队列，请检查网络/CDN 后重试。');
-    }
-    const endpoint = mediaUploadEndpoint(config.url);
-    const urlStorage = createTusUrlStorage(task.id);
-    const fingerprintValue = 'my-learning-hub:' + user.id + ':' + task.sha256 + ':' + task.objectPath;
-    const runOnce = async (forceFresh) => new Promise((resolve, reject) => {
-      let settled = false;
-      const upload = new tusClient.Upload(blob, {
-        endpoint,
-        uploadUrl: forceFresh ? null : (task.tusUploadUrl || undefined),
-        retryDelays: [0, 3000, 5000, 10000, 20000],
-        headers: {
-          authorization: 'Bearer ' + session.access_token,
-          apikey: config.publishableKey,
-          'x-upsert': 'true'
-        },
-        metadata: {
-          bucketName: STORAGE_BUCKET,
-          objectName: task.objectPath,
-          contentType: task.mime,
-          cacheControl: '3600'
-        },
-        chunkSize: TUS_CHUNK_BYTES,
-        uploadDataDuringCreation: true,
-        removeFingerprintOnSuccess: true,
-        fingerprint: async () => fingerprintValue,
-        urlStorage,
-        onUploadUrlAvailable: () => {
-          if (upload.url) updateUploadTask(task.id, { tusUploadUrl: upload.url, tusFingerprint: fingerprintValue }).catch(() => {});
-        },
-        onProgress: (uploadedBytes, totalBytes) => {
-          const percentage = totalBytes > 0 ? Math.min(99, Math.round(uploadedBytes / totalBytes * 100)) : 0;
-          if (onProgress) onProgress(percentage);
-          updateUploadTask(task.id, { uploadedBytes, totalBytes, progress: percentage }).catch(() => {});
-        },
-        onError: error => {
-          if (settled) return;
-          settled = true;
-          reject(error || new Error('TUS 上传失败。'));
-        },
-        onSuccess: () => {
-          if (settled) return;
-          settled = true;
-          resolve();
-        }
-      });
-      (async () => {
-        try {
-          if (!forceFresh) {
-            const previous = await upload.findPreviousUploads();
-            if (previous && previous.length) upload.resumeFromPreviousUpload(previous[0]);
-          }
-          upload.start();
-        } catch (error) {
-          if (!settled) { settled = true; reject(error); }
-        }
-      })();
-    });
-
-    try {
-      await runOnce(false);
-    } catch (error) {
-      const statusCode = error && error.originalResponse && typeof error.originalResponse.getStatus === 'function'
-        ? Number(error.originalResponse.getStatus()) : 0;
-      if (statusCode !== 404 && statusCode !== 410) throw error;
-      // Supabase resumable upload URLs expire after 24 hours. Discard only the
-      // expired session URL and start a fresh session; the local Blob is retained.
-      await updateUploadTask(task.id, { tusUploadUrl: '', tusFingerprint: '' });
-      await runOnce(true);
-    }
-  }
-
-  async function runStandardUpload(blob, task, session, config, onProgress) {
-    const encodedPath = task.objectPath.split('/').map(segment => encodeURIComponent(segment)).join('/');
-    const endpoint = config.url.replace(/\/+$/, '') + '/storage/v1/object/' + encodeURIComponent(STORAGE_BUCKET) + '/' + encodedPath;
-    if (typeof XMLHttpRequest === 'undefined') {
-      const result = await client.storage.from(STORAGE_BUCKET).upload(task.objectPath, blob, {
-        cacheControl: '3600', contentType: task.mime, upsert: true
-      });
-      if (result.error) throw result.error;
-      if (onProgress) onProgress(100);
-      return;
-    }
-    await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', endpoint, true);
-      xhr.setRequestHeader('apikey', config.publishableKey);
-      xhr.setRequestHeader('Authorization', 'Bearer ' + session.access_token);
-      xhr.setRequestHeader('Content-Type', task.mime);
-      xhr.setRequestHeader('cache-control', 'max-age=3600');
-      xhr.setRequestHeader('x-upsert', 'true');
-      xhr.upload.addEventListener('progress', event => {
-        if (!onProgress) return;
-        onProgress(event.lengthComputable && event.total > 0 ? Math.min(99, Math.round(event.loaded / event.total * 100)) : null);
-      });
-      xhr.onload = () => {
-        let payload = null;
-        try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (_) {}
-        if (xhr.status >= 200 && xhr.status < 300) { if (onProgress) onProgress(100); resolve(); return; }
-        const message = payload && (payload.message || payload.error_description || payload.error) || ('Storage 上传失败（HTTP ' + xhr.status + '）。');
-        reject(new Error(String(message)));
-      };
-      xhr.onerror = () => reject(new Error('网络连接中断，Storage 上传未完成。'));
-      xhr.onabort = () => reject(new Error('上传已取消。'));
-      xhr.send(blob);
-    });
-  }
-
-  async function uploadBlobToStorageCore(blob, mime, filename, options = {}) {
-    if (!(blob instanceof Blob)) throw new TypeError('上传对象必须是 Blob 或 File。');
+    async function uploadBlobToStorage(blob, mime, filename) {
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API，请检查 SDK 是否加载成功。');
-    if (!window.EmbeddedMedia || typeof window.EmbeddedMedia.putUploadTask !== 'function') throw new Error('本地持久化上传队列尚未就绪，请刷新页面后重试。');
+    const safeMime = String(mime || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
+    const path = String(user.id).toLowerCase() + '/' + makeMediaId() + '.' + extensionForMime(safeMime, filename);
+    const { data, error } = await client.storage.from(STORAGE_BUCKET).upload(path, blob, {
+      cacheControl: '3600',
+      contentType: safeMime,
+      upsert: false
+    });
+    if (error) throw error;
+    return 'supabase-storage://' + STORAGE_BUCKET + '/' + (data && data.path ? data.path : path);
+  }
+  async function uploadMediaFile(file, contentType, options = {}) {
+    if (!file || typeof file !== 'object') throw new Error('没有选择有效的附件文件。');
+    if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     const config = readConfig();
     const { data: sessionData, error: sessionError } = await client.auth.getSession();
     if (sessionError) throw sessionError;
@@ -432,108 +156,52 @@
     if (!session || !session.access_token || !session.user || String(session.user.id).toLowerCase() !== String(user.id).toLowerCase()) {
       throw new Error('登录状态已失效，请重新登录后上传附件。');
     }
-    if (blob.size > MAX_STORAGE_OBJECT_BYTES) throw new Error('当前工程按 Supabase Free 计划限制单个附件不超过 50 MB；文件仍保留在本机媒体库，请压缩后再上传。');
-    const safeMime = String(mime || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim() || 'application/octet-stream';
-    const api = window.EmbeddedMedia;
-    let mediaReference = String(options.mediaReference || '');
-    let mediaId = mediaReference ? api.idFromReference(mediaReference) : null;
-    let mediaRecord = mediaId ? await api.get(mediaId) : null;
-    if (!mediaRecord || !(mediaRecord.blob instanceof Blob)) {
-      const saved = await api.put(blob, { name: filename || blob.name || 'media', mime: safeMime, source: 'sync-upload-queue' });
-      mediaReference = saved.reference;
-      mediaId = api.idFromReference(mediaReference);
-      mediaRecord = await api.get(mediaId);
+    const safeMime = String(contentType || file.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
+    const path = String(user.id).toLowerCase() + '/' + makeMediaId() + '.' + extensionForMime(safeMime, file.name || 'attachment.bin');
+    const encodedPath = path.split('/').map(segment => encodeURIComponent(segment)).join('/');
+    const endpoint = config.url.replace(/\/+$/, '') + '/storage/v1/object/' + encodeURIComponent(STORAGE_BUCKET) + '/' + encodedPath;
+    const onProgress = options && typeof options.onProgress === 'function' ? options.onProgress : null;
+
+    // Supabase's standard SDK upload method does not expose byte-level progress.
+    // Use the same authenticated Storage REST upload endpoint through XHR so the
+    // browser can report actual transmitted bytes without exposing a privileged key.
+    if (typeof XMLHttpRequest === 'undefined') {
+      const result = await client.storage.from(STORAGE_BUCKET).upload(path, file, {
+        cacheControl: '3600', contentType: safeMime, upsert: false
+      });
+      if (result.error) throw result.error;
+      if (onProgress) onProgress(100);
+      return 'supabase-storage://' + STORAGE_BUCKET + '/' + (result.data && result.data.path ? result.data.path : path);
     }
-    const sha256 = String(options.sha256 || mediaRecord.sha256 || await api.digest(blob) || '');
-    const stableKey = sha256 || makeMediaId();
-    const taskId = String(options.taskId || taskIdForUpload(user.id, stableKey));
-    const extension = extensionForMime(safeMime, filename || mediaRecord.name);
-    const objectPath = String(options.objectPath || String(user.id).toLowerCase() + '/media-' + stableKey.slice(0, 48).toLowerCase() + '.' + extension);
-    if (!objectPath.startsWith(String(user.id).toLowerCase() + '/') || objectPath.includes('..')) throw new Error('上传目标路径不属于当前账号，已拒绝上传。');
-    const now = new Date().toISOString();
-    const prior = await api.getUploadTask(taskId);
-    const task = await api.putUploadTask({
-      ...(prior || {}), id: taskId, userId: user.id, mediaId, reference: mediaReference,
-      objectPath, name: filename || mediaRecord.name || 'media', mime: safeMime,
-      size: blob.size, totalBytes: blob.size, sha256, sourceKey: options.sourceKey || (mediaId ? 'local:' + mediaId : ''),
-      status: prior && prior.status === 'completed' ? 'completed' : 'pending',
-      progress: prior && prior.status === 'completed' ? 100 : Number(prior && prior.progress) || 0,
-      uploadedBytes: Number(prior && prior.uploadedBytes) || 0,
-      retryCount: Number(prior && prior.retryCount) || 0,
-      createdAt: prior && prior.createdAt || now,
-      lastError: '', tusFingerprint: prior && prior.tusFingerprint || '', tusUploadUrl: prior && prior.tusUploadUrl || ''
+
+    await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', endpoint, true);
+      xhr.setRequestHeader('apikey', config.publishableKey);
+      xhr.setRequestHeader('Authorization', 'Bearer ' + session.access_token);
+      xhr.setRequestHeader('Content-Type', safeMime);
+      xhr.setRequestHeader('cache-control', 'max-age=3600');
+      xhr.setRequestHeader('x-upsert', 'false');
+      xhr.upload.addEventListener('progress', event => {
+        if (!onProgress) return;
+        onProgress(event.lengthComputable && event.total > 0 ? Math.min(99, event.loaded / event.total * 100) : null);
+      });
+      xhr.onload = () => {
+        let payload = null;
+        try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (_) {}
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (onProgress) onProgress(100);
+          resolve();
+          return;
+        }
+        const message = payload && (payload.message || payload.error_description || payload.error) || ('Storage 上传失败（HTTP ' + xhr.status + '）。');
+        reject(new Error(String(message)));
+      };
+      xhr.onerror = () => reject(new Error('网络连接中断，Storage 上传未完成。'));
+      xhr.onabort = () => reject(new Error('上传已取消。'));
+      xhr.send(file);
     });
-    if (task.status === 'completed') return 'supabase-storage://' + STORAGE_BUCKET + '/' + task.objectPath;
-    await updateUploadTask(taskId, { status: 'uploading', lastError: '', updatedAt: now }, true);
-    let lastProgressPersist = 0;
-    const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
-    const reportProgress = value => {
-      if (onProgress && Number.isFinite(Number(value))) onProgress(Number(value));
-      const nowMs = Date.now();
-      if (nowMs - lastProgressPersist < 250 && value !== 100) return;
-      lastProgressPersist = nowMs;
-      if (Number.isFinite(Number(value))) updateUploadTask(taskId, { progress: Number(value), uploadedBytes: Math.round(blob.size * Number(value) / 100) }).catch(() => {});
-    };
-    try {
-      if (blob.size > TUS_THRESHOLD_BYTES) await runTusUpload(blob, task, session, config, reportProgress);
-      else await runStandardUpload(blob, task, session, config, reportProgress);
-      await updateUploadTask(taskId, {
-        status: 'completed', progress: 100, uploadedBytes: blob.size,
-        lastError: '', tusUploadUrl: '', completedAt: new Date().toISOString()
-      }, true);
-      return 'supabase-storage://' + STORAGE_BUCKET + '/' + objectPath;
-    } catch (error) {
-      await updateUploadTask(taskId, {
-        status: 'failed', retryCount: task.retryCount + 1,
-        lastError: String(error && error.message || error), updatedAt: new Date().toISOString()
-      }, true).catch(() => {});
-      throw error;
-    }
-  }
-
-  async function uploadBlobToStorage(blob, mime, filename, options = {}) {
-    const digest = window.EmbeddedMedia && typeof window.EmbeddedMedia.digest === 'function'
-      ? await window.EmbeddedMedia.digest(blob) : '';
-    const key = String(user && user.id || 'signed-out') + ':' + String(digest || filename || 'upload');
-    return withCrossTabLock('mlh-storage-upload:' + key, () => uploadBlobToStorageCore(blob, mime, filename, options));
-  }
-
-  async function uploadMediaFile(file, contentType, options = {}) {
-    if (!file || typeof file !== 'object') throw new Error('没有选择有效的附件文件。');
-    return uploadBlobToStorage(file, contentType || file.type, file.name || 'attachment.bin', options);
-  }
-
-  async function retryPendingUploads() {
-    if (!user || !window.EmbeddedMedia || typeof window.EmbeddedMedia.listUploadTasks !== 'function') return { attempted: 0, completed: 0, failed: 0 };
-    const tasks = await window.EmbeddedMedia.listUploadTasks({ userId: user.id });
-    const retryable = tasks.filter(task => task.status === 'failed' || task.status === 'pending' || task.status === 'uploading');
-    let completed = 0;
-    let failed = 0;
-    for (const task of retryable) {
-      try {
-        const media = await window.EmbeddedMedia.get(task.mediaId);
-        if (!media || !(media.blob instanceof Blob)) throw new Error('本地媒体文件缺失；任务保留在队列中，未删除任何工作区引用。');
-        const reference = await uploadBlobToStorage(media.blob, task.mime, task.name, {
-          mediaReference: task.reference, sha256: task.sha256, sourceKey: task.sourceKey,
-          taskId: task.id, objectPath: task.objectPath
-        });
-        if (task.sourceKey && task.sha256) rememberCloudMediaReference(task.sourceKey, task.sha256, reference);
-        completed++;
-      } catch (error) {
-        failed++;
-        await updateUploadTask(task.id, { status: 'failed', lastError: String(error.message || error), retryCount: task.retryCount + 1 }).catch(() => {});
-      }
-    }
-    await refreshUploadQueueStatus(true);
-    if (status.mode === 'needs-upload' && (completed || tasks.some(task => task.status === 'completed'))) {
-      // The first cloud migration can fail after queueing one or more media
-      // objects but before creating the workspace row. Once retries complete,
-      // resume that initial migration rather than merely scheduling a dirty push.
-      await uploadLocal();
-    } else if (completed && dirty) {
-      schedulePush(150);
-    }
-    return { attempted: retryable.length, completed, failed };
+    return 'supabase-storage://' + STORAGE_BUCKET + '/' + path;
   }
   async function resolveMediaUrl(reference, forceDownload, downloadName, forceRefresh) {
     if (!client || !user) throw new Error('请登录 Supabase 账号后查看私有附件。');
@@ -551,15 +219,6 @@
     if (!data || !data.signedUrl) throw new Error('Supabase Storage 未返回有效的签名 URL。');
     mediaUrlCache.set(cacheKey, { url: data.signedUrl, expiresAt: Date.now() + SIGNED_URL_TTL * 1000 });
     return data.signedUrl;
-  }
-  async function downloadMediaBlob(reference) {
-    const path = mediaReferenceToOwnedPath(reference);
-    if (!path) throw new Error('媒体引用不属于当前登录账号，已拒绝读取。');
-    const signedUrl = await resolveMediaUrl(reference, false, undefined, true);
-    const response = await fetch(signedUrl, { credentials: 'omit' });
-    if (!response.ok) throw new Error('读取 Supabase Storage 媒体失败（HTTP ' + response.status + '）。');
-    const blob = await response.blob();
-    return { blob, mime: blob.type || 'application/octet-stream', name: path.split('/').pop() };
   }
   function collectStorageMediaReferences(value, result = new Set()) {
     if (typeof value === 'string') {
@@ -705,75 +364,33 @@
     const { referencedPaths } = await getStorageCleanupContext();
     const safePaths = candidates.filter(path => !referencedPaths.has(path));
     const deletedObjects = await removeOwnedStoragePaths(safePaths);
-    if (deletedObjects) app()?.onStorageUsageChanged?.();
     return { deletedObjects, skippedReferenced: candidates.length - safePaths.length };
   }
 
   function containsInlineMedia(value) {
-    if (typeof value === 'string') return /(?:src|href)\s*=\s*["'](?:data:[^"']+|indexeddb-media:\/\/[^"']+)["']/i.test(value);
+    if (typeof value === 'string') return /(?:src|href)\s*=\s*["']data:[^"']+["']/i.test(value);
     if (Array.isArray(value)) return value.some(containsInlineMedia);
     if (value && typeof value === 'object') return Object.keys(value).some(key => containsInlineMedia(value[key]));
     return false;
   }
-  function containsCloudMedia(value) {
-    if (typeof value === 'string') return /(?:src|href)\s*=\s*["']supabase-storage:\/\/knowledge-media\//i.test(value);
-    if (Array.isArray(value)) return value.some(containsCloudMedia);
-    if (value && typeof value === 'object') return Object.keys(value).some(key => containsCloudMedia(value[key]));
-    return false;
-  }
   async function migrateInlineMediaString(value, cache) {
-    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+|indexeddb-media:\/\/[^"']+)\2/gi;
+    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+)\2/gi;
     const matches = Array.from(value.matchAll(pattern));
     if (!matches.length) return { value, changed: false };
     let output = value;
     for (const match of matches) {
-      const mediaReference = match[3];
-      let reference = cache.get(mediaReference);
+      const dataUrl = match[3];
+      let reference = cache.get(dataUrl);
       if (!reference) {
-        let blob;
-        let legacyMime;
-        let filename = 'legacy-media';
-        let sourceKey = '';
-        if (mediaReference.startsWith('indexeddb-media://')) {
-          const media = window.EmbeddedMedia && await window.EmbeddedMedia.getByReference(mediaReference);
-          if (!media || !(media.blob instanceof Blob)) throw new Error('云同步需要的本地媒体文件不存在；为保护工作区，已停止云端写入。请先恢复完整备份。');
-          blob = media.blob;
-          legacyMime = media.mime || blob.type || 'application/octet-stream';
-          filename = media.name || filename;
-          const hash = media.sha256 || await window.EmbeddedMedia.digest(blob);
-          sourceKey = localMediaMapKey(mediaReference, hash);
-          reference = getCachedCloudMediaReference(sourceKey, hash);
-          if (!reference && hash) {
-            if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
-            reference = await uploadBlobToStorage(blob, legacyMime, filename + '.' + extensionForMime(legacyMime, filename));
-            rememberCloudMediaReference(sourceKey, hash, reference);
-          }
-        } else {
-          const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(mediaReference);
-          if (!parts) throw new Error('发现无法识别的旧版 Base64 附件；为防止数据丢失，已停止本次云端写入。');
-          const response = await fetch(mediaReference);
-          if (!response.ok) throw new Error('读取旧版 Base64 附件失败，未修改云端工作区。');
-          blob = await response.blob();
-          legacyMime = parts[1].toLowerCase();
-          const hash = await window.EmbeddedMedia.digest(blob);
-          sourceKey = localMediaMapKey(mediaReference, hash);
-          reference = getCachedCloudMediaReference(sourceKey, hash);
-          if (!reference && hash) {
-            if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
-            reference = await uploadBlobToStorage(blob, legacyMime, filename + '.' + extensionForMime(legacyMime, filename));
-            rememberCloudMediaReference(sourceKey, hash, reference);
-          }
-        }
-        if (!reference) {
-          if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
-          reference = await uploadBlobToStorage(blob, legacyMime, filename + '.' + extensionForMime(legacyMime, filename));
-          if (sourceKey) {
-            const media = mediaReference.startsWith('indexeddb-media://') ? await window.EmbeddedMedia.getByReference(mediaReference) : null;
-            const hash = media && media.sha256 || await window.EmbeddedMedia.digest(blob);
-            rememberCloudMediaReference(sourceKey, hash, reference);
-          }
-        }
-        cache.set(mediaReference, reference);
+        const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(dataUrl);
+        if (!parts) throw new Error('发现无法识别的旧版 Base64 附件；为防止数据丢失，已停止本次云端写入。');
+        const response = await fetch(dataUrl);
+        if (!response.ok) throw new Error('读取旧版 Base64 附件失败，未修改云端工作区。');
+        const blob = await response.blob();
+        let legacyMime = parts[1].toLowerCase();
+        if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
+        reference = await uploadBlobToStorage(blob, legacyMime, 'legacy.' + extensionForMime(legacyMime));
+        cache.set(dataUrl, reference);
       }
       output = output.replace(match[0], match[1] + match[2] + reference + match[2]);
     }
@@ -802,67 +419,22 @@
     }
     return { state: await visit(state), changed };
   }
-  function assertOwnedCloudMediaReferences(value) {
-    if (typeof value === 'string') {
-      const pattern = /supabase-storage:\/\/knowledge-media\/[^\s"'<>]+/ig;
-      let match;
-      while ((match = pattern.exec(value))) {
-        if (!mediaReferenceToOwnedPath(match[0])) throw new Error('工作区包含不属于当前登录账号的 Supabase 媒体引用。为避免跨账号数据泄漏或生成失效链接，已停止云端写入。请先登录原账号并导出完整 ZIP。');
-      }
-    } else if (Array.isArray(value)) value.forEach(assertOwnedCloudMediaReferences);
-    else if (value && typeof value === 'object') Object.values(value).forEach(assertOwnedCloudMediaReferences);
-  }
   async function prepareStateForStorage(snapshot) {
-    // Keep the browser's workspace local-first. The cloud receives Storage URIs,
-    // while the local workspace keeps IndexedDB URIs so it remains usable offline.
+    const originalFingerprint = fingerprint(snapshot);
     const result = await migrateStateInlineMedia(snapshot);
-    assertOwnedCloudMediaReferences(result.state);
-    return { localState: clone(snapshot), cloudState: result.state };
-  }
-  async function localizeCloudMediaState(snapshot) {
-    if (!window.EmbeddedMedia || typeof window.EmbeddedMedia.put !== 'function') {
-      throw new Error('本地媒体服务不可用，无法安全缓存云端附件。');
-    }
-    const cache = new Map();
-    const attributePattern = /((?:src|href)\s*=\s*)([\"'])(supabase-storage:\/\/knowledge-media\/[^\"']+)\2/gi;
-    async function visit(value) {
-      if (typeof value === 'string') {
-        const matches = Array.from(value.matchAll(attributePattern));
-        if (!matches.length) return value;
-        let output = value;
-        for (const match of matches) {
-          const reference = match[3];
-          let localReference = cache.get(reference) || await getCachedLocalMediaReference(reference);
-          if (!localReference) {
-            const media = await downloadMediaBlob(reference);
-            const record = await window.EmbeddedMedia.put(media.blob, {
-              mime: media.mime, name: media.name, source: 'cloud-offline-cache'
-            });
-            localReference = record.reference;
-            const localHash = record.sha256 || await window.EmbeddedMedia.digest(media.blob);
-            const mapKey = localMediaMapKey(localReference, localHash);
-            rememberCloudMediaReference(mapKey, localHash, reference);
-          }
-          cache.set(reference, localReference);
-          const localId = window.EmbeddedMedia.idFromReference(localReference);
-          if (localId) cloudRemoteToLocalCache.set(String(user.id).toLowerCase() + ':' + reference, localId);
-          output = output.replace(match[0], match[1] + match[2] + localReference + match[2]);
+    if (result.changed) {
+      // Persist the smaller state locally only when the live workspace has not
+      // changed while the binary uploads were in flight.
+      try {
+        if (fingerprint(getAppStateOrThrow()) === originalFingerprint) {
+          const a = app();
+          if (a && typeof a.applyRemoteState === 'function') a.applyRemoteState(result.state);
         }
-        return output;
+      } catch (error) {
+        console.warn('[EmbeddedSync] Storage migration completed, but local reference update was deferred.', error);
       }
-      if (Array.isArray(value)) {
-        const result = [];
-        for (const item of value) result.push(await visit(item));
-        return result;
-      }
-      if (value && typeof value === 'object') {
-        const result = {};
-        for (const [key, item] of Object.entries(value)) result[key] = await visit(item);
-        return result;
-      }
-      return value;
     }
-    return visit(snapshot);
+    return result.state;
   }
   async function migrateCloudRowMedia(rawRow) {
     const row = normaliseCloudRow(rawRow);
@@ -907,24 +479,24 @@
     dirty = hasNewerLocalChanges;
     conflictRow = null;
     lastSnapshotFingerprint = acknowledgedFp;
-    writeMeta({ userId: user.id, revision: row.revision, fingerprint: acknowledgedFp, cloudFingerprint: fingerprint(row.state), updatedAt: row.updated_at || new Date().toISOString() });
+    writeMeta({ userId: user.id, revision: row.revision, fingerprint: acknowledgedFp, updatedAt: row.updated_at || new Date().toISOString() });
     setStatus('linked', hasNewerLocalChanges ? '云端已保存上一笔修改，正在继续同步最新变更…' : '已连接云端，修改将自动同步。');
     ensureRealtimeAndPolling();
     if (hasNewerLocalChanges) schedulePush(150);
   }
-  async function applyRemote(row, message) {
+  function applyRemote(row, message) {
     const a = app();
     if (!a || typeof a.applyRemoteState !== 'function') throw new Error('页面适配器未准备好。');
     const noticeKey = user.id + ':' + row.revision + ':' + fingerprint(row.state);
-    // Download cloud media into IndexedDB before switching the workspace. If any
-    // download/write fails, the current local workspace remains untouched.
-    const localizedState = await localizeCloudMediaState(row.state);
     applyingRemote = true;
     try {
-      a.applyRemoteState(localizedState);
+      a.applyRemoteState(row.state);
     } finally {
       applyingRemote = false;
     }
+    // The application may normalise/migrate the incoming workspace before saving it.
+    // Treat that normalised local snapshot as the acknowledged remote state so that
+    // applying a remote update never immediately echoes the same data back to cloud.
     const appliedSnapshot = getAppStateOrThrow();
     setLinked(row, appliedSnapshot);
     if (message && lastRemoteNoticeKey !== noticeKey) {
@@ -960,10 +532,9 @@
     if (upload && row.revision === upload.expectedRevision + 1 && rowFp === upload.fingerprint) {
       status.revision = row.revision;
       status.updatedAt = row.updated_at;
-      const acknowledgedLocalFingerprint = upload.localFingerprint || upload.fingerprint;
-      lastSnapshotFingerprint = acknowledgedLocalFingerprint;
-      writeMeta({ userId: user.id, revision: row.revision, fingerprint: acknowledgedLocalFingerprint, cloudFingerprint: rowFp, updatedAt: row.updated_at || new Date().toISOString() });
-      const hasNewerLocalChanges = localFp !== acknowledgedLocalFingerprint;
+      lastSnapshotFingerprint = upload.fingerprint;
+      writeMeta({ userId: user.id, revision: row.revision, fingerprint: upload.fingerprint, updatedAt: row.updated_at || new Date().toISOString() });
+      const hasNewerLocalChanges = localFp !== upload.fingerprint;
       status.hasLocalChanges = hasNewerLocalChanges;
       dirty = hasNewerLocalChanges;
       conflictRow = null;
@@ -975,24 +546,22 @@
     // A revision can advance without changing the workspace payload (for example,
     // duplicate/normalising writes from another client). Acknowledge any such row
     // regardless of the revision gap, but do not re-apply it or show a toast.
-    if (rowFp === meta.cloudFingerprint || (!meta.cloudFingerprint && rowFp === localFp)) {
-      const localHasChanges = dirty || (!!meta.fingerprint && localFp !== meta.fingerprint);
+    if (rowFp === localFp) {
       status.revision = row.revision;
       status.updatedAt = row.updated_at;
-      status.hasLocalChanges = localHasChanges;
+      status.hasLocalChanges = false;
       status.error = '';
-      dirty = localHasChanges;
+      dirty = false;
       conflictRow = null;
-      lastSnapshotFingerprint = meta.fingerprint || localFp;
-      writeMeta({ userId: user.id, revision: row.revision, fingerprint: meta.fingerprint || localFp, cloudFingerprint: rowFp, updatedAt: row.updated_at || new Date().toISOString() });
-      setStatus('linked', localHasChanges ? '云端版本未变化，本机仍有待同步修改。' : '本机数据已与云端保持一致。');
+      lastSnapshotFingerprint = localFp;
+      writeMeta({ userId: user.id, revision: row.revision, fingerprint: localFp, updatedAt: row.updated_at || new Date().toISOString() });
+      setStatus('linked', '本机数据已与云端保持一致。');
       ensureRealtimeAndPolling();
-      if (localHasChanges) schedulePush(150);
       return;
     }
     const localMatchesSynced = meta.userId === user.id && localFp === meta.fingerprint && !dirty;
     if (localMatchesSynced) {
-      await applyRemote(row, '已自动接收其他设备的更新。');
+      applyRemote(row, '已自动接收其他设备的更新。');
     } else {
       showConflict(row);
     }
@@ -1035,16 +604,10 @@
   async function bootstrapUser(nextUser) {
     if (!nextUser || !nextUser.id) return;
     if (bootPromise && bootUserId === nextUser.id) return bootPromise;
-    refreshUploadQueueStatus(false).catch(() => {});
-    if (user && user.id !== nextUser.id) {
-      mediaUrlCache.clear();
-      for (const key of cloudMediaReferenceCache.keys()) if (!key.startsWith(String(nextUser.id).toLowerCase() + ':')) cloudMediaReferenceCache.delete(key);
-      for (const key of cloudRemoteToLocalCache.keys()) if (!key.startsWith(String(nextUser.id).toLowerCase() + ':')) cloudRemoteToLocalCache.delete(key);
-    }
+    if (user && user.id !== nextUser.id) mediaUrlCache.clear();
     bootUserId = nextUser.id;
     bootPromise = (async () => {
       user = nextUser;
-      refreshUploadQueueStatus(false).catch(() => {});
       status.revision = 0;
       status.updatedAt = null;
       status.error = '';
@@ -1061,33 +624,7 @@
         return;
       }
       const meta = readMeta();
-      let local = getAppStateOrThrow();
-      const originalLocalFingerprint = fingerprint(local);
-      // V20.22 stored Supabase URIs back into local workspace JSON. Cache those
-      // existing cloud objects into IndexedDB once so the upgraded app regains
-      // offline media access without changing the user's actual content.
-      if (containsCloudMedia(local)) {
-        try {
-          const localized = await localizeCloudMediaState(local);
-          const localizedFingerprint = fingerprint(localized);
-          if (localizedFingerprint !== originalLocalFingerprint) {
-            const a = app();
-            applyingRemote = true;
-            try { a.applyRemoteState(localized); }
-            finally { applyingRemote = false; }
-            local = getAppStateOrThrow();
-            if (meta.userId === user.id && meta.fingerprint === originalLocalFingerprint) {
-              meta.fingerprint = fingerprint(local);
-              if (!meta.cloudFingerprint && row && row.revision === Number(meta.revision || 0)) meta.cloudFingerprint = fingerprint(row.state);
-              writeMeta(meta);
-            }
-          }
-        } catch (error) {
-          // Keep the current workspace untouched if caching cannot complete. The
-          // normal signed-URL resolver can still show cloud files while online.
-          console.warn('[EmbeddedSync] Existing cloud media could not be cached locally; current workspace was preserved.', error);
-        }
-      }
+      const local = getAppStateOrThrow();
       const localFp = fingerprint(local);
       if (!row) {
         status.revision = 0;
@@ -1104,7 +641,7 @@
       const matchesLastSynced = localFp === meta.fingerprint;
       if (row.revision > Number(meta.revision || 0)) {
         if (matchesLastSynced) {
-          await applyRemote(row, '已同步其他设备上的最新数据。');
+          applyRemote(row, '已同步其他设备上的最新数据。');
         } else {
           showConflict(row, '本机与云端在上次同步后都发生了修改。为避免丢失数据，请选择保留哪个版本。');
         }
@@ -1128,11 +665,7 @@
       }
     })().catch(err => {
       setStatus('error', '登录成功，但检查云端数据失败；本地数据仍保留。', err);
-    }).finally(() => {
-      bootPromise = null;
-      refreshUploadQueueStatus(true).catch(() => {});
-      if (user && (status.mode === 'linked' || status.mode === 'needs-upload')) retryPendingUploads().catch(error => { status.error = String(error.message || error); emit(); });
-    });
+    }).finally(() => { bootPromise = null; });
     return bootPromise;
   }
   function attachAuthListener() {
@@ -1270,37 +803,24 @@
     toast('密码已更新。');
     return data;
   }
-  async function uploadLocalUnlocked() {
+  async function uploadLocal() {
     if (!user || status.mode !== 'needs-upload') throw new Error('当前账号的云端工作区不是空白，不能走首次迁移流程。');
+    const snapshot = await prepareStateForStorage(getAppStateOrThrow());
     setStatus('syncing', '正在将当前设备数据首次迁移到云端…');
-    try {
-      const prepared = await prepareStateForStorage(getAppStateOrThrow());
-      const snapshot = prepared.cloudState;
-      const now = new Date().toISOString();
-      const { data, error } = await client.from(TABLE).insert({ user_id: user.id, state: snapshot, revision: 1, updated_at: now }).select('user_id,state,revision,updated_at').single();
-      if (error) {
-        if (error.code === '23505') {
-          const row = await fetchRow();
-          conflictRow = row;
-          setStatus('needs-restore', '迁移时发现云端已出现数据。请先恢复云端版本，或明确选择覆盖。');
-          return;
-        }
-        throw error;
+    const now = new Date().toISOString();
+    const { data, error } = await client.from(TABLE).insert({ user_id: user.id, state: snapshot, revision: 1, updated_at: now }).select('user_id,state,revision,updated_at').single();
+    if (error) {
+      if (error.code === '23505') {
+        const row = await fetchRow();
+        conflictRow = row;
+        setStatus('needs-restore', '迁移时发现云端已出现数据。请先恢复云端版本，或明确选择覆盖。');
+        return;
       }
-      const row = normaliseCloudRow(data);
-      setLinked(row, prepared.localState);
-      app()?.onStorageUsageChanged?.();
-      toast('本机学习数据已迁移到云端；本地媒体仍保存在 IndexedDB，可离线访问。');
-    } catch (error) {
-      // Keep the initial migration actionable after a queued media upload fails.
-      // The local Blob and queue task remain intact for an explicit retry.
-      if (status.mode === 'syncing') setStatus('needs-upload', '首次云端迁移尚未完成；本地数据和附件均已保留，可重试上传。', error);
       throw error;
     }
-  }
-  async function uploadLocal() {
-    if (!user) throw new Error('请先登录。');
-    return withCrossTabLock('mlh-workspace-cloud-write:' + String(user.id).toLowerCase(), uploadLocalUnlocked);
+    const row = normaliseCloudRow(data);
+    setLinked(row, snapshot);
+    toast('本机学习数据已迁移到云端。');
   }
   async function restoreCloud() {
     if (!user) throw new Error('请先登录。');
@@ -1308,14 +828,13 @@
     if (!row) { setStatus('needs-upload', '云端没有数据，可以将此设备数据迁移到云端。'); return; }
     row = await migrateCloudRowMedia(row);
     if (!window.confirm('从云端恢复会覆盖此浏览器当前的学习数据。建议先导出本机 JSON 备份。确定继续吗？')) return;
-    await applyRemote(row, '已从云端恢复学习数据。');
+    applyRemote(row, '已从云端恢复学习数据。');
   }
-  async function overwriteCloudWithLocalUnlocked(expectedRow) {
+  async function overwriteCloudWithLocal(expectedRow) {
     if (!user) throw new Error('请先登录。');
     const row = expectedRow || conflictRow || await fetchRow();
-    if (!row) return uploadLocalUnlocked();
-    const prepared = await prepareStateForStorage(getAppStateOrThrow());
-    const snapshot = prepared.cloudState;
+    if (!row) return uploadLocal();
+    const snapshot = await prepareStateForStorage(getAppStateOrThrow());
     setStatus('syncing', '正在以本机数据更新云端版本…');
     const { data, error } = await client.from(TABLE)
       .update({ state: snapshot, revision: row.revision + 1, updated_at: new Date().toISOString() })
@@ -1327,12 +846,8 @@
       showConflict(newer, '覆盖操作期间云端又发生了变化。没有覆盖任何数据，请重新检查冲突。');
       return;
     }
-    setLinked(normaliseCloudRow(data), prepared.localState);
-    toast('云端已更新为此设备的数据；本地媒体仍保存在 IndexedDB。');
-  }
-  async function overwriteCloudWithLocal(expectedRow) {
-    if (!user) throw new Error('请先登录。');
-    return withCrossTabLock('mlh-workspace-cloud-write:' + String(user.id).toLowerCase(), () => overwriteCloudWithLocalUnlocked(expectedRow));
+    setLinked(normaliseCloudRow(data), snapshot);
+    toast('云端已更新为此设备的数据。');
   }
   async function forceUploadLocal() {
     if (!user) throw new Error('请先登录。');
@@ -1344,7 +859,7 @@
     const row = conflictRow;
     if (choice === 'remote') {
       if (!window.confirm('将采用云端版本并覆盖本机当前数据。建议先导出本机 JSON 备份。确定继续吗？')) return;
-      await applyRemote(row, '已采用云端版本；本机媒体已缓存到 IndexedDB。');
+      applyRemote(row, '已采用云端版本；本机数据已更新。');
     } else if (choice === 'local') {
       if (!window.confirm('将用本机版本覆盖云端。其他设备尚未同步的更改可能丢失。确定继续吗？')) return;
       await overwriteCloudWithLocal(row);
@@ -1363,19 +878,17 @@
       }
     }), delay == null ? 850 : delay);
   }
-  async function pushLocalNowUnlocked() {
+  async function pushLocalNow() {
     if (!client || !user || status.mode !== 'linked' || !dirty) return;
     if (pushInFlight) { pendingPush = true; return; }
     pushInFlight = true;
     pendingPush = false;
     let uploadFailed = false;
     try {
-      const prepared = await prepareStateForStorage(getAppStateOrThrow());
-      const snapshot = prepared.cloudState;
-      const fp = fingerprint(prepared.localState);
-      const cloudFp = fingerprint(snapshot);
+      const snapshot = await prepareStateForStorage(getAppStateOrThrow());
+      const fp = fingerprint(snapshot);
       const expectedRevision = status.revision;
-      inFlightUpload = { expectedRevision, fingerprint: cloudFp, localFingerprint: fp };
+      inFlightUpload = { expectedRevision, fingerprint: fp };
       if (fp === lastSnapshotFingerprint) {
         dirty = false;
         status.hasLocalChanges = false;
@@ -1392,8 +905,7 @@
         showConflict(row, '上传时发现云端已被其他设备修改。为避免覆盖，自动上传已暂停。');
         return;
       }
-      setLinked(normaliseCloudRow(data), prepared.localState);
-      app()?.onStorageUsageChanged?.();
+      setLinked(normaliseCloudRow(data), snapshot);
     } catch (error) {
       uploadFailed = true;
       throw error;
@@ -1405,11 +917,6 @@
       if (shouldPushAgain) schedulePush(150);
     }
   }
-  async function pushLocalNow() {
-    if (!user) return;
-    return withCrossTabLock('mlh-workspace-cloud-write:' + String(user.id).toLowerCase(), pushLocalNowUnlocked);
-  }
-
   async function getProjectUsage() {
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再查看项目容量。');
     if (!client.functions || typeof client.functions.invoke !== 'function') {
@@ -1455,8 +962,6 @@
     schedulePush();
   }
   async function initialiseFromConfig() {
-    const appApi = app();
-    if (appApi && appApi.whenReady && typeof appApi.whenReady.then === 'function') await appApi.whenReady;
     const cfg = readConfig();
     if (!cfg.url || !cfg.publishableKey) {
       status.configured = false;
@@ -1479,7 +984,7 @@
   }
 
   window.EmbeddedSync = {
-    getStatus: () => ({ ...status, uploadQueue: { ...(status.uploadQueue || {}) }, user: status.user ? { ...status.user } : null, conflict: !!conflictRow }),
+    getStatus: () => ({ ...status, user: status.user ? { ...status.user } : null, conflict: !!conflictRow }),
     getConfig: readConfig,
     configure,
     signIn,
@@ -1493,27 +998,14 @@
     syncNow,
     getProjectUsage,
     uploadMediaFile,
-    retryPendingUploads,
     resolveMediaUrl,
-    downloadMediaBlob,
     scanStorageCleanup,
     cleanupOrphanedStorage,
     cleanupRemovedMedia,
-    getCloudMediaReferenceForLocalId,
-    forgetCloudMediaReferenceForLocalId,
     onLocalSave,
     reinitialise: initialiseFromConfig
   };
 
-  window.addEventListener('online', () => {
-    if (!user) return;
-    retryPendingUploads().catch(error => { status.error = String(error.message || error); emit(); });
-    if (dirty && status.mode === 'linked') schedulePush(250);
-  });
-
   // If config is supplied in sync-config.js, it is picked up automatically on page load.
-  initialiseFromConfig().then(() => refreshUploadQueueStatus(true)).catch(() => {});
+  initialiseFromConfig();
 })();
-
-// Executed as an ES module; the public compatibility API remains window.EmbeddedSync.
-export {};

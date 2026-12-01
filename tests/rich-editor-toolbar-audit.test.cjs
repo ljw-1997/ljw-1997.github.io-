@@ -3,19 +3,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const root = path.resolve(__dirname, '..');
-const read = relative => fs.readFileSync(path.join(root, relative), 'utf8');
-const views = read('views/page-renderers.mjs');
-const controller = read('editor/rich-editor-controller.mjs');
-const app = read('app.js');
-const toolbarStart = views.indexOf('function renderRichNoteEditor(');
-const toolbarEnd = views.indexOf('\nfunction renderKnowledgeBody', toolbarStart);
+const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const toolbarStart = app.indexOf('function renderRichNoteEditor(');
+const toolbarEnd = app.indexOf('\nfunction renderKnowledgeBody', toolbarStart);
 assert.notEqual(toolbarStart, -1, 'rich editor renderer must exist');
 assert.notEqual(toolbarEnd, -1, 'rich editor renderer must have a boundary');
-const toolbar = views.slice(toolbarStart, toolbarEnd);
-const bindingStart = controller.indexOf('function bindRichEditorEvents(');
-assert.notEqual(bindingStart, -1, 'rich editor delegated event binding must exist');
-const bindings = controller.slice(bindingStart);
+const toolbar = app.slice(toolbarStart, toolbarEnd);
+const clickStart = app.indexOf("document.addEventListener('click',function(e){const action=e.target.closest('[data-rich-action]')");
+const changeStart = app.indexOf("document.addEventListener('change',function(e){\n const select=e.target.closest('[data-rich-select]')", clickStart);
+const clickHandler = app.slice(clickStart, changeStart);
 const submitStart = app.indexOf("document.addEventListener('submit'");
 const submitEnd = app.indexOf("document.addEventListener('change'", submitStart);
 const submitHandler = app.slice(submitStart, submitEnd);
@@ -30,15 +26,15 @@ test('every visible formatting command is wired to the delegated execCommand han
   for (const command of commands) {
     assert.ok(toolbar.includes(`'${command}'`) || toolbar.includes(`data-rich-command="${command}"`), `${command} button must be rendered`);
   }
-  assert.match(bindings, /document\.execCommand\(button\.dataset\.richCommand/);
+  assert.match(clickHandler, /document\.execCommand\(btn\.dataset\.richCommand/);
 });
 
 test('all select controls are connected to the selection-aware change handler', () => {
   for (const control of ['fontName', 'fontSize', 'formatBlock', 'foreColor', 'hiliteColor']) {
     assert.ok(toolbar.includes(`select('${control}'`) || toolbar.includes(`data-rich-select="${control}"`), `${control} selector must be rendered`);
   }
-  assert.match(bindings, /restoreRichEditorSelection\(editor\)[\s\S]*?document\.execCommand\(command, false, value\)/);
-  assert.match(bindings, /updateRichEditorHidden\(editor\);\s*rememberRichEditorSelection\(\);\s*syncRichEditorSoon\(editor\)/);
+  assert.match(app, /restoreRichEditorSelection\(editor\);[\s\S]*?document\.execCommand\(cmd,false,value\)/);
+  assert.match(app, /updateRichEditorHidden\(editor\);rememberRichEditorSelection\(\);syncRichEditorSoon\(editor\)/);
 });
 
 test('link, table, image and attachment insert controls all update the rich editor content', () => {
@@ -46,12 +42,11 @@ test('link, table, image and attachment insert controls all update the rich edit
   assert.match(toolbar, /action\('插入表格','table'/);
   assert.match(toolbar, /data-rich-insert="image"/);
   assert.match(toolbar, /data-rich-insert="file"/);
-  assert.match(bindings, /replaceSelectionWithHtml\(editor, `<a href=/);
-  assert.match(bindings, /replaceSelectionWithBlockHtml\(editor, html\)/);
-  assert.match(views, /function replaceSelectionWithHtml\([\s\S]*?updateRichEditorHidden\(editor\)/);
-  assert.match(views, /function replaceSelectionWithBlockHtml\([\s\S]*?updateRichEditorHidden\(editor\)/);
-  assert.match(views, /function insertRichMediaFile\([\s\S]*?replaceSelectionWithHtml\(editor,richAttachmentHtml/);
-  assert.match(app, /richEditorController\.bindRichEditorEvents\(\{/);
+  assert.match(clickHandler, /replaceSelectionWithHtml\(editor,`<a href=/);
+  assert.match(clickHandler, /replaceSelectionWithBlockHtml\(editor,html\)/);
+  assert.match(app, /function replaceSelectionWithHtml\([\s\S]*?updateRichEditorHidden\(editor\)/);
+  assert.match(app, /function replaceSelectionWithBlockHtml\([\s\S]*?updateRichEditorHidden\(editor\)/);
+  assert.match(app, /function insertRichMediaFile\([\s\S]*?replaceSelectionWithHtml\(editor,richAttachmentHtml/);
 });
 
 test('the form submit handler refreshes hidden rich content from the live editor before constructing FormData', () => {
@@ -62,11 +57,11 @@ test('the form submit handler refreshes hidden rich content from the live editor
 });
 
 test('table insertion splits block text so the table is saved as a sibling, not nested inside a heading or paragraph', () => {
-  const start = views.indexOf('function replaceSelectionWithBlockHtml(');
-  const end = views.indexOf('\nfunction closeMediaLightbox', start);
-  const helper = views.slice(start, end);
+  const start = app.indexOf('function replaceSelectionWithBlockHtml(');
+  const end = app.indexOf('\nfunction closeMediaLightbox', start);
+  const helper = app.slice(start, end);
   assert.match(helper, /beforeRange\.cloneContents\(\)/);
   assert.match(helper, /afterRange\.cloneContents\(\)/);
   assert.match(helper, /parent\.replaceChild\(replacement,container\)/);
-  assert.match(bindings, /replaceSelectionWithBlockHtml\(editor, html\)/);
+  assert.match(clickHandler, /replaceSelectionWithBlockHtml\(editor,html\)/);
 });

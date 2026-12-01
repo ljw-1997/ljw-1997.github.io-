@@ -3,16 +3,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const app = require('./helpers/runtime-source.cjs').readApplicationSource();
+const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
 const submitStart = app.indexOf("document.addEventListener('submit'");
 const submitEnd = app.indexOf("document.addEventListener('change'", submitStart);
 assert.notEqual(submitStart, -1, 'form submit listener must exist');
 assert.notEqual(submitEnd, -1, 'form submit listener must have a boundary');
 const submitHandler = app.slice(submitStart, submitEnd);
 const editStart = submitHandler.indexOf("if(type==='note-edit')");
-const editEnd = submitHandler.indexOf("if(type==='record-edit')", editStart);
+const editEnd = submitHandler.indexOf("if(type==='lesson-create')", editStart);
 assert.notEqual(editStart, -1, 'note edit submit branch must exist');
-assert.notEqual(editEnd, -1, 'note edit branch must end before record editing');
+assert.notEqual(editEnd, -1, 'note edit branch must end before lesson creation');
 const noteEdit = submitHandler.slice(editStart, editEnd);
 
 test('note edit reads the current rich editor DOM instead of relying on a possibly stale FormData value', () => {
@@ -36,8 +36,11 @@ test('successful note edits only show completion after save returns true', () =>
   assert.match(noteEdit, /if\(!save\(\)\)[\s\S]*?ui\.noteMode='view'[\s\S]*?showToast\('知识卡片已更新'\)/);
 });
 
-test('record and resource edit forms preserve their current view when persistence fails', () => {
+test('other edit forms also preserve the editor when persistence fails', () => {
   const branches = [
+    ["if(type==='course-edit')", "if(type==='lesson-edit')"],
+    ["if(type==='lesson-edit')", "if(type==='stage-edit')"],
+    ["if(type==='stage-edit')", "if(type==='record-edit')"],
     ["if(type==='record-edit')", "if(type==='record')"],
     ["if(type==='resource-edit')", "if(type==='resource')"]
   ];
@@ -48,7 +51,7 @@ test('record and resource edit forms preserve their current view when persistenc
     assert.notEqual(to, -1, `${end} boundary must exist`);
     const branch = submitHandler.slice(from, to);
     assert.match(branch, /if\(!save\(\)\)/, `${start} must check save result`);
-    assert.ok(branch.indexOf('if(!save())') < branch.indexOf('renderApp()'), `${start} must not render success before persistence`);
+    assert.ok(branch.indexOf('if(!save())') < branch.indexOf('renderApp()'), `${start} must not render the success view before persistence`);
   }
 });
 
@@ -65,8 +68,8 @@ test('note edit rollback behavior is exercised with a simulated failed persisten
       return null;
     }
   };
-  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast','collectLocalMediaIds','cleanupUnreferencedLocalMedia', `${noteEdit};`);
-  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>false,value=>value,()=>{rendered++;},()=>{},()=>new Set(),()=>Promise.resolve());
+  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast', `${noteEdit};`);
+  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>false,value=>value,()=>{rendered++;},()=>{});
   assert.deepEqual(note,{id:'note-1',title:'旧标题',category:'旧分类',content:'<p>旧正文</p>',updatedAt:'old-time'});
   assert.equal(ui.noteMode,'edit');
   assert.equal(ui.modal,'knowledge-detail');
@@ -87,8 +90,8 @@ test('note edit commits current rich content when persistence succeeds', () => {
       return null;
     }
   };
-  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast','collectLocalMediaIds','cleanupUnreferencedLocalMedia', `${noteEdit};`);
-  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>true,value=>value,()=>{rendered++;},message=>{successMessage=message;},()=>new Set(),()=>Promise.resolve());
+  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast', `${noteEdit};`);
+  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>true,value=>value,()=>{rendered++;},message=>{successMessage=message;});
   assert.equal(note.title,'新标题');
   assert.equal(note.category,'新分类');
   assert.equal(note.content,'<p>新正文</p>');
@@ -108,8 +111,6 @@ test('failed localStorage writes do not clear pending delete undo state or notif
   const context = {
     workspaceRecovery: {active:false},
     STORAGE_KEY: 'embedded-lab-workspace-v1',
-    workspaceStore: { getLastError: () => Object.assign(new Error('quota'),{name:'QuotaExceededError'}), isStale: () => false },
-    persistWorkspaceSerialized(){events.push('write');return false;},
     preserveUndoOnNextSave: false,
     clearPendingDeleteUndo: () => events.push('clear-undo'),
     state: {notes:[]},
@@ -134,8 +135,6 @@ test('pending delete undo state is cleared only after the localStorage write suc
   const context = {
     workspaceRecovery: {active:false},
     STORAGE_KEY: 'embedded-lab-workspace-v1',
-    workspaceStore: { getLastError: () => null, isStale: () => false },
-    persistWorkspaceSerialized(){events.push('write');return true;},
     preserveUndoOnNextSave: false,
     clearPendingDeleteUndo: () => events.push('clear-undo'),
     state: {notes:[]},
