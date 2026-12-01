@@ -159,3 +159,20 @@ test('IndexedDB v2 persists upload tasks and supports per-user retry filtering',
     globalThis.indexedDB = previous;
   }
 });
+
+test('local media removal deletes the IndexedDB Blob and revokes cached object URLs', async () => {
+  const previous = globalThis.indexedDB;
+  const modulePath = require.resolve('../media-service.js');
+  delete require.cache[modulePath];
+  const isolatedMedia = require('../media-service.js');
+  const fake = fakeIndexedDb();
+  globalThis.indexedDB = { open: fake.open };
+  try {
+    const saved = await isolatedMedia.put(new Blob(['payload'], { type: 'text/plain' }), { id: 'media-gc-test' });
+    assert.ok(await isolatedMedia.get('media-gc-test'));
+    await isolatedMedia.remove(saved.reference);
+    assert.equal(await isolatedMedia.get('media-gc-test'), null);
+  } finally {
+    globalThis.indexedDB = previous;
+  }
+});

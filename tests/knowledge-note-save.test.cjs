@@ -65,8 +65,8 @@ test('note edit rollback behavior is exercised with a simulated failed persisten
       return null;
     }
   };
-  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast', `${noteEdit};`);
-  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>false,value=>value,()=>{rendered++;},()=>{});
+  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast','collectLocalMediaIds','cleanupUnreferencedLocalMedia', `${noteEdit};`);
+  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>false,value=>value,()=>{rendered++;},()=>{},()=>new Set(),()=>Promise.resolve());
   assert.deepEqual(note,{id:'note-1',title:'旧标题',category:'旧分类',content:'<p>旧正文</p>',updatedAt:'old-time'});
   assert.equal(ui.noteMode,'edit');
   assert.equal(ui.modal,'knowledge-detail');
@@ -87,8 +87,8 @@ test('note edit commits current rich content when persistence succeeds', () => {
       return null;
     }
   };
-  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast', `${noteEdit};`);
-  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>true,value=>value,()=>{rendered++;},message=>{successMessage=message;});
+  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast','collectLocalMediaIds','cleanupUnreferencedLocalMedia', `${noteEdit};`);
+  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>true,value=>value,()=>{rendered++;},message=>{successMessage=message;},()=>new Set(),()=>Promise.resolve());
   assert.equal(note.title,'新标题');
   assert.equal(note.category,'新分类');
   assert.equal(note.content,'<p>新正文</p>');

@@ -30,3 +30,5 @@ python tests/rich-editor-full-tool-matrix-chromium.py
 `classic-runtime-integration-chromium.py` 使用生成的经典脚本包验证主界面、页面导航和知识卡片编辑；`file-url-smoke-chromium.py` 直接测试 `file://` 启动。两组富文本专项分别检查格式/字号/引用组合，以及编辑器工具的有序两两组合与独立效果。
 
 Node/静态测试与 Chromium 自动化都不代表真实 Supabase Auth/RLS、弱网 TUS 恢复或跨设备同步已在生产项目验收；这些仍需在项目所有者的 Supabase 环境使用专用账号完成。
+
+- V24.4 本地媒体垃圾回收：编辑器移除附件后保存回收、删除卡片后等待撤销窗口再回收、共享引用与其他待撤销快照保护、IndexedDB Blob 删除。
