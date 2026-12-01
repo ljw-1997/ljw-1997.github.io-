@@ -7,8 +7,11 @@
   const SIGNED_URL_TTL = 900;
   const mediaUrlCache = new Map();
   const mediaMigrationInFlight = new Map();
+  const cloudMediaReferenceCache = new Map();
+  const cloudRemoteToLocalCache = new Map();
   const CONFIG_KEY = 'embedded-learning-hub-supabase-config-v1';
   const META_KEY = 'embedded-learning-hub-sync-meta-v1';
+  const MEDIA_MAP_PREFIX = 'embedded-learning-hub-cloud-media-map-v1:';
   const SDK = window.supabase;
 
   let client = null;
@@ -58,6 +61,55 @@
   }
   function readMeta() { try { return JSON.parse(localGet(META_KEY) || 'null') || {}; } catch (_) { return {}; } }
   function writeMeta(meta) { localSet(META_KEY, JSON.stringify(meta)); }
+  function localMediaMapKey(reference, sha256) {
+    const id = window.EmbeddedMedia && window.EmbeddedMedia.idFromReference(reference);
+    return id ? 'local:' + id : 'sha256:' + String(sha256 || '');
+  }
+  function readCloudMediaMap() {
+    if (!user) return {};
+    try { return JSON.parse(localGet(MEDIA_MAP_PREFIX + String(user.id).toLowerCase()) || '{}') || {}; }
+    catch (_) { return {}; }
+  }
+  function getCachedCloudMediaReference(key, sha256) {
+    if (!key || !sha256 || !user) return null;
+    const cacheKey = String(user.id).toLowerCase() + ':' + key;
+    const memory = cloudMediaReferenceCache.get(cacheKey);
+    if (memory && memory.sha256 === sha256 && mediaReferenceToOwnedPath(memory.reference)) return memory.reference;
+    const item = readCloudMediaMap()[key];
+    if (!item || item.sha256 !== sha256 || !mediaReferenceToOwnedPath(item.reference)) return null;
+    cloudMediaReferenceCache.set(cacheKey, item);
+    return item.reference;
+  }
+  function rememberCloudMediaReference(key, sha256, reference) {
+    if (!key || !sha256 || !mediaReferenceToOwnedPath(reference) || !user) return;
+    const item = { sha256, reference, updatedAt: new Date().toISOString() };
+    cloudMediaReferenceCache.set(String(user.id).toLowerCase() + ':' + key, item);
+    const map = readCloudMediaMap();
+    map[key] = item;
+    const entries = Object.entries(map).sort((a, b) => String(b[1].updatedAt || '').localeCompare(String(a[1].updatedAt || '')));
+    const bounded = Object.fromEntries(entries.slice(0, 5000));
+    localSet(MEDIA_MAP_PREFIX + String(user.id).toLowerCase(), JSON.stringify(bounded));
+  }
+  async function getCachedLocalMediaReference(cloudReference) {
+    if (!user || !cloudReference || !window.EmbeddedMedia) return null;
+    const cacheKey = String(user.id).toLowerCase() + ':' + cloudReference;
+    const cachedId = cloudRemoteToLocalCache.get(cacheKey);
+    if (cachedId) {
+      const existing = await window.EmbeddedMedia.get(cachedId);
+      if (existing && existing.blob instanceof Blob) return window.EmbeddedMedia.referenceFor(cachedId);
+      cloudRemoteToLocalCache.delete(cacheKey);
+    }
+    for (const [key, item] of Object.entries(readCloudMediaMap())) {
+      if (!key.startsWith('local:') || !item || item.reference !== cloudReference) continue;
+      const id = key.slice(6);
+      const existing = await window.EmbeddedMedia.get(id);
+      if (existing && existing.blob instanceof Blob) {
+        cloudRemoteToLocalCache.set(cacheKey, id);
+        return window.EmbeddedMedia.referenceFor(id);
+      }
+    }
+    return null;
+  }
   function stableStringify(value) {
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
     if (Array.isArray(value)) return '[' + value.map(item => stableStringify(item) ?? 'null').join(',') + ']';
@@ -220,6 +272,15 @@
     mediaUrlCache.set(cacheKey, { url: data.signedUrl, expiresAt: Date.now() + SIGNED_URL_TTL * 1000 });
     return data.signedUrl;
   }
+  async function downloadMediaBlob(reference) {
+    const path = mediaReferenceToOwnedPath(reference);
+    if (!path) throw new Error('媒体引用不属于当前登录账号，已拒绝读取。');
+    const signedUrl = await resolveMediaUrl(reference, false, undefined, true);
+    const response = await fetch(signedUrl, { credentials: 'omit' });
+    if (!response.ok) throw new Error('读取 Supabase Storage 媒体失败（HTTP ' + response.status + '）。');
+    const blob = await response.blob();
+    return { blob, mime: blob.type || 'application/octet-stream', name: path.split('/').pop() };
+  }
   function collectStorageMediaReferences(value, result = new Set()) {
     if (typeof value === 'string') {
       const pattern = /supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/([a-z0-9][a-z0-9._-]{0,159})/ig;
@@ -368,29 +429,70 @@
   }
 
   function containsInlineMedia(value) {
-    if (typeof value === 'string') return /(?:src|href)\s*=\s*["']data:[^"']+["']/i.test(value);
+    if (typeof value === 'string') return /(?:src|href)\s*=\s*["'](?:data:[^"']+|indexeddb-media:\/\/[^"']+)["']/i.test(value);
     if (Array.isArray(value)) return value.some(containsInlineMedia);
     if (value && typeof value === 'object') return Object.keys(value).some(key => containsInlineMedia(value[key]));
     return false;
   }
+  function containsCloudMedia(value) {
+    if (typeof value === 'string') return /(?:src|href)\s*=\s*["']supabase-storage:\/\/knowledge-media\//i.test(value);
+    if (Array.isArray(value)) return value.some(containsCloudMedia);
+    if (value && typeof value === 'object') return Object.keys(value).some(key => containsCloudMedia(value[key]));
+    return false;
+  }
   async function migrateInlineMediaString(value, cache) {
-    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+)\2/gi;
+    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+|indexeddb-media:\/\/[^"']+)\2/gi;
     const matches = Array.from(value.matchAll(pattern));
     if (!matches.length) return { value, changed: false };
     let output = value;
     for (const match of matches) {
-      const dataUrl = match[3];
-      let reference = cache.get(dataUrl);
+      const mediaReference = match[3];
+      let reference = cache.get(mediaReference);
       if (!reference) {
-        const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(dataUrl);
-        if (!parts) throw new Error('发现无法识别的旧版 Base64 附件；为防止数据丢失，已停止本次云端写入。');
-        const response = await fetch(dataUrl);
-        if (!response.ok) throw new Error('读取旧版 Base64 附件失败，未修改云端工作区。');
-        const blob = await response.blob();
-        let legacyMime = parts[1].toLowerCase();
-        if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
-        reference = await uploadBlobToStorage(blob, legacyMime, 'legacy.' + extensionForMime(legacyMime));
-        cache.set(dataUrl, reference);
+        let blob;
+        let legacyMime;
+        let filename = 'legacy-media';
+        let sourceKey = '';
+        if (mediaReference.startsWith('indexeddb-media://')) {
+          const media = window.EmbeddedMedia && await window.EmbeddedMedia.getByReference(mediaReference);
+          if (!media || !(media.blob instanceof Blob)) throw new Error('云同步需要的本地媒体文件不存在；为保护工作区，已停止云端写入。请先恢复完整备份。');
+          blob = media.blob;
+          legacyMime = media.mime || blob.type || 'application/octet-stream';
+          filename = media.name || filename;
+          const hash = media.sha256 || await window.EmbeddedMedia.digest(blob);
+          sourceKey = localMediaMapKey(mediaReference, hash);
+          reference = getCachedCloudMediaReference(sourceKey, hash);
+          if (!reference && hash) {
+            if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
+            reference = await uploadBlobToStorage(blob, legacyMime, filename + '.' + extensionForMime(legacyMime, filename));
+            rememberCloudMediaReference(sourceKey, hash, reference);
+          }
+        } else {
+          const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(mediaReference);
+          if (!parts) throw new Error('发现无法识别的旧版 Base64 附件；为防止数据丢失，已停止本次云端写入。');
+          const response = await fetch(mediaReference);
+          if (!response.ok) throw new Error('读取旧版 Base64 附件失败，未修改云端工作区。');
+          blob = await response.blob();
+          legacyMime = parts[1].toLowerCase();
+          const hash = await window.EmbeddedMedia.digest(blob);
+          sourceKey = localMediaMapKey(mediaReference, hash);
+          reference = getCachedCloudMediaReference(sourceKey, hash);
+          if (!reference && hash) {
+            if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
+            reference = await uploadBlobToStorage(blob, legacyMime, filename + '.' + extensionForMime(legacyMime, filename));
+            rememberCloudMediaReference(sourceKey, hash, reference);
+          }
+        }
+        if (!reference) {
+          if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
+          reference = await uploadBlobToStorage(blob, legacyMime, filename + '.' + extensionForMime(legacyMime, filename));
+          if (sourceKey) {
+            const media = mediaReference.startsWith('indexeddb-media://') ? await window.EmbeddedMedia.getByReference(mediaReference) : null;
+            const hash = media && media.sha256 || await window.EmbeddedMedia.digest(blob);
+            rememberCloudMediaReference(sourceKey, hash, reference);
+          }
+        }
+        cache.set(mediaReference, reference);
       }
       output = output.replace(match[0], match[1] + match[2] + reference + match[2]);
     }
@@ -419,22 +521,67 @@
     }
     return { state: await visit(state), changed };
   }
-  async function prepareStateForStorage(snapshot) {
-    const originalFingerprint = fingerprint(snapshot);
-    const result = await migrateStateInlineMedia(snapshot);
-    if (result.changed) {
-      // Persist the smaller state locally only when the live workspace has not
-      // changed while the binary uploads were in flight.
-      try {
-        if (fingerprint(getAppStateOrThrow()) === originalFingerprint) {
-          const a = app();
-          if (a && typeof a.applyRemoteState === 'function') a.applyRemoteState(result.state);
-        }
-      } catch (error) {
-        console.warn('[EmbeddedSync] Storage migration completed, but local reference update was deferred.', error);
+  function assertOwnedCloudMediaReferences(value) {
+    if (typeof value === 'string') {
+      const pattern = /supabase-storage:\/\/knowledge-media\/[^\s"'<>]+/ig;
+      let match;
+      while ((match = pattern.exec(value))) {
+        if (!mediaReferenceToOwnedPath(match[0])) throw new Error('工作区包含不属于当前登录账号的 Supabase 媒体引用。为避免跨账号数据泄漏或生成失效链接，已停止云端写入。请先登录原账号并导出完整 ZIP。');
       }
+    } else if (Array.isArray(value)) value.forEach(assertOwnedCloudMediaReferences);
+    else if (value && typeof value === 'object') Object.values(value).forEach(assertOwnedCloudMediaReferences);
+  }
+  async function prepareStateForStorage(snapshot) {
+    // Keep the browser's workspace local-first. The cloud receives Storage URIs,
+    // while the local workspace keeps IndexedDB URIs so it remains usable offline.
+    const result = await migrateStateInlineMedia(snapshot);
+    assertOwnedCloudMediaReferences(result.state);
+    return { localState: clone(snapshot), cloudState: result.state };
+  }
+  async function localizeCloudMediaState(snapshot) {
+    if (!window.EmbeddedMedia || typeof window.EmbeddedMedia.put !== 'function') {
+      throw new Error('本地媒体服务不可用，无法安全缓存云端附件。');
     }
-    return result.state;
+    const cache = new Map();
+    const attributePattern = /((?:src|href)\s*=\s*)([\"'])(supabase-storage:\/\/knowledge-media\/[^\"']+)\2/gi;
+    async function visit(value) {
+      if (typeof value === 'string') {
+        const matches = Array.from(value.matchAll(attributePattern));
+        if (!matches.length) return value;
+        let output = value;
+        for (const match of matches) {
+          const reference = match[3];
+          let localReference = cache.get(reference) || await getCachedLocalMediaReference(reference);
+          if (!localReference) {
+            const media = await downloadMediaBlob(reference);
+            const record = await window.EmbeddedMedia.put(media.blob, {
+              mime: media.mime, name: media.name, source: 'cloud-offline-cache'
+            });
+            localReference = record.reference;
+            const localHash = record.sha256 || await window.EmbeddedMedia.digest(media.blob);
+            const mapKey = localMediaMapKey(localReference, localHash);
+            rememberCloudMediaReference(mapKey, localHash, reference);
+          }
+          cache.set(reference, localReference);
+          const localId = window.EmbeddedMedia.idFromReference(localReference);
+          if (localId) cloudRemoteToLocalCache.set(String(user.id).toLowerCase() + ':' + reference, localId);
+          output = output.replace(match[0], match[1] + match[2] + localReference + match[2]);
+        }
+        return output;
+      }
+      if (Array.isArray(value)) {
+        const result = [];
+        for (const item of value) result.push(await visit(item));
+        return result;
+      }
+      if (value && typeof value === 'object') {
+        const result = {};
+        for (const [key, item] of Object.entries(value)) result[key] = await visit(item);
+        return result;
+      }
+      return value;
+    }
+    return visit(snapshot);
   }
   async function migrateCloudRowMedia(rawRow) {
     const row = normaliseCloudRow(rawRow);
@@ -479,24 +626,24 @@
     dirty = hasNewerLocalChanges;
     conflictRow = null;
     lastSnapshotFingerprint = acknowledgedFp;
-    writeMeta({ userId: user.id, revision: row.revision, fingerprint: acknowledgedFp, updatedAt: row.updated_at || new Date().toISOString() });
+    writeMeta({ userId: user.id, revision: row.revision, fingerprint: acknowledgedFp, cloudFingerprint: fingerprint(row.state), updatedAt: row.updated_at || new Date().toISOString() });
     setStatus('linked', hasNewerLocalChanges ? '云端已保存上一笔修改，正在继续同步最新变更…' : '已连接云端，修改将自动同步。');
     ensureRealtimeAndPolling();
     if (hasNewerLocalChanges) schedulePush(150);
   }
-  function applyRemote(row, message) {
+  async function applyRemote(row, message) {
     const a = app();
     if (!a || typeof a.applyRemoteState !== 'function') throw new Error('页面适配器未准备好。');
     const noticeKey = user.id + ':' + row.revision + ':' + fingerprint(row.state);
+    // Download cloud media into IndexedDB before switching the workspace. If any
+    // download/write fails, the current local workspace remains untouched.
+    const localizedState = await localizeCloudMediaState(row.state);
     applyingRemote = true;
     try {
-      a.applyRemoteState(row.state);
+      a.applyRemoteState(localizedState);
     } finally {
       applyingRemote = false;
     }
-    // The application may normalise/migrate the incoming workspace before saving it.
-    // Treat that normalised local snapshot as the acknowledged remote state so that
-    // applying a remote update never immediately echoes the same data back to cloud.
     const appliedSnapshot = getAppStateOrThrow();
     setLinked(row, appliedSnapshot);
     if (message && lastRemoteNoticeKey !== noticeKey) {
@@ -532,9 +679,10 @@
     if (upload && row.revision === upload.expectedRevision + 1 && rowFp === upload.fingerprint) {
       status.revision = row.revision;
       status.updatedAt = row.updated_at;
-      lastSnapshotFingerprint = upload.fingerprint;
-      writeMeta({ userId: user.id, revision: row.revision, fingerprint: upload.fingerprint, updatedAt: row.updated_at || new Date().toISOString() });
-      const hasNewerLocalChanges = localFp !== upload.fingerprint;
+      const acknowledgedLocalFingerprint = upload.localFingerprint || upload.fingerprint;
+      lastSnapshotFingerprint = acknowledgedLocalFingerprint;
+      writeMeta({ userId: user.id, revision: row.revision, fingerprint: acknowledgedLocalFingerprint, cloudFingerprint: rowFp, updatedAt: row.updated_at || new Date().toISOString() });
+      const hasNewerLocalChanges = localFp !== acknowledgedLocalFingerprint;
       status.hasLocalChanges = hasNewerLocalChanges;
       dirty = hasNewerLocalChanges;
       conflictRow = null;
@@ -546,22 +694,24 @@
     // A revision can advance without changing the workspace payload (for example,
     // duplicate/normalising writes from another client). Acknowledge any such row
     // regardless of the revision gap, but do not re-apply it or show a toast.
-    if (rowFp === localFp) {
+    if (rowFp === meta.cloudFingerprint || (!meta.cloudFingerprint && rowFp === localFp)) {
+      const localHasChanges = dirty || (!!meta.fingerprint && localFp !== meta.fingerprint);
       status.revision = row.revision;
       status.updatedAt = row.updated_at;
-      status.hasLocalChanges = false;
+      status.hasLocalChanges = localHasChanges;
       status.error = '';
-      dirty = false;
+      dirty = localHasChanges;
       conflictRow = null;
-      lastSnapshotFingerprint = localFp;
-      writeMeta({ userId: user.id, revision: row.revision, fingerprint: localFp, updatedAt: row.updated_at || new Date().toISOString() });
-      setStatus('linked', '本机数据已与云端保持一致。');
+      lastSnapshotFingerprint = meta.fingerprint || localFp;
+      writeMeta({ userId: user.id, revision: row.revision, fingerprint: meta.fingerprint || localFp, cloudFingerprint: rowFp, updatedAt: row.updated_at || new Date().toISOString() });
+      setStatus('linked', localHasChanges ? '云端版本未变化，本机仍有待同步修改。' : '本机数据已与云端保持一致。');
       ensureRealtimeAndPolling();
+      if (localHasChanges) schedulePush(150);
       return;
     }
     const localMatchesSynced = meta.userId === user.id && localFp === meta.fingerprint && !dirty;
     if (localMatchesSynced) {
-      applyRemote(row, '已自动接收其他设备的更新。');
+      await applyRemote(row, '已自动接收其他设备的更新。');
     } else {
       showConflict(row);
     }
@@ -604,7 +754,11 @@
   async function bootstrapUser(nextUser) {
     if (!nextUser || !nextUser.id) return;
     if (bootPromise && bootUserId === nextUser.id) return bootPromise;
-    if (user && user.id !== nextUser.id) mediaUrlCache.clear();
+    if (user && user.id !== nextUser.id) {
+      mediaUrlCache.clear();
+      for (const key of cloudMediaReferenceCache.keys()) if (!key.startsWith(String(nextUser.id).toLowerCase() + ':')) cloudMediaReferenceCache.delete(key);
+      for (const key of cloudRemoteToLocalCache.keys()) if (!key.startsWith(String(nextUser.id).toLowerCase() + ':')) cloudRemoteToLocalCache.delete(key);
+    }
     bootUserId = nextUser.id;
     bootPromise = (async () => {
       user = nextUser;
@@ -624,7 +778,33 @@
         return;
       }
       const meta = readMeta();
-      const local = getAppStateOrThrow();
+      let local = getAppStateOrThrow();
+      const originalLocalFingerprint = fingerprint(local);
+      // V20.22 stored Supabase URIs back into local workspace JSON. Cache those
+      // existing cloud objects into IndexedDB once so the upgraded app regains
+      // offline media access without changing the user's actual content.
+      if (containsCloudMedia(local)) {
+        try {
+          const localized = await localizeCloudMediaState(local);
+          const localizedFingerprint = fingerprint(localized);
+          if (localizedFingerprint !== originalLocalFingerprint) {
+            const a = app();
+            applyingRemote = true;
+            try { a.applyRemoteState(localized); }
+            finally { applyingRemote = false; }
+            local = getAppStateOrThrow();
+            if (meta.userId === user.id && meta.fingerprint === originalLocalFingerprint) {
+              meta.fingerprint = fingerprint(local);
+              if (!meta.cloudFingerprint && row && row.revision === Number(meta.revision || 0)) meta.cloudFingerprint = fingerprint(row.state);
+              writeMeta(meta);
+            }
+          }
+        } catch (error) {
+          // Keep the current workspace untouched if caching cannot complete. The
+          // normal signed-URL resolver can still show cloud files while online.
+          console.warn('[EmbeddedSync] Existing cloud media could not be cached locally; current workspace was preserved.', error);
+        }
+      }
       const localFp = fingerprint(local);
       if (!row) {
         status.revision = 0;
@@ -641,7 +821,7 @@
       const matchesLastSynced = localFp === meta.fingerprint;
       if (row.revision > Number(meta.revision || 0)) {
         if (matchesLastSynced) {
-          applyRemote(row, '已同步其他设备上的最新数据。');
+          await applyRemote(row, '已同步其他设备上的最新数据。');
         } else {
           showConflict(row, '本机与云端在上次同步后都发生了修改。为避免丢失数据，请选择保留哪个版本。');
         }
@@ -805,7 +985,8 @@
   }
   async function uploadLocal() {
     if (!user || status.mode !== 'needs-upload') throw new Error('当前账号的云端工作区不是空白，不能走首次迁移流程。');
-    const snapshot = await prepareStateForStorage(getAppStateOrThrow());
+    const prepared = await prepareStateForStorage(getAppStateOrThrow());
+    const snapshot = prepared.cloudState;
     setStatus('syncing', '正在将当前设备数据首次迁移到云端…');
     const now = new Date().toISOString();
     const { data, error } = await client.from(TABLE).insert({ user_id: user.id, state: snapshot, revision: 1, updated_at: now }).select('user_id,state,revision,updated_at').single();
@@ -819,8 +1000,8 @@
       throw error;
     }
     const row = normaliseCloudRow(data);
-    setLinked(row, snapshot);
-    toast('本机学习数据已迁移到云端。');
+    setLinked(row, prepared.localState);
+    toast('本机学习数据已迁移到云端；本地媒体仍保存在 IndexedDB，可离线访问。');
   }
   async function restoreCloud() {
     if (!user) throw new Error('请先登录。');
@@ -828,13 +1009,14 @@
     if (!row) { setStatus('needs-upload', '云端没有数据，可以将此设备数据迁移到云端。'); return; }
     row = await migrateCloudRowMedia(row);
     if (!window.confirm('从云端恢复会覆盖此浏览器当前的学习数据。建议先导出本机 JSON 备份。确定继续吗？')) return;
-    applyRemote(row, '已从云端恢复学习数据。');
+    await applyRemote(row, '已从云端恢复学习数据。');
   }
   async function overwriteCloudWithLocal(expectedRow) {
     if (!user) throw new Error('请先登录。');
     const row = expectedRow || conflictRow || await fetchRow();
     if (!row) return uploadLocal();
-    const snapshot = await prepareStateForStorage(getAppStateOrThrow());
+    const prepared = await prepareStateForStorage(getAppStateOrThrow());
+    const snapshot = prepared.cloudState;
     setStatus('syncing', '正在以本机数据更新云端版本…');
     const { data, error } = await client.from(TABLE)
       .update({ state: snapshot, revision: row.revision + 1, updated_at: new Date().toISOString() })
@@ -846,8 +1028,8 @@
       showConflict(newer, '覆盖操作期间云端又发生了变化。没有覆盖任何数据，请重新检查冲突。');
       return;
     }
-    setLinked(normaliseCloudRow(data), snapshot);
-    toast('云端已更新为此设备的数据。');
+    setLinked(normaliseCloudRow(data), prepared.localState);
+    toast('云端已更新为此设备的数据；本地媒体仍保存在 IndexedDB。');
   }
   async function forceUploadLocal() {
     if (!user) throw new Error('请先登录。');
@@ -859,7 +1041,7 @@
     const row = conflictRow;
     if (choice === 'remote') {
       if (!window.confirm('将采用云端版本并覆盖本机当前数据。建议先导出本机 JSON 备份。确定继续吗？')) return;
-      applyRemote(row, '已采用云端版本；本机数据已更新。');
+      await applyRemote(row, '已采用云端版本；本机媒体已缓存到 IndexedDB。');
     } else if (choice === 'local') {
       if (!window.confirm('将用本机版本覆盖云端。其他设备尚未同步的更改可能丢失。确定继续吗？')) return;
       await overwriteCloudWithLocal(row);
@@ -885,10 +1067,12 @@
     pendingPush = false;
     let uploadFailed = false;
     try {
-      const snapshot = await prepareStateForStorage(getAppStateOrThrow());
-      const fp = fingerprint(snapshot);
+      const prepared = await prepareStateForStorage(getAppStateOrThrow());
+      const snapshot = prepared.cloudState;
+      const fp = fingerprint(prepared.localState);
+      const cloudFp = fingerprint(snapshot);
       const expectedRevision = status.revision;
-      inFlightUpload = { expectedRevision, fingerprint: fp };
+      inFlightUpload = { expectedRevision, fingerprint: cloudFp, localFingerprint: fp };
       if (fp === lastSnapshotFingerprint) {
         dirty = false;
         status.hasLocalChanges = false;
@@ -905,7 +1089,7 @@
         showConflict(row, '上传时发现云端已被其他设备修改。为避免覆盖，自动上传已暂停。');
         return;
       }
-      setLinked(normaliseCloudRow(data), snapshot);
+      setLinked(normaliseCloudRow(data), prepared.localState);
     } catch (error) {
       uploadFailed = true;
       throw error;
@@ -962,6 +1146,8 @@
     schedulePush();
   }
   async function initialiseFromConfig() {
+    const appApi = app();
+    if (appApi && appApi.whenReady && typeof appApi.whenReady.then === 'function') await appApi.whenReady;
     const cfg = readConfig();
     if (!cfg.url || !cfg.publishableKey) {
       status.configured = false;
@@ -999,6 +1185,7 @@
     getProjectUsage,
     uploadMediaFile,
     resolveMediaUrl,
+    downloadMediaBlob,
     scanStorageCleanup,
     cleanupOrphanedStorage,
     cleanupRemovedMedia,

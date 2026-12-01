@@ -25,6 +25,9 @@
     if (candidate.version !== undefined && (!Number.isInteger(candidate.version) || candidate.version < 1)) {
       issue('version', '必须是大于等于 1 的整数。');
     }
+    if (candidate.mediaFormat !== undefined && candidate.mediaFormat !== 1) {
+      issue('mediaFormat', '当前只支持稳定媒体引用格式版本 1。');
+    }
     for (const key of ['profileName', 'courseFilter', 'resourceFilter']) {
       if (candidate[key] !== undefined && !isString(candidate[key])) issue(key, '必须是字符串。');
     }

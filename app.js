@@ -635,22 +635,24 @@ for(const [courseId, goals] of Object.entries(supplementalStageGoals)){
  {id:'r-zephyr',title:'Zephyr Project 文档',category:'官方文档',url:'https://docs.zephyrproject.org/latest/',desc:'参考设备树、Kconfig、驱动模型、构建与 RTOS 工程组织方式。',tag:'RTOS'},
  {id:'r-cppref',title:'cppreference · C 语言',category:'学习教程',url:'https://en.cppreference.com/w/c/language',desc:'作为 C 语言规则、类型、对象生命周期和表达式行为的参考索引。',tag:'LANGUAGE'}
 ];
-function defaultState(){return {version:3,profileName:'学习者',completedLessons:[],records:[],resources:seedResources.map(x=>({...x})),notes:[],importedKnowledgeSets:[],customCourses:[],courseEdits:{},lessonEdits:{},stageEdits:{},addedLessons:{},deletedCourseIds:[],deletedLessonIds:[],courseFilter:'全部',resourceFilter:'全部'};}
+function defaultState(){return {version:4,mediaFormat:1,profileName:'学习者',completedLessons:[],records:[],resources:seedResources.map(x=>({...x})),notes:[],importedKnowledgeSets:[],customCourses:[],courseEdits:{},lessonEdits:{},stageEdits:{},addedLessons:{},deletedCourseIds:[],deletedLessonIds:[],courseFilter:'全部',resourceFilter:'全部'};}
 function isPlainObject(value){return Boolean(value&&typeof value==='object'&&!Array.isArray(value));}
 function normalizeWorkspaceState(candidate,strict=false){
  if(!isPlainObject(candidate))throw new Error('工作区数据必须是 JSON 对象。');
+ const migrated=window.EmbeddedWorkspaceMigrations&&typeof window.EmbeddedWorkspaceMigrations.migrate==='function'
+  ?window.EmbeddedWorkspaceMigrations.migrate(candidate).state:candidate;
  if(strict&&window.EmbeddedWorkspaceSchema&&typeof window.EmbeddedWorkspaceSchema.validate==='function'){
-  const issues=window.EmbeddedWorkspaceSchema.validate(candidate);
+  const issues=window.EmbeddedWorkspaceSchema.validate(migrated);
   if(issues.length)throw new Error('工作区校验失败：'+issues.slice(0,5).join('；'));
  }
- const base=defaultState(),incoming=candidate;
+ const base=defaultState(),incoming=migrated;
  const arrayOfObjects=(key,fallback=[])=>{const value=incoming[key];if(value===undefined)return fallback;if(!Array.isArray(value)||value.some(item=>!isPlainObject(item))){if(strict)throw new Error(`${key} 数据格式不正确。`);return Array.isArray(value)?value.filter(isPlainObject):fallback;}return value;};
  const stringArray=(key)=>{const value=incoming[key];if(value===undefined)return [];if(!Array.isArray(value)||value.some(item=>typeof item!=='string')){if(strict)throw new Error(`${key} 数据格式不正确。`);return Array.isArray(value)?value.filter(item=>typeof item==='string'):[];}return value;};
  const objectMap=(key)=>{const value=incoming[key];if(value===undefined)return {};if(!isPlainObject(value)){if(strict)throw new Error(`${key} 数据格式不正确。`);return {};}const entries=Object.entries(value);if(entries.some(([,v])=>!isPlainObject(v))){if(strict)throw new Error(`${key} 中包含无效条目。`);}return Object.fromEntries(entries.filter(([,v])=>isPlainObject(v)));};
  const added=incoming.addedLessons;let addedLessons={};
  if(added!==undefined){if(!isPlainObject(added)){if(strict)throw new Error('addedLessons 数据格式不正确。');}else{for(const [key,value] of Object.entries(added)){if(!Array.isArray(value)||value.some(item=>!isPlainObject(item))){if(strict)throw new Error('自定义课时列表包含无效条目。');continue;}addedLessons[key]=value;}}}
  const customCourses=arrayOfObjects('customCourses',[]).map(course=>{const lessons=course.lessons;if(lessons!==undefined&&(!Array.isArray(lessons)||lessons.some(item=>!isPlainObject(item)))){if(strict)throw new Error('自定义课程中的课时结构不正确。');return {...course,lessons:Array.isArray(lessons)?lessons.filter(isPlainObject):[]};}return {...course,lessons:Array.isArray(lessons)?lessons:[]};});
- const result={...base,...incoming,version:3,
+ const result={...base,...incoming,version:4,mediaFormat:1,
   profileName:typeof incoming.profileName==='string'?incoming.profileName.slice(0,60):base.profileName,
   completedLessons:stringArray('completedLessons'),records:arrayOfObjects('records',[]),
   resources:arrayOfObjects('resources',base.resources),notes:arrayOfObjects('notes',[]),importedKnowledgeSets:stringArray('importedKnowledgeSets'),customCourses,
@@ -668,7 +670,14 @@ function loadState(){
   const parsed=JSON.parse(raw);
   if(!isPlainObject(parsed))throw new Error('存储内容不是 JSON 对象。');
   const {tasks:legacyTasks,learningPathEdits:legacyLearningPathEdits,...saved}=parsed;
-  return normalizeWorkspaceState(saved,true);
+  const normalized=normalizeWorkspaceState(saved,true);
+  // Schema upgrades are committed only after validation; a failed write leaves the
+  // exact original JSON intact and the app can still expose it for manual backup.
+  if(JSON.stringify(normalized)!==JSON.stringify(parsed)){
+   try{localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));}
+   catch(storageError){setTimeout(()=>showToast('工作区已在内存中升级，但本地版本号暂未写回；请释放浏览器存储空间后重新保存。'),0);}
+  }
+  return normalized;
  }catch(e){
   workspaceRecovery={active:true,raw,reason:String(e&&e.message||e||'未知数据错误'),originalExported:false};
   return defaultState();
@@ -734,7 +743,6 @@ function notifyEmbeddedSyncLocalSave(){
 }
 function save(){
  if(workspaceRecovery.active){showToast('本地数据处于恢复保护模式，已阻止保存，避免覆盖原始数据。请先导入有效备份或明确重置。');return false;}
- if(preserveUndoOnNextSave)preserveUndoOnNextSave=false;else clearPendingDeleteUndo();
  let serialized;
  try{serialized=JSON.stringify(state);}
  catch(e){setTimeout(()=>showToast('当前工作区无法序列化；本次更改尚未可靠保存，请导出可用备份并检查数据结构。'),0);return false;}
@@ -747,6 +755,8 @@ function save(){
   setTimeout(()=>showToast(message),0);
   return false;
  }
+ // A failed write must not discard pending delete-undo data or media.
+ if(preserveUndoOnNextSave)preserveUndoOnNextSave=false;else clearPendingDeleteUndo();
  notifyEmbeddedSyncLocalSave();
  return true;
 }
@@ -2405,7 +2415,7 @@ normalizeModalChrome.sequence=0;
 function renderWorkspaceRecovery(){
  const hasRaw=typeof workspaceRecovery.raw==='string';
  const resetDisabled=hasRaw&&!workspaceRecovery.originalExported;
- return `<section class="workspace-recovery" role="alert" aria-labelledby="workspace-recovery-title"><div class="workspace-recovery-mark">DATA RECOVERY MODE</div><h1 id="workspace-recovery-title">本地工作区无法安全读取</h1><p>检测到当前浏览器中的工作区数据无法通过完整性校验。为避免把临时空白数据写回并覆盖原始内容，应用已进入只读恢复模式，普通编辑和云同步均已暂停。</p><div class="workspace-recovery-reason"><strong>检测信息</strong><span>${esc(workspaceRecovery.reason||'无法读取本地工作区。')}</span></div><div class="workspace-recovery-actions"><button class="btn primary" type="button" data-action="recovery-export-original" ${hasRaw?'':'disabled'}>${icon('download',15)} 下载原始本地数据</button><label class="btn recovery-import-label" for="recovery-import-file">${icon('upload',15)} 导入有效 JSON 备份<input id="recovery-import-file" type="file" accept="application/json,.json" /></label><button class="btn danger" type="button" data-action="recovery-reset" ${resetDisabled?'disabled':''}>放弃损坏数据并初始化空工作区</button></div><p class="workspace-recovery-help">建议先下载原始数据文件，再尝试导入最近一次备份。重置会用初始工作区覆盖当前浏览器中的损坏数据；如果没有可用备份，请先保留下载的原始文件。</p></section>`;
+ return `<section class="workspace-recovery" role="alert" aria-labelledby="workspace-recovery-title"><div class="workspace-recovery-mark">DATA RECOVERY MODE</div><h1 id="workspace-recovery-title">本地工作区无法安全读取</h1><p>检测到当前浏览器中的工作区数据无法通过完整性校验。为避免把临时空白数据写回并覆盖原始内容，应用已进入只读恢复模式，普通编辑和云同步均已暂停。</p><div class="workspace-recovery-reason"><strong>检测信息</strong><span>${esc(workspaceRecovery.reason||'无法读取本地工作区。')}</span></div><div class="workspace-recovery-actions"><button class="btn primary" type="button" data-action="recovery-export-original" ${hasRaw?'':'disabled'}>${icon('download',15)} 下载原始本地数据</button><label class="btn recovery-import-label" for="recovery-import-file">${icon('upload',15)} 导入 JSON 或完整 ZIP 备份<input id="recovery-import-file" type="file" accept="application/json,.json,application/zip,.zip" /></label><button class="btn danger" type="button" data-action="recovery-reset" ${resetDisabled?'disabled':''}>放弃损坏数据并初始化空工作区</button></div><p class="workspace-recovery-help">建议先下载原始数据文件，再尝试导入最近一次备份。重置会用初始工作区覆盖当前浏览器中的损坏数据；如果没有可用备份，请先保留下载的原始文件。</p></section>`;
 }
 function renderApp(){
  if(workspaceRecovery.active){
@@ -2746,21 +2756,49 @@ function renderRecords(){
  <div class="calendar-hint">点击日期查看当日记录；每个颜色块对应一条记录，最多显示 3 条，其余可通过“+N 条”查看。</div></section>
  <section class="record-day-panel panel"><div class="record-day-heading"><div><span class="eyebrow">SELECTED DAY</span><h3>${esc(dateDisplay)}</h3><p>${selectedDateRecords.length?`共 ${selectedDateRecords.length} 条记录 · ${(dayTotal/60).toFixed(dayTotal%60===0?0:1)} 小时学习时间`:'这一天还没有匹配的学习记录'}</p></div><button class="btn" data-action="open-modal" data-modal="record-create" data-date="${esc(selectedDate)}">${icon('plus',14)} 记下今天</button></div><div class="record-day-list">${selectedDateRecords.map(renderRecordDayItem).join('')||`<div class="record-day-empty"><div class="empty-calendar-mark">${icon('calendar',22)}</div><strong>${records.length?'这一天还没有记录':'从一条简短记录开始'}</strong><p>${records.length?'选择日历中有颜色标记的日期，或为这一天新增一条记录。':'记录今天理解的概念、做过的实验，或下次准备验证的问题。'}</p><button class="btn soft" data-action="open-modal" data-modal="record-create" data-date="${esc(selectedDate)}">＋ 新增记录</button></div>`}</div></section>`;
 }function renderResources(){const cats=['全部','官方文档','工具与调试','学习教程','自定义'];const resources=ui.resourceFilter==='全部'?state.resources:state.resources.filter(r=>r.category===ui.resourceFilter);return `${pageHead('资源收藏','收藏、整理并持续维护你常用的技术文档、教程和调试工具。每条资源都可以放大查看与编辑。',button('＋ 添加资源','open-modal','primary','data-modal="resource"'))}<div class="filter-row">${cats.map(c=>`<button class="filter-chip ${ui.resourceFilter===c?'active':''}" data-action="resource-filter" data-filter="${c}">${c}</button>`).join('')}</div><div class="resource-grid">${resources.map(r=>`<article class="resource-card resource-card-interactive" data-resource-id="${esc(r.id)}" tabindex="0" aria-label="查看资源：${esc(r.title)}"><div class="resource-type"><div class="resource-icon">${icon(r.category==='工具与调试'?'terminal':r.category==='学习教程'?'book':'file',19)}</div><span class="pill">${esc(r.category)}</span></div><h3>${esc(r.title)}</h3><p>${esc(r.desc||'个人收藏资源。')}</p><div class="resource-foot"><span>${esc(r.tag||'MY RESOURCE')}</span><div class="resource-card-actions"><button class="btn small" data-action="view-resource" data-id="${esc(r.id)}">查看详情 ${icon('arrow',12)}</button><button class="icon-btn" data-action="edit-resource" data-id="${esc(r.id)}" aria-label="编辑资源：${esc(r.title)}">${icon('note',13)}</button><a href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener noreferrer" aria-label="在新窗口打开 ${esc(r.title)}">${icon('external',13)}</a></div></div></article>`).join('')||`<div class="empty" style="grid-column:1/-1"><strong>这里还没有资源</strong>添加文档链接、教程或你常用的工具。</div>`}</div><div class="notice"><strong>使用建议：</strong>阅读芯片相关内容时，优先以目标型号的数据手册、参考手册、勘误表和官方头文件为准。社区文章适合辅助理解，但不要替代硬件规格依据。</div>`}
-function isRichKnowledgeHtml(source){const text=String(source||'');return /^\s*<(?:div|p|h[1-6]|span|ul|ol|li|blockquote|pre|code|strong|b|em|i|u|s|br|hr|font|a|img|table|thead|tbody|tfoot|tr|th|td|caption)\b/i.test(text)||/<(?:img|table|thead|tbody|tfoot|tr|th|td|caption)\b|<span\s+class=(?:"|')rich-image-frame(?:"|')|<a\s+class=(?:"|')rich-attachment(?:"|')/i.test(text);}
+function isRichKnowledgeHtml(source){const text=String(source||'');const richTag=/<\/?(?:div|p|h[1-6]|span|ul|ol|li|blockquote|pre|code|strong|b|em|i|u|s|strike|del|sup|sub|br|hr|font|a|img|table|thead|tbody|tfoot|tr|th|td|caption)\b[^>]*>/i;return richTag.test(text)||/<(?:img|table|thead|tbody|tfoot|tr|th|td|caption)\b|<span\s+class=(?:"|')rich-image-frame(?:"|')|<a\s+class=(?:"|')rich-attachment(?:"|')/i.test(text);}
 function sanitizeKnowledgeHtml(source){
  const raw=String(source||'');if(!raw.trim())return '';
  if(typeof DOMParser==='undefined')return esc(raw).replace(/\r?\n/g,'<br>');
  const doc=new DOMParser().parseFromString(raw,'text/html');
- const allowed=new Set(['DIV','P','BR','SPAN','H1','H2','H3','H4','H5','H6','STRONG','B','EM','I','U','S','UL','OL','LI','BLOCKQUOTE','PRE','CODE','HR','FONT','A','IMG','TABLE','THEAD','TBODY','TFOOT','TR','TH','TD','CAPTION']);
+ // Chromium may keep a paragraph's alignment on an empty P immediately before
+ // a list (e.g. justifyCenter -> insertUnorderedList). HTML parsing repairs the
+ // invalid P/UL nesting by moving UL/OL to a sibling, so carry that alignment
+ // onto the list before sanitizing or the visual setting would be lost.
+ for(const paragraph of Array.from(doc.body.querySelectorAll('p'))){
+  const hasMeaningfulContent=Array.from(paragraph.childNodes).some(node=>node.nodeType===3?Boolean(node.nodeValue.trim()):node.nodeType===1&&!['BR','UL','OL'].includes(node.tagName));
+  if(hasMeaningfulContent)continue;
+  const list=paragraph.nextElementSibling;
+  if(!list||!['UL','OL'].includes(list.tagName))continue;
+  const align=(paragraph.getAttribute('align')||paragraph.style.textAlign||'').toLowerCase();
+  if(['left','center','right','justify'].includes(align)){
+   if(!list.style.textAlign)list.style.textAlign=align;
+   for(const item of Array.from(list.querySelectorAll('li')))if(!item.style.textAlign)item.style.textAlign=align;
+  }
+  paragraph.remove();
+ }
+ const allowed=new Set(['DIV','P','BR','SPAN','H1','H2','H3','H4','H5','H6','STRONG','B','EM','I','U','S','STRIKE','DEL','SUP','SUB','UL','OL','LI','BLOCKQUOTE','PRE','CODE','HR','FONT','A','IMG','TABLE','THEAD','TBODY','TFOOT','TR','TH','TD','CAPTION']);
  const blocked=new Set(['SCRIPT','STYLE','IFRAME','OBJECT','EMBED','SVG','MATH','TEMPLATE','LINK','META','VIDEO','AUDIO','FORM','INPUT','BUTTON']);
- const fontFamilies={arial:'Arial, Helvetica, sans-serif',yahei:'Microsoft YaHei, sans-serif',simsun:'SimSun, serif',kaiti:'KaiTi, serif',consolas:'Consolas, monospace',georgia:'Georgia, serif'};
- const normalizeFamily=v=>{const x=String(v||'').toLowerCase();if(x.includes('consolas')||x.includes('monospace'))return fontFamilies.consolas;if(x.includes('kaiti')||x.includes('楷体'))return fontFamilies.kaiti;if(x.includes('simsun')||x.includes('宋体'))return fontFamilies.simsun;if(x.includes('georgia'))return fontFamilies.georgia;if(x.includes('yahei')||x.includes('微软雅黑'))return fontFamilies.yahei;if(x.includes('arial')||x.includes('helvetica'))return fontFamilies.arial;return '';};
+ const fontFamilies={
+  arial:'Arial, Helvetica, sans-serif',
+  yahei:'"Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
+  simhei:'SimHei, "WenQuanYi Zen Hei", "Noto Sans CJK JP", sans-serif',
+  simsun:'SimSun, "Noto Serif CJK SC", serif',
+  kaiti:'KaiTi, STKaiti, "AR PL KaitiM GB", cursive',
+  fangsong:'FangSong, STFangsong, "AR PL SungtiL GB", serif',
+  lisu:'LiSu, STLiti, "AR PL Mingti2L Big5", fantasy',
+  youyuan:'YouYuan, STYuanti, "Noto Sans CJK HK", sans-serif',
+  consolas:'Consolas, "Noto Sans Mono CJK SC", monospace',
+  georgia:'Georgia, "Noto Serif", serif'
+ };
+ const normalizeFamily=v=>{const x=String(v||'').toLowerCase();if(x.includes('consolas')||x.includes('noto sans mono')||x.includes('monospace'))return fontFamilies.consolas;if(x.includes('youyuan')||x.includes('styuanti')||x.includes('noto sans cjk hk')||x.includes('幼圆'))return fontFamilies.youyuan;if(x.includes('simhei')||x.includes('wenquanyi zen hei')||x.includes('noto sans cjk jp')||x.includes('黑体'))return fontFamilies.simhei;if(x.includes('fangsong')||x.includes('stfangsong')||x.includes('ar pl sungti')||x.includes('仿宋'))return fontFamilies.fangsong;if(x.includes('lisu')||x.includes('stliti')||x.includes('ar pl mingti')||x.includes('隶书'))return fontFamilies.lisu;if(x.includes('kaiti')||x.includes('st kaiti')||x.includes('ar pl kaiti')||x.includes('楷体'))return fontFamilies.kaiti;if(x.includes('simsun')||x.includes('宋体'))return fontFamilies.simsun;if(x.includes('georgia')||x.includes('noto serif'))return fontFamilies.georgia;if(x.includes('yahei')||x.includes('微软雅黑')||x.includes('noto sans cjk sc'))return fontFamilies.yahei;if(x.includes('arial')||x.includes('helvetica'))return fontFamilies.arial;return '';};
  const safeMediaUrl=(v,kind='link')=>{
   const value=String(v||'').trim();
   if(/^https?:\/\//i.test(value))return value;
   // Stable private Storage references are persisted in HTML; they are resolved to
   // short-lived signed URLs only in the rendered DOM, never saved back to state.
   if(/^supabase-storage:\/\/knowledge-media\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[a-z0-9][a-z0-9._-]{0,159}$/i.test(value))return value;
+  if(/^indexeddb-media:\/\/(?:[0-9a-f-]{36}|media-[a-z0-9-]+)$/i.test(value))return value;
   if(kind!=='attachment'&&kind!=='image')return '';
   const match=/^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(value);
   if(!match)return '';
@@ -2771,7 +2809,7 @@ function sanitizeKnowledgeHtml(source){
   if(kind==='attachment'&&!downloadable.has(mime))return '';
   return value;
  };
- const safeClass=(tag,v)=>{const c=String(v||'').trim();const allowedClasses=tag==='SPAN'?['rich-image-frame']:tag==='A'?['rich-attachment']:tag==='P'?['rich-attachment-row']:tag==='TABLE'?['rich-content-table']:[];return allowedClasses.includes(c)?c:'';};
+ const safeClass=(tag,v)=>{const tokens=String(v||'').trim().split(/\s+/).filter(Boolean);const allowedClasses=tag==='SPAN'?['rich-image-frame','rich-font-size-fixed','rich-script-size-fixed']:tag==='A'?['rich-attachment']:tag==='P'?['rich-attachment-row']:tag==='TABLE'?['rich-content-table']:tag==='BLOCKQUOTE'?['rich-plain-indent']:tag==='SUP'||tag==='SUB'?['rich-script-size-fixed']:[];return tokens.filter(token=>allowedClasses.includes(token)).join(' ');};
  const safeCssColor=value=>{
   const color=String(value||'').trim().toLowerCase();
   if(!color)return '';
@@ -2785,9 +2823,27 @@ function sanitizeKnowledgeHtml(source){
   const result=[];const style=node.style;
   const align=(node.getAttribute('align')||style.textAlign||'').toLowerCase();if(['left','center','right','justify'].includes(align))result.push('text-align:'+align);
   const fam=normalizeFamily(style.fontFamily);if(fam)result.push('font-family:'+fam);
-  const size=style.fontSize||'';if(/^\d{1,2}(?:px|pt|em|rem)$/.test(size)&&parseFloat(size)>=8&&parseFloat(size)<=48)result.push('font-size:'+size);
+  const size=style.fontSize||'';if(/^\d{1,2}(?:\.\d{1,3})?(?:px|pt|em|rem)$/.test(size)&&parseFloat(size)>=8&&parseFloat(size)<=48)result.push('font-size:'+size);
   const foreground=safeCssColor(style.color);if(foreground)result.push('color:'+foreground);
   const background=safeCssColor(style.backgroundColor);if(background)result.push('background-color:'+background);
+  // Preserve CSS-based rich formatting as well as semantic tags. Chromium can
+  // emit these spans after styleWithCSS has been enabled by the color picker.
+  const weight=(style.fontWeight||'').toLowerCase();
+  if(['normal','bold','bolder','lighter'].includes(weight)||/^[1-9]00$/.test(weight))result.push('font-weight:'+weight);
+  const fontStyle=(style.fontStyle||'').toLowerCase();
+  if(['italic','oblique','normal'].includes(fontStyle))result.push('font-style:'+fontStyle);
+  const decoration=(style.textDecorationLine||style.textDecoration||'').toLowerCase().trim();
+  if(decoration&&decoration.split(/\s+/).every(token=>['underline','line-through','overline'].includes(token)))result.push('text-decoration-line:'+decoration);
+  const vertical=(style.verticalAlign||'').toLowerCase();
+  if(['super','sub'].includes(vertical))result.push('vertical-align:'+vertical);
+  if(tag==='BLOCKQUOTE'){
+   for(const property of ['marginLeft','marginRight']){
+    const value=style[property]||'';if(/^\d{1,3}px$/.test(value)&&parseInt(value,10)<=240)result.push((property==='marginLeft'?'margin-left:':'margin-right:')+value);
+   }
+   for(const property of ['marginTop','marginBottom']){
+    const value=style[property]||'';if(/^\d{1,2}px$/.test(value)&&parseInt(value,10)<=48)result.push((property==='marginTop'?'margin-top:':'margin-bottom:')+value);
+   }
+  }
   if(tag==='SPAN'&&node.classList.contains('rich-image-frame')){
    const width=style.width||'';if(/^(?:\d{1,4}(?:\.\d+)?px|\d{1,3}(?:\.\d+)?%)$/.test(width))result.push('width:'+width);
    const height=style.height||'';if(/^(?:\d{1,4}(?:\.\d+)?px|\d{1,3}(?:\.\d+)?%)$/.test(height))result.push('height:'+height);
@@ -2803,8 +2859,9 @@ function sanitizeKnowledgeHtml(source){
   if(tag==='TH'||tag==='TD'){
    const padding=style.padding||'';if(/^\d{1,2}px$/.test(padding)&&parseInt(padding,10)<=24)result.push('padding:'+padding);
    const vertical=(style.verticalAlign||'').toLowerCase();if(['top','middle','bottom'].includes(vertical))result.push('vertical-align:'+vertical);
-   const bg=(style.backgroundColor||'').trim();if(/^#[0-9a-f]{3,8}$/i.test(bg))result.push('background-color:'+bg);
-   const borderColor=(style.borderColor||'').trim();if(/^#[0-9a-f]{3,8}$/i.test(borderColor))result.push('border-color:'+borderColor);
+   const bg=safeCssColor(style.backgroundColor);if(bg)result.push('background-color:'+bg);
+   const minWidth=style.minWidth||'';if(/^\d{1,3}px$/.test(minWidth)&&parseInt(minWidth,10)>=20&&parseInt(minWidth,10)<=400)result.push('min-width:'+minWidth);
+   const borderColor=safeCssColor(style.borderColor);if(borderColor)result.push('border-color:'+borderColor);
    const borderWidth=style.borderWidth||'';if(/^\d{1,2}px$/.test(borderWidth)&&parseInt(borderWidth,10)<=4)result.push('border-width:'+borderWidth);
    const borderStyle=(style.borderStyle||'').toLowerCase();if(['solid','dashed','dotted','double'].includes(borderStyle))result.push('border-style:'+borderStyle);
   }
@@ -2817,41 +2874,202 @@ function sanitizeKnowledgeHtml(source){
    clean(child);
    if(!allowed.has(tag)){child.replaceWith(...Array.from(child.childNodes));continue;}
    if(tag==='FONT'){
-    const span=doc.createElement('span');const fam=normalizeFamily(child.getAttribute('face')||child.style.fontFamily);const size=child.style.fontSize||({'1':'10px','2':'12px','3':'14px','4':'16px','5':'18px','6':'24px','7':'32px'}[String(child.getAttribute('size'))]||'');const legacyColor=safeCssColor(child.getAttribute('color')||child.style.color);const legacyBackground=safeCssColor(child.style.backgroundColor);if(fam)span.style.fontFamily=fam;if(/^\d{1,2}(?:px|pt|em|rem)$/.test(size)&&parseFloat(size)>=8&&parseFloat(size)<=48)span.style.fontSize=size;if(legacyColor)span.style.color=legacyColor;if(legacyBackground)span.style.backgroundColor=legacyBackground;while(child.firstChild)span.appendChild(child.firstChild);child.replaceWith(span);continue;
+    const span=doc.createElement('span');const fam=normalizeFamily(child.getAttribute('face')||child.style.fontFamily);/* Match Chromium's actual legacy FONT size table: 1=10, 2=13, 3=16, 4=18, 5=24, 6=32, 7=48px. */const size=child.style.fontSize||({'1':'10px','2':'13px','3':'16px','4':'18px','5':'24px','6':'32px','7':'48px'}[String(child.getAttribute('size'))]||'');const legacyColor=safeCssColor(child.getAttribute('color')||child.style.color);const legacyBackground=safeCssColor(child.style.backgroundColor);if(fam)span.style.fontFamily=fam;if(/^\d{1,2}(?:\.\d{1,3})?(?:px|pt|em|rem)$/.test(size)&&parseFloat(size)>=8&&parseFloat(size)<=48){span.style.fontSize=size;span.classList.add('rich-font-size-fixed');}if(legacyColor)span.style.color=legacyColor;if(legacyBackground)span.style.backgroundColor=legacyBackground;while(child.firstChild)span.appendChild(child.firstChild);child.replaceWith(span);continue;
    }
    const attrs={};
    if(tag==='IMG'){
-    const stableRef=child.getAttribute('data-storage-ref')||child.getAttribute('src');
+    const stableRef=child.getAttribute('data-storage-ref')||child.getAttribute('data-local-media-ref')||child.getAttribute('src');
     const src=safeMediaUrl(stableRef,'image');if(!src){child.replaceWith(...Array.from(child.childNodes));continue;}attrs.src=src;
     if(src.startsWith('supabase-storage://'))attrs['data-storage-ref']=src;
+    if(src.startsWith('indexeddb-media://'))attrs['data-local-media-ref']=src;
     attrs.alt=String(child.getAttribute('alt')||'插入的图片').slice(0,240);const title=child.getAttribute('title');if(title)attrs.title=String(title).slice(0,240);
    }else if(tag==='A'){
-    const rawHref=child.getAttribute('data-storage-ref')||child.getAttribute('href')||'';
+    const rawHref=child.getAttribute('data-storage-ref')||child.getAttribute('data-local-media-ref')||child.getAttribute('href')||'';
     const isAttachment=child.classList.contains('rich-attachment')&&child.hasAttribute('download');
     const href=isAttachment?safeMediaUrl(rawHref,'attachment'):safeMediaUrl(rawHref,'link');
     if(!href){child.replaceWith(...Array.from(child.childNodes));continue;}attrs.href=href;
     if(isAttachment&&href.startsWith('supabase-storage://'))attrs['data-storage-ref']=href;
+    if(isAttachment&&href.startsWith('indexeddb-media://'))attrs['data-local-media-ref']=href;
     if(isAttachment){const dl=child.getAttribute('download');attrs.download=String(dl||'download').replace(/[\\/:*?"<>|]/g,'_').slice(0,180)||'download';}
     const title=child.getAttribute('title');if(title)attrs.title=String(title).slice(0,240);
    }
-   const cls=safeClass(tag,child.getAttribute('class'));if(cls)attrs.class=cls;
    if(tag==='TABLE')attrs.class='rich-content-table';
    if(tag==='TH'||tag==='TD'){
     for(const key of ['colspan','rowspan']){const n=Number(child.getAttribute(key));if(Number.isInteger(n)&&n>=1&&n<=20)attrs[key]=String(n);}
     if(tag==='TH'){const scope=(child.getAttribute('scope')||'').toLowerCase();if(['row','col','rowgroup','colgroup'].includes(scope))attrs.scope=scope;}
    }
+   if(tag==='SPAN'&&!child.classList.contains('rich-font-size-fixed')){
+    // One-time compatibility repair for V20.19 and earlier stored spans. Their
+    // sanitizer converted FONT sizes with the wrong px table, so the saved text
+    // was already one visual size smaller. Mark converted spans to prevent a
+    // second pass from upgrading them again.
+    const legacyFontSizes={'12px':'13px','14px':'16px','16px':'18px','18px':'24px','24px':'32px','32px':'48px'};
+    const oldSize=child.style.fontSize||'';
+    if(legacyFontSizes[oldSize]){child.style.fontSize=legacyFontSizes[oldSize];child.classList.add('rich-font-size-fixed');}
+   }
+   let classValue=child.getAttribute('class');
+   // Chromium's execCommand('indent') creates a BLOCKQUOTE with explicit
+   // border:none and padding:0. Mark only this browser-generated wrapper as
+   // plain indentation so semantic quotes keep their original visual treatment.
+   if(tag==='BLOCKQUOTE'&&!classValue){
+    // Only auto-classify the exact Chromium shape emitted by execCommand('indent').
+    // A semantic quote can also carry a left margin; treating any margin-only
+    // blockquote as indentation would silently strip its quote presentation.
+    const leftMargin=parseInt(child.style.marginLeft||'0',10);
+    const hasExplicitPlainFrame=(child.style.borderStyle==='none'||child.style.border==='none')&&(!child.style.padding||child.style.padding==='0px');
+    if(hasExplicitPlainFrame&&leftMargin>0)classValue='rich-plain-indent';
+   }
+   const cls=safeClass(tag,classValue);if(cls)attrs.class=cls;
    if(tag==='SPAN'&&attrs.class==='rich-image-frame'){attrs.contenteditable='false';}
    const style=cleanStyle(child,tag);if(style)attrs.style=style;
    for(const attr of Array.from(child.attributes))child.removeAttribute(attr.name);
    for(const [k,v] of Object.entries(attrs))child.setAttribute(k,v);
   }
  };
- clean(doc.body);return doc.body.innerHTML;
+ const normalizeInlinePaint=(container,property,value)=>{
+  if(!value)return;
+  const cssProperty=property.replace(/[A-Z]/g,letter=>'-'+letter.toLowerCase());
+  const walker=doc.createTreeWalker(container,4);
+  const textNodes=[];let textNode;
+  while((textNode=walker.nextNode()))if(textNode.nodeValue&&textNode.nodeValue.length)textNodes.push(textNode);
+  for(const text of textNodes){
+   // SUP/SUB establish their own reduced glyph metrics. If decoration or
+   // highlight is inherited from an outer font-size wrapper, place its paint
+   // in the script run so line/background geometry follows the actual glyphs.
+   let scriptRoot=text.parentElement;
+   while(scriptRoot&&scriptRoot!==container&&!['SUP','SUB'].includes(scriptRoot.tagName))scriptRoot=scriptRoot.parentElement;
+   const hasScriptRoot=scriptRoot&&scriptRoot!==container&&['SUP','SUB'].includes(scriptRoot.tagName);
+   const boundary=hasScriptRoot?scriptRoot:container;
+   let target=text.parentElement;
+   while(target&&target!==boundary&&target.tagName!=='SPAN')target=target.parentElement;
+   if(target&&target!==boundary&&!target.classList.contains('rich-image-frame')){
+    if(property==='textDecorationLine'){
+     const current=(target.style.textDecorationLine||'').split(/\s+/).filter(Boolean);
+     const incoming=String(value).split(/\s+/).filter(Boolean);
+     target.style.textDecorationLine=[...new Set([...current,...incoming])].join(' ');
+    }else if(!target.style.getPropertyValue(cssProperty))target.style.setProperty(cssProperty,value);
+   }else{
+    const wrapper=doc.createElement('span');wrapper.style.setProperty(cssProperty,value);
+    text.parentNode.insertBefore(wrapper,text);wrapper.appendChild(text);
+   }
+  }
+ };
+ const unwrapInline=(node)=>node.replaceWith(...Array.from(node.childNodes));
+ const normalizeInlineMarkup=(root)=>{
+  // Paint applied directly to a script element is moved to its text run. This
+  // keeps the highlight/decoration box tied to the actual script glyph metrics.
+  for(const script of Array.from(root.querySelectorAll('sup,sub'))){
+   const decoration=script.style.textDecorationLine||script.style.textDecoration||'';
+   const background=script.style.backgroundColor||'';
+   if(decoration){normalizeInlinePaint(script,'textDecorationLine',decoration);script.style.removeProperty('text-decoration-line');script.style.removeProperty('text-decoration');}
+   if(background){normalizeInlinePaint(script,'backgroundColor',background);script.style.removeProperty('background-color');}
+  }
+  // Semantic underline/strike tags are converted to CSS on the innermost
+  // text span. This makes their line position follow the final font size,
+  // including text inside SUP/SUB and mixed-size selections.
+  for(const node of Array.from(root.querySelectorAll('u,s,strike,del'))){
+   if(!node.isConnected)continue;
+   normalizeInlinePaint(node,'textDecorationLine',node.tagName==='U'?'underline':'line-through');
+   // Chromium may attach a selected highlight (or another inline appearance)
+   // directly to U/S/STRIKE/DEL. Move those safe paint/font properties before
+   // unwrapping the semantic tag, otherwise a later sanitizer pass drops them.
+   for(const property of ['backgroundColor','color','fontFamily','fontSize','fontWeight','fontStyle','verticalAlign']){
+    if(node.style[property])normalizeInlinePaint(node,property,node.style[property]);
+   }
+   unwrapInline(node);
+  }
+  // Highlight and CSS decoration may be wrapped around a FONT/SPAN/SUP node
+  // by different browsers depending on command order. Move paint properties
+  // down to the innermost existing SPAN so the highlight box and decoration
+  // use the same computed font metrics as the glyphs.
+  for(const span of Array.from(root.querySelectorAll('span:not(.rich-image-frame)'))){
+   if(!span.isConnected)continue;
+   const decoration=span.style.textDecorationLine||span.style.textDecoration||'';
+   const background=span.style.backgroundColor||'';
+   if(decoration){normalizeInlinePaint(span,'textDecorationLine',decoration);span.style.removeProperty('text-decoration-line');span.style.removeProperty('text-decoration');}
+   if(background){normalizeInlinePaint(span,'backgroundColor',background);span.style.removeProperty('background-color');}
+  }
+  // Remove empty anonymous wrappers left behind by decoration propagation.
+  for(const span of Array.from(root.querySelectorAll('span:not(.rich-image-frame)')).reverse()){
+   if(!span.isConnected||span.className||span.getAttribute('style'))continue;
+   unwrapInline(span);
+  }
+ };
+ const normalizeScriptFontSizes=(root)=>{
+  // Chromium's default SUP/SUB glyph size is 5/6 of its surrounding text. The
+  // font-size command may be applied after the script command and emit an
+  // explicit FONT/SPAN inside SUP/SUB, overriding that default. Scale those
+  // explicit sizes once so either operation order has the same final metrics.
+  const scale=5/6;
+  const scaleFontSize=(value,depth)=>{
+   const match=/^([0-9]+(?:\.[0-9]+)?)(px|pt|rem)$/i.exec(String(value||'').trim());
+   if(!match||depth<1)return '';
+   const scaled=Number(match[1])*Math.pow(scale,depth);
+   return `${Number(scaled.toFixed(3))}${match[2]}`;
+  };
+  const scriptDepth=(element)=>{let depth=0,current=element;while(current&&current!==root){if(current.tagName==='SUP'||current.tagName==='SUB')depth++;current=current.parentElement;}return depth;};
+  for(const script of Array.from(root.querySelectorAll('sup,sub'))){
+   if(!script.isConnected)continue;
+   // If a browser places the explicit size on SUP/SUB itself, move it to an
+   // inner span. This allows future font-size edits to replace only the run.
+   const ownSize=script.style.fontSize||'';
+   if(ownSize&&!script.classList.contains('rich-script-size-fixed')){
+    const scaled=scaleFontSize(ownSize,scriptDepth(script));
+    if(scaled){
+     const run=doc.createElement('span');run.style.fontSize=scaled;run.classList.add('rich-script-size-fixed');
+     while(script.firstChild)run.appendChild(script.firstChild);
+     script.appendChild(run);script.style.removeProperty('font-size');
+    }
+   }
+  }
+  for(const span of Array.from(root.querySelectorAll('span:not(.rich-image-frame)[style]'))){
+   if(!span.isConnected||span.classList.contains('rich-script-size-fixed'))continue;
+   const depth=scriptDepth(span);if(!depth)continue;
+   const scaled=scaleFontSize(span.style.fontSize,depth);if(!scaled)continue;
+   span.style.fontSize=scaled;span.classList.add('rich-script-size-fixed');
+  }
+ };
+ clean(doc.body);normalizeInlineMarkup(doc.body);normalizeScriptFontSizes(doc.body);return doc.body.innerHTML;
 }
 function knowledgeEditorHtml(content){const source=String(content||'');if(!source.trim())return '';if(isRichKnowledgeHtml(source))return sanitizeKnowledgeHtml(source);const rendered=renderEditableLessonText(source);return rendered.replace(/^<div class="editable-lesson-body">/,'').replace(/<\/div>$/,'');}
 function richHtmlPlainText(value){if(typeof DOMParser==='undefined')return String(value||'').replace(/<[^>]*>/g,' ').trim();const doc=new DOMParser().parseFromString(String(value||''),'text/html');return (doc.body.textContent||'').replace(/\u00a0/g,' ').replace(/\s+/g,' ').trim();}
 function storedLessonSource(id){for(const group of Object.values(state.addedLessons||{})){const found=(group||[]).find(x=>x.id===id);if(found)return found;}for(const c of state.customCourses||[]){const found=(c.lessons||[]).find(x=>x.id===id);if(found)return found;}return null;}
 function replaceSelectionWithHtml(editor,html){restoreRichEditorSelection(editor);const before=editor.innerHTML;let inserted=false;try{document.execCommand('insertHTML',false,html);inserted=editor.innerHTML!==before;}catch(_){}if(!inserted){const sel=window.getSelection();if(sel&&sel.rangeCount&&editor.contains(sel.anchorNode)){const range=sel.getRangeAt(0);range.deleteContents();const holder=document.createElement('template');holder.innerHTML=html;const frag=holder.content;const last=frag.lastChild;range.insertNode(frag);if(last){range.setStartAfter(last);range.collapse(true);sel.removeAllRanges();sel.addRange(range);}}else editor.insertAdjacentHTML('beforeend',html);}updateRichEditorHidden(editor);editor.dispatchEvent(new Event('input',{bubbles:true}));}
+function replaceSelectionWithBlockHtml(editor,html){
+ restoreRichEditorSelection(editor);
+ const selection=window.getSelection();
+ if(!selection||!selection.rangeCount||!editor.contains(selection.anchorNode)){replaceSelectionWithHtml(editor,html);return;}
+ const range=selection.getRangeAt(0);
+ let node=range.commonAncestorContainer;node=node&&node.nodeType===1?node:node&&node.parentElement;
+ let container=null;
+ while(node&&node!==editor){
+  if(node.tagName==='LI'){container=node.parentElement&&['UL','OL'].includes(node.parentElement.tagName)?node.parentElement:node;break;}
+  if(['P','H1','H2','H3','H4','H5','H6','PRE','BLOCKQUOTE','TABLE'].includes(node.tagName)){container=node;break;}
+  node=node.parentElement;
+ }
+ if(!container||!container.contains(range.startContainer)||!container.contains(range.endContainer)){replaceSelectionWithHtml(editor,html);return;}
+ const beforeRange=document.createRange();beforeRange.selectNodeContents(container);beforeRange.setEnd(range.startContainer,range.startOffset);
+ const afterRange=document.createRange();afterRange.selectNodeContents(container);afterRange.setStart(range.endContainer,range.endOffset);
+ const beforeContent=beforeRange.cloneContents(),afterContent=afterRange.cloneContents();
+ const beforeWrapper=beforeContent.childNodes.length?container.cloneNode(false):null;
+ const afterWrapper=afterContent.childNodes.length?container.cloneNode(false):null;
+ if(beforeWrapper)beforeWrapper.append(beforeContent);
+ if(afterWrapper)afterWrapper.append(afterContent);
+ const template=document.createElement('template');template.innerHTML=html;
+ const insertedNodes=Array.from(template.content.childNodes);
+ if(!insertedNodes.length){replaceSelectionWithHtml(editor,html);return;}
+ const parent=container.parentNode;if(!parent){replaceSelectionWithHtml(editor,html);return;}
+ const replacement=document.createDocumentFragment();
+ if(beforeWrapper)replacement.appendChild(beforeWrapper);
+ replacement.appendChild(template.content);
+ if(afterWrapper)replacement.appendChild(afterWrapper);
+ parent.replaceChild(replacement,container);
+ const caret=document.createRange();
+ if(afterWrapper){caret.setStart(afterWrapper,0);caret.collapse(true);}
+ else if(insertedNodes.length){const last=insertedNodes[insertedNodes.length-1];caret.setStartAfter(last);caret.collapse(true);}
+ selection.removeAllRanges();selection.addRange(caret);
+ updateRichEditorHidden(editor);editor.dispatchEvent(new Event('input',{bubbles:true}));
+}
 function closeMediaLightbox(root=document.getElementById('rich-media-lightbox')){
  if(!root||!root.isConnected||root.classList.contains('is-closing'))return;
  root.classList.add('is-closing');root.setAttribute('aria-hidden','true');
@@ -2877,15 +3095,27 @@ function setRichUploadProgress(wrap,phase,percent,fileName,detail){
  if(wrap._richUploadHideTimer){clearTimeout(wrap._richUploadHideTimer);wrap._richUploadHideTimer=null;}
  panel.hidden=false;panel.dataset.state=phase;
  const message=panel.querySelector('[data-rich-upload-message]');const file=panel.querySelector('[data-rich-upload-file]');const value=panel.querySelector('[data-rich-upload-percent]');const track=panel.querySelector('[role="progressbar"]');const bar=panel.querySelector('[data-rich-upload-bar]');
- if(message)message.textContent=detail||({uploading:'正在上传',success:'已完成',error:'上传失败'}[phase]||'处理中');
+ if(message)message.textContent=detail||({uploading:'正在保存到本机媒体库',success:'已完成',error:'保存失败'}[phase]||'处理中');
  if(file)file.textContent=fileName||'';
  const known=Number.isFinite(percent);const shown=known?Math.max(0,Math.min(100,Math.round(percent))):null;
  if(value)value.textContent=known?shown+'%':'…';
  if(bar)bar.style.width=known?shown+'%':'32%';
- if(track){track.setAttribute('aria-valuenow',known?String(shown):'0');track.setAttribute('aria-valuetext',known?shown+'%':(detail||'正在上传'));}
+ if(track){track.setAttribute('aria-valuenow',known?String(shown):'0');track.setAttribute('aria-valuetext',known?shown+'%':(detail||'正在保存到本机媒体库'));}
  panel.classList.toggle('is-indeterminate',!known);
  wrap.querySelectorAll('[data-rich-insert]').forEach(button=>{button.disabled=phase==='uploading';});
+ const form=wrap.closest('form');
+ if(phase==='uploading'){
+  // The modal footer is outside the form and associates its submit button with
+  // the form via the `form` attribute. HTMLFormElement.elements includes both
+  // in-form and externally associated controls; querySelectorAll does not.
+  if(form&&!wrap._richUploadSubmitStates)wrap._richUploadSubmitStates=Array.from(form.elements||[]).filter(button=>button.matches&&button.matches('button[type=\"submit\"],input[type=\"submit\"]')).map(button=>({button,disabled:button.disabled}));
+  (wrap._richUploadSubmitStates||[]).forEach(entry=>{if(entry.button.isConnected)entry.button.disabled=true;});
+ }else if(wrap._richUploadSubmitStates){
+  wrap._richUploadSubmitStates.forEach(entry=>{if(entry.button.isConnected)entry.button.disabled=entry.disabled;});
+  wrap._richUploadSubmitStates=null;
+ }
 }
+function hasPendingRichUpload(root=document){return Array.from(root.querySelectorAll('[data-rich-upload-status]')).some(panel=>!panel.hidden&&panel.dataset.state==='uploading');}
 function finishRichUploadProgress(wrap,phase,fileName,detail){
  setRichUploadProgress(wrap,phase,100,fileName,detail);
  const panel=wrap?.querySelector('[data-rich-upload-status]');
@@ -2900,29 +3130,36 @@ function insertRichMediaFile(input,file){
  const attachmentMimes=new Set(['application/pdf','text/plain','text/csv','text/markdown','application/json','application/zip','application/x-zip-compressed','application/x-zip','multipart/x-zip','application/gzip','application/octet-stream','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','application/msword','application/vnd.ms-excel','application/vnd.ms-powerpoint',...rasterMimes]);
  if(kind==='image'&&!rasterMimes.has(mime)){showToast('请选择 PNG、JPEG、GIF、WebP、AVIF 或 BMP 图片；SVG 等主动内容不作为图片内嵌。');return;}
  if(kind!=='image'&&!attachmentMimes.has(mime)){showToast('该文件类型不支持内嵌。支持 PDF、文本/CSV/Markdown、JSON、ZIP、Office 文档和常见位图；HTML、SVG 与脚本文件请勿作为附件插入。');return;}
- setRichUploadProgress(wrap,'uploading',0,file.name||'未命名文件','准备上传');
+ setRichUploadProgress(wrap,'uploading',null,file.name||'未命名文件','正在保存到本机媒体库');
  const insertReference=(mediaRef,previewUrl,releasePreview)=>{
-  if(kind!=='image'){replaceSelectionWithHtml(editor,richAttachmentHtml(mediaRef,file));rememberRichEditorSelection();finishRichUploadProgress(wrap,'success',file.name||'附件','上传完成，已插入正文');showToast('附件已上传并插入 Supabase Storage；数据库仅保存对象引用。');return;}
   const preview=new Image();
-  preview.onerror=()=>{if(releasePreview)URL.revokeObjectURL(previewUrl);replaceSelectionWithHtml(editor,richAttachmentHtml(mediaRef,file));rememberRichEditorSelection();finishRichUploadProgress(wrap,'success',file.name||'图片','图片已上传，已作为附件插入');showToast('当前浏览器无法直接预览该图片格式，已将 Storage 文件作为附件插入，可下载后用本地应用打开。');};
-  preview.onload=()=>{const naturalW=preview.naturalWidth||480,naturalH=preview.naturalHeight||320;const width=Math.max(100,Math.min(640,naturalW));const height=Math.max(70,Math.round(width*naturalH/naturalW));const safeName=esc(file.name||'插入图片');const html=`<span class="rich-image-frame" contenteditable="false" style="display:inline-block;width:${width}px;height:${height}px;max-width:100%;resize:both;overflow:hidden;vertical-align:middle;box-sizing:border-box"><img src="${esc(mediaRef)}" alt="${safeName}" title="${safeName}" style="width:100%;height:100%;object-fit:contain;display:block;max-width:100%"></span>`;replaceSelectionWithHtml(editor,html);rememberRichEditorSelection();if(releasePreview)URL.revokeObjectURL(previewUrl);finishRichUploadProgress(wrap,'success',file.name||'图片','图片已上传并插入正文');showToast(mediaRef.startsWith('supabase-storage://')?'图片已上传 Supabase Storage 并插入；可拖动右下角手柄调整尺寸，点击图片放大。':'图片已插入；可拖动右下角手柄调整尺寸，点击图片放大。');};
+  preview.onerror=()=>{if(releasePreview)URL.revokeObjectURL(previewUrl);replaceSelectionWithHtml(editor,richAttachmentHtml(mediaRef,file));rememberRichEditorSelection();finishRichUploadProgress(wrap,'success',file.name||'图片','图片已保存，已作为附件插入');showToast('当前浏览器无法直接预览该图片格式，已将本机媒体库中的文件作为附件插入，可下载后用本地应用打开。');};
+  preview.onload=()=>{const naturalW=preview.naturalWidth||480,naturalH=preview.naturalHeight||320;const width=Math.max(100,Math.min(640,naturalW));const height=Math.max(70,Math.round(width*naturalH/naturalW));const safeName=esc(file.name||'插入图片');const html=`<span class="rich-image-frame" contenteditable="false" style="display:inline-block;width:${width}px;height:${height}px;max-width:100%;resize:both;overflow:hidden;vertical-align:middle;box-sizing:border-box"><img src="${esc(mediaRef)}" alt="${safeName}" title="${safeName}" style="width:100%;height:100%;object-fit:contain;display:block;max-width:100%"></span>`;replaceSelectionWithHtml(editor,html);rememberRichEditorSelection();if(releasePreview)URL.revokeObjectURL(previewUrl);finishRichUploadProgress(wrap,'success',file.name||'图片','已保存到本机媒体库并插入正文');showToast('图片已保存到本机 IndexedDB 并插入；可拖动右下角手柄调整尺寸，点击图片放大。');};
   preview.src=previewUrl;
  };
- const syncApi=window.EmbeddedSync;const syncStatus=syncApi&&typeof syncApi.getStatus==='function'?syncApi.getStatus():null;
- // When signed in, upload the binary directly to the private Storage bucket. Never
- // fall back to a Base64 workspace write on a Storage failure.
- if(syncStatus&&syncStatus.user&&syncApi&&typeof syncApi.uploadMediaFile==='function'){
-  input.disabled=true;
-  syncApi.uploadMediaFile(file,mime,{onProgress:progress=>setRichUploadProgress(wrap,'uploading',progress,file.name||'附件','正在上传到云端')}).then(storageRef=>{
-   setRichUploadProgress(wrap,'uploading',100,file.name||'附件','上传完成，正在插入正文');
-   if(kind==='image'){const previewUrl=URL.createObjectURL(file);insertReference(storageRef,previewUrl,true);}
-   else insertReference(storageRef,'',false);
-  }).catch(error=>{finishRichUploadProgress(wrap,'error',file.name||'附件','上传失败，请检查网络或稍后重试');showToast('Supabase Storage 上传失败，附件未插入：'+String(error&&error.message||error||'请检查 Storage Bucket 与 RLS 策略。'));}).finally(()=>{input.disabled=false;});
-  return;
+ // All uploads first land in IndexedDB, even when the user is signed in.
+ // The sync adapter uploads this stable local reference to Supabase after the
+ // workspace save; a cloud failure therefore never loses the local attachment.
+ // Local-first mode stores the binary Blob in IndexedDB. The workspace keeps
+ // only a stable URI; Supabase sync migrates this reference to private Storage.
+ if(!window.MediaService||typeof window.MediaService.put!=='function'){
+  finishRichUploadProgress(wrap,'error',file.name||'文件','本地媒体服务未加载');
+  showToast('本地媒体服务未加载，附件未插入；请刷新页面后重试。');return;
  }
- // Offline/local-first mode remains available. These legacy Data URLs are migrated
- // to Storage before any workspace state is written to Supabase.
- const reader=new FileReader();reader.onerror=()=>{finishRichUploadProgress(wrap,'error',file.name||'文件','读取失败，请重新选择文件');showToast('读取文件失败，请重试。');};reader.onprogress=e=>{if(e.lengthComputable)setRichUploadProgress(wrap,'uploading',e.total?e.loaded/e.total*100:null,file.name||'文件','正在读取到本机');};reader.onload=()=>{const rawDataUrl=String(reader.result||'');if(!rawDataUrl.startsWith('data:')){finishRichUploadProgress(wrap,'error',file.name||'文件','文件读取失败');showToast('文件格式读取失败。');return;}const dataUrl=kind==='image'?rawDataUrl:normalizeRichDataUrlMime(rawDataUrl,mime);if(kind==='image')insertReference(dataUrl,dataUrl,false);else{replaceSelectionWithHtml(editor,richAttachmentHtml(dataUrl,file));rememberRichEditorSelection();finishRichUploadProgress(wrap,'success',file.name||'附件','已保存在当前浏览器');showToast('附件已插入本机工作区；登录云同步后会自动迁移到 Supabase Storage。');}};reader.readAsDataURL(file);
+ window.MediaService.put(file,{mime,name:file.name||'media',source:'editor-upload'}).then(record=>{
+  const mediaRef=record.reference;
+  if(kind==='image'){
+   const previewUrl=URL.createObjectURL(file);
+   insertReference(mediaRef,previewUrl,true);
+  }else{
+   replaceSelectionWithHtml(editor,richAttachmentHtml(mediaRef,file));rememberRichEditorSelection();
+   finishRichUploadProgress(wrap,'success',file.name||'附件','已保存到本机媒体库');
+   showToast('附件已保存到本机 IndexedDB；登录云同步后会迁移到 Supabase Storage。');
+  }
+ }).catch(error=>{
+  finishRichUploadProgress(wrap,'error',file.name||'文件','本地保存失败，请重试');
+  showToast('本地媒体保存失败，附件未插入：'+String(error&&error.message||error||'请检查浏览器存储权限。'));
+ });
 }
 function renderRichNoteEditor(content='',config={}){
  const html=knowledgeEditorHtml(content);
@@ -2938,8 +3175,8 @@ function renderRichNoteEditor(content='',config={}){
    <div class="rich-toolbar-groups">
     <div class="rich-toolbar-row rich-toolbar-row-primary" role="group" aria-label="文字格式工具">
     <section class="rich-tool-group rich-tool-group-style" aria-label="字体与段落样式"><span class="rich-tool-group-label">字体与段落样式</span><div class="rich-tool-controls rich-tool-controls-selects">
-     ${select('fontName','字体',`<option value="Arial">无衬线字体</option><option value="Microsoft YaHei">微软雅黑</option><option value="SimSun">宋体</option><option value="KaiTi">楷体</option><option value="Georgia">Georgia</option><option value="Consolas">等宽代码</option>`)}
-     ${select('fontSize','字号',`<option value="3">标准字号</option><option value="2">小号</option><option value="4">大号</option><option value="5">较大</option><option value="6">特大</option><option value="7">超大</option>`)}
+     ${select('fontName','字体',`<option value="Arial" style="font-family:Arial,Helvetica,sans-serif">Arial · 无衬线</option><option value="Microsoft YaHei" style='font-family:"Microsoft YaHei","Noto Sans CJK SC",sans-serif'>微软雅黑 · 现代黑体</option><option value="SimHei" style='font-family:SimHei,"WenQuanYi Zen Hei","Noto Sans CJK JP",sans-serif'>黑体 · 粗笔画</option><option value="SimSun" style='font-family:SimSun,"Noto Serif CJK SC",serif'>宋体 · 衬线</option><option value="KaiTi" style='font-family:KaiTi,STKaiti,"AR PL KaitiM GB",cursive'>楷体 · 楷书笔形</option><option value="FangSong" style='font-family:FangSong,STFangsong,"AR PL SungtiL GB",serif'>仿宋 · 书本文风</option><option value="LiSu" style='font-family:LiSu,STLiti,"AR PL Mingti2L Big5",fantasy'>隶书 · 书法笔形</option><option value="YouYuan" style='font-family:YouYuan,STYuanti,"Noto Sans CJK HK",sans-serif'>幼圆 · 圆润字形</option><option value="Georgia" style='font-family:Georgia,"Noto Serif",serif'>Georgia · 衬线</option><option value="Consolas" style='font-family:Consolas,"Noto Sans Mono CJK SC",monospace'>Consolas · 等宽</option>`)}
+     ${select('fontSize','字号',`<option value="2">小号 · 13px</option><option value="3">标准 · 16px</option><option value="4">大号 · 18px</option><option value="5">较大 · 24px</option><option value="6">特大 · 32px</option><option value="7">超大 · 48px</option>`)}
      ${select('formatBlock','段落样式',`<option value="P">正文</option><option value="H1">标题 1</option><option value="H2">标题 2</option><option value="H3">标题 3</option><option value="H4">标题 4</option><option value="BLOCKQUOTE">引用</option><option value="PRE">代码段</option>`,'rich-heading-select')}
     </div></section>
     <section class="rich-tool-group rich-tool-group-history" aria-label="编辑历史"><span class="rich-tool-group-label">编辑历史</span><div class="rich-tool-controls">${tool('撤销编辑','undo','undo')}${tool('重做编辑','redo','redo')}</div></section>
@@ -2974,14 +3211,14 @@ function renderRichNoteEditor(content='',config={}){
    </div>
   </div>
   <div class="rich-upload-progress" data-rich-upload-status hidden aria-live="polite">
-   <div class="rich-upload-progress-head"><span class="rich-upload-status-mark" aria-hidden="true"></span><div class="rich-upload-progress-copy"><strong data-rich-upload-message>准备上传</strong><small data-rich-upload-file></small></div><span class="rich-upload-progress-value" data-rich-upload-percent>0%</span></div>
-   <div class="rich-upload-progress-track" role="progressbar" aria-label="附件上传进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span data-rich-upload-bar></span></div>
+   <div class="rich-upload-progress-head"><span class="rich-upload-status-mark" aria-hidden="true"></span><div class="rich-upload-progress-copy"><strong data-rich-upload-message>准备保存</strong><small data-rich-upload-file></small></div><span class="rich-upload-progress-value" data-rich-upload-percent>0%</span></div>
+   <div class="rich-upload-progress-track" role="progressbar" aria-label="媒体保存状态" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span data-rich-upload-bar></span></div>
   </div>
   <input class="rich-file-input" data-rich-file-input="image" type="file" accept="image/*" tabindex="-1" aria-hidden="true">
   <input class="rich-file-input" data-rich-file-input="file" type="file" accept="*/*" tabindex="-1" aria-hidden="true">
   <div class="rich-editor-surface" data-rich-editor contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(label)}" data-placeholder="${esc(placeholder)}">${html}</div>
   <textarea class="rich-editor-content-hidden" name="${esc(fieldName)}" tabindex="-1" aria-hidden="true"></textarea>
-  <div class="rich-editor-hint"><span><strong>编辑提示：</strong>先定位光标再插入图片或附件；拖动图片右下角可调整尺寸，查看正文时点击图片可放大。</span><span>云端附件会上传到 Supabase Storage；未登录时暂存在当前浏览器，登录同步后自动迁移。</span></div>
+  <div class="rich-editor-hint"><span><strong>编辑提示：</strong>先定位光标再插入图片或附件；拖动图片右下角可调整尺寸，查看正文时点击图片可放大。</span><span>图片和附件先保存到本机 IndexedDB；登录云同步后会复制到 Supabase Storage，本机仍保留离线副本。</span></div>
  </div>`;
 }
 function renderKnowledgeBody(content){const source=String(content||'');if(isRichKnowledgeHtml(source))return `<div class="knowledge-rich-content">${sanitizeKnowledgeHtml(source)||'<p>暂无内容。</p>'}</div>`;return renderEditableLessonText(source||'暂无内容');}
@@ -3146,7 +3383,7 @@ function renderSettings(){
  if(!ss.sdkReady){cloudActions=`<div class="sync-action-block"><p>Supabase 客户端脚本没有成功加载。网站的本地学习功能仍然可用；请检查网络/CDN 访问后刷新页面。如果所在网络屏蔽 jsDelivr，可将 Supabase JS SDK 下载并自行托管。</p></div>`;}
  else if(ss.mode==='password-recovery'){cloudActions=`<form data-form="cloud-password-update" class="sync-auth-form"><p class="sync-help">已通过邮箱重置链接验证身份。请设置一个新密码，更新成功后即可继续使用云同步。</p><div class="field-row"><div class="field"><label for="sync-new-password">新密码（至少 8 位）</label><input id="sync-new-password" name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="输入新密码" /></div><div class="field"><label for="sync-confirm-password">确认新密码</label><input id="sync-confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" required placeholder="再次输入新密码" /></div></div><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 更新密码</button></div></form>`;}
  else if(ss.user){
-  if(ss.mode==='needs-upload') cloudActions=`<div class="sync-action-block"><p>云端尚无该账号的数据。这是首次迁移的安全入口，不会自动覆盖任何云端内容。</p><button class="btn primary" data-action="sync-upload-local">${icon('upload',15)} 将此设备的数据迁移到云端</button><button class="btn" data-action="export-data">先导出本机备份</button></div>`;
+  if(ss.mode==='needs-upload') cloudActions=`<div class="sync-action-block"><p>云端尚无该账号的数据。这是首次迁移的安全入口，不会自动覆盖任何云端内容。</p><button class="btn primary" data-action="sync-upload-local">${icon('upload',15)} 将此设备的数据迁移到云端</button><button class="btn" data-action="export-full-backup">先导出完整 ZIP（含媒体）</button></div>`;
   else if(ss.mode==='needs-restore') cloudActions=`<div class="sync-action-block"><p>检测到该账号已有云端工作区。新设备建议优先恢复云端数据；只有明确希望用本机数据替换云端时才选择覆盖。</p><button class="btn primary" data-action="sync-restore-cloud">${icon('download',15)} 从云端恢复到此设备</button><button class="btn danger" data-action="sync-force-upload">${icon('upload',15)} 用此设备数据覆盖云端</button></div>`;
   else if(ss.mode==='conflict') cloudActions=`<div class="sync-action-block conflict-block"><strong>检测到并发修改</strong><p>自动上传已暂停。请先导出备份，再明确选择要保留的版本。</p><button class="btn primary" data-action="sync-conflict-remote">${icon('download',15)} 采用云端版本（覆盖本机）</button><button class="btn danger" data-action="sync-conflict-local">${icon('upload',15)} 采用本机版本（覆盖云端）</button></div>`;
   else cloudActions=`<div class="sync-action-block"><button class="btn primary" data-action="sync-now">${icon('radio',15)} 立即检查 / 同步</button>${ss.mode==='error'||ss.mode==='offline'?'<button class="btn" data-action="sync-reconnect">重新连接</button>':''}</div>`;
@@ -3156,7 +3393,7 @@ function renderSettings(){
  }else{
   cloudActions=`<div class="sync-action-block"><p>填写已配置的 Supabase 项目的 Project URL 和 publishable key（旧版 anon key 也可以），然后注册或登录。若使用全新 Supabase 项目，请先在 Supabase Dashboard 完成工作区数据表与 RLS 安全策略初始化；当前精简版不附带数据库初始化脚本。</p><ol class="sync-steps"><li>从 Project Connect / API Keys 页面复制 URL 和 publishable key。</li><li>确认 Authentication 已启用所需登录方式，并配置站点回调地址。</li><li>保存连接配置后，创建账号或登录。</li></ol></div>`;
  }
- return `${pageHead('偏好与数据','管理工作台偏好、跨设备云同步及个人数据备份。')}<div class="settings-grid"><section class="setting-card"><h3>工作台偏好</h3><p>自定义显示称呼，让个人学习空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">工作台称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'学习者')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>课程内容</strong><span>内置知识地图与自定义课程均可长期编辑</span></div><span class="pill green">${allCourses().length} 门</span></div><div class="setting-row"><div><strong>当前本机数据</strong><span>记录、进度、资源、课程编辑和知识卡片</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length} 项+</span></div></section><section class="setting-card"><h3>数据备份与迁移</h3><p>可以随时导出 JSON 备份。云同步启用后，数据也会保存到你的账号云端工作区。</p><div class="setting-actions"><button class="btn primary" data-action="export-data">${icon('download',15)} 导出全部数据 JSON</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入备份 JSON</label><input id="import-file" type="file" accept="application/json,.json" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>首次迁移或恢复云端前，建议先导出本机备份。退出账号不会删除本机缓存；本机缓存和云端都发生修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的学习进度、自定义内容与记录</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div><section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步学习地图编辑、知识卡片、资源收藏、每日记录和学习进度。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}<details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">这里只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。连接配置只保存在当前浏览器；要让所有设备开箱即用，可在发布前将默认值填入 <code>sync-config.js</code>。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section><section class="setting-card" style="margin-top:17px"><h3>如何发布到 GitHub Pages</h3><p>网站是一个无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="lesson-index">01</div><div class="task-copy"><strong>上传全部网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、app.js、sync-client.js、sync-config.js 和 .nojekyll。新 Supabase 项目还需先运行 supabase/sql/workspace-schema.sql。</div></div></div><div class="task-row"><div class="lesson-index">02</div><div class="task-copy"><strong>设置 Supabase 认证与 URL</strong><div class="sub">在 Authentication 配置允许的站点地址，加入 GitHub Pages 的实际地址；若启用邮箱验证，请确认邮件跳转地址。</div></div></div><div class="task-row"><div class="lesson-index">03</div><div class="task-copy"><strong>登录、首次迁移并测试另一台设备</strong><div class="sub">首次登录会要求明确迁移本机数据；其他设备优先恢复云端数据。请验证新建记录后在另一设备出现，以及冲突保护是否按预期工作。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
+ return `${pageHead('偏好与数据','管理工作台偏好、跨设备云同步及个人数据备份。')}<div class="settings-grid"><section class="setting-card"><h3>工作台偏好</h3><p>自定义显示称呼，让个人学习空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">工作台称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'学习者')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>课程内容</strong><span>内置知识地图与自定义课程均可长期编辑</span></div><span class="pill green">${allCourses().length} 门</span></div><div class="setting-row"><div><strong>当前本机数据</strong><span>记录、进度、资源、课程编辑和知识卡片</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length} 项+</span></div></section><section class="setting-card"><h3>数据备份与迁移</h3><p>快速 JSON 备份用于保存工作区结构；完整 ZIP 会额外打包本地与云端媒体文件，并进行 SHA-256 校验。</p><div class="setting-actions"><button class="btn" data-action="export-data">${icon('download',15)} 导出快速 JSON</button><button class="btn primary" data-action="export-full-backup">${icon('package',15)} 导出完整 ZIP（含媒体）</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入 JSON / ZIP</label><input id="import-file" type="file" accept="application/json,.json,application/zip,.zip" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>首次迁移或恢复云端前，建议先导出本机备份。退出账号不会删除本机缓存；本机缓存和云端都发生修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的学习进度、自定义内容与记录</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div><section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步学习地图编辑、知识卡片、资源收藏、每日记录和学习进度。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}<details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">这里只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。连接配置只保存在当前浏览器；要让所有设备开箱即用，可在发布前将默认值填入 <code>sync-config.js</code>。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section><section class="setting-card" style="margin-top:17px"><h3>如何发布到 GitHub Pages</h3><p>网站是一个无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="lesson-index">01</div><div class="task-copy"><strong>上传全部网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、workspace-migrations.js、media-service.js、backup-service.js、app.js、sync-config.js、sync-client.js 和 .nojekyll。新 Supabase 项目还需先运行 supabase/sql/workspace-schema.sql 与 supabase/sql/storage-media.sql。</div></div></div><div class="task-row"><div class="lesson-index">02</div><div class="task-copy"><strong>设置 Supabase 认证与 URL</strong><div class="sub">在 Authentication 配置允许的站点地址，加入 GitHub Pages 的实际地址；若启用邮箱验证，请确认邮件跳转地址。</div></div></div><div class="task-row"><div class="lesson-index">03</div><div class="task-copy"><strong>登录、首次迁移并测试另一台设备</strong><div class="sub">首次登录会要求明确迁移本机数据；其他设备优先恢复云端数据。请验证新建记录后在另一设备出现，以及冲突保护是否按预期工作。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
 }
 function renderSearch(){const q=ui.query.trim().toLowerCase();const found=[];if(q){allCourses().forEach(c=>{if((c.title+c.desc+c.category).toLowerCase().includes(q))found.push({type:'course',id:c.id,title:c.title,desc:`${c.category} · ${c.desc}`});c.lessons.forEach(l=>{if((l.title+l.summary+(l.editableContent||'')+(l.sections||[]).map(s=>(s.body||[]).join(' ')).join(' ')).toLowerCase().includes(q))found.push({type:'lesson',id:l.id,title:l.title,desc:`${c.title} · ${l.summary}`})})});state.notes.forEach(n=>{if((n.title+n.content+n.category).toLowerCase().includes(q))found.push({type:'note',id:n.id,title:n.title,desc:`我的知识库 · ${n.content}`})});state.resources.forEach(r=>{if((r.title+r.desc+r.category+r.url).toLowerCase().includes(q))found.push({type:'resource',id:r.id,title:r.title,desc:`${r.category} · ${r.desc}`})});state.records.forEach(r=>{if((r.title+r.content+r.next+r.category).toLowerCase().includes(q))found.push({type:'record',id:r.id,title:r.title,desc:`每日记录 · ${r.content||'没有补充内容'}`})})}return `${pageHead('搜索结果',q?`关键词：“${esc(ui.query)}” · 找到 ${found.length} 项相关内容。`:'输入关键词，跨课程、笔记、资源和每日记录检索。')}<form id="search-page-form" class="inline-search" style="width:min(520px,100%);margin-bottom:19px">${icon('search',16)}<input name="q" value="${esc(ui.query)}" placeholder="例如：volatile、DMA、HardFault…" /><button class="btn small" type="submit">搜索</button></form><div class="search-results">${found.slice(0,80).map(f=>`<button class="search-result" data-action="search-open" data-type="${esc(f.type)}" data-id="${esc(f.id)}"><span class="sr-icon">${icon(f.type==='course'?'book':f.type==='lesson'?'code':f.type==='note'?'library':f.type==='resource'?'link':'note',19)}</span><span style="min-width:0"><strong>${esc(f.title)}</strong><small>${esc(f.desc).slice(0,180)}</small></span><span style="margin-left:auto;color:#9ba69d">${icon('chevron',16)}</span></button>`).join('')||`<div class="empty"><strong>${q?'没有找到匹配内容':'开始搜索你的学习库'}</strong>${q?'试试更短的关键词，例如“内存”“中断”或“UART”。':'搜索会覆盖课程内容、个人知识卡片、资源收藏和学习记录。'}</div>`}</div>`}
 function renderRecordModal(){const r=state.records.find(x=>x.id===ui.recordId);if(!r){ui.modal=null;return '';}const cats=['基础知识','底层原理','外设驱动','实时系统','工程实践','阅读与整理','自定义'];const known=cats.includes(r.category||'自定义');const categoryOptions=(known?'':`<option value="${esc(r.category||'自定义')}" selected>${esc(r.category||'自定义')}</option>`)+cats.map(c=>`<option value="${c}" ${(r.category||'自定义')===c?'selected':''}>${c}</option>`).join('');if(ui.recordModalMode==='edit')return `<div class="modal-backdrop"><section class="modal record-modal" role="dialog" aria-modal="true" aria-label="编辑学习记录"><div class="modal-head"><div><h2>编辑学习记录</h2><p>修改完成后保存，内容会同步更新到时间线和学习统计。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button></div><p class="record-edit-hint">你可以修改日期、学习时长、类别、学习收获和下一步行动；原有记录会被更新，不会重复新增。</p><form class="record-edit-form" data-form="record-edit" data-id="${esc(r.id)}"><div class="field"><label for="record-edit-title">今天学了什么 *</label><input id="record-edit-title" name="title" required maxlength="100" value="${esc(r.title||'')}" /></div><div class="field-row"><div class="field"><label for="record-edit-date">学习日期</label><input id="record-edit-date" type="date" name="date" value="${esc(r.date||todayStr())}" required /></div><div class="field"><label for="record-edit-minutes">投入时长（分钟）</label><input id="record-edit-minutes" type="number" name="minutes" min="1" max="1440" value="${Math.max(1,Math.min(1440,Number(r.minutes)||30))}" required /></div></div><div class="field"><label for="record-edit-category">学习类别</label><select id="record-edit-category" name="category">${categoryOptions}</select></div><div class="field"><label for="record-edit-content">学习收获 / 卡点</label><textarea id="record-edit-content" name="content" placeholder="今天理解了什么？做了哪个实验？还没搞懂什么？">${esc(r.content||'')}</textarea></div><div class="field"><label for="record-edit-next">下一步行动</label><textarea id="record-edit-next" name="next" placeholder="下一步准备做什么？">${esc(r.next||'')}</textarea></div><div class="modal-actions"><button type="button" class="btn" data-action="cancel-record-edit">取消修改</button><button class="btn primary" type="submit">${icon('check',15)} 保存修改</button></div></form></section></div>`;const d=stampDate(r.date);return `<div class="modal-backdrop"><section class="modal record-modal" role="dialog" aria-modal="true" aria-label="学习记录详情"><div class="modal-head"><div><h2>学习记录详情</h2><p>完整查看你的学习收获、问题与下一步行动。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button></div><div class="record-detail-top"><div class="record-detail-date"><strong>${d.day}</strong><span>${d.month}</span></div><div class="record-detail-heading"><h3>${esc(r.title||'未命名记录')}</h3><p>记录日期：${esc(r.date||'未填写日期')}</p></div></div><div class="record-detail-meta"><span>${icon('book',14)} ${esc(r.category||'学习')}</span><span>${icon('clock',14)} ${Number(r.minutes)||0} 分钟</span><span>${icon('calendar',14)} ${esc(displayDate(r.date,{year:'numeric',month:'long',day:'numeric',weekday:'long'}))}</span>${r.updatedAt?`<span>${icon('checkcircle',14)} 已编辑</span>`:''}</div><section class="record-detail-section"><h3>学习收获 / 卡点</h3><div class="record-detail-text ${r.content?'':'record-detail-empty'}">${esc(r.content||'尚未填写学习收获或遇到的卡点。点击下方“编辑记录”补充内容。')}</div></section><section class="record-detail-section"><h3>下一步行动</h3><div class="record-detail-text ${r.next?'':'record-detail-empty'}">${esc(r.next||'尚未设置下一步行动。')}</div></section><div class="record-detail-actions"><div class="record-detail-actions-left"><button class="btn danger" data-action="delete-item" data-type="record" data-id="${esc(r.id)}">${icon('trash',14)} 删除记录</button></div><div class="record-detail-actions-right"><button class="btn" data-action="close-modal">关闭</button><button class="btn primary" data-action="edit-record">${icon('note',15)} 编辑记录</button></div></div></section></div>`}
@@ -3408,11 +3645,19 @@ function undoLastDelete(id=null){
   // current physical array indexes based on other items that are still deleted.
   const restorePatch=JSON.parse(JSON.stringify(pending.patch));
   adjustUndoPatchForRemainingDeletes(restorePatch,pendingDeleteUndos.filter(entry=>entry.id!==pending.id));
+  const previousState=state;
+  const pendingIndex=pendingDeleteUndos.findIndex(entry=>entry.id===pending.id);
   const patched=applyUndoPatch(state,restorePatch);
   const restored=normalizeWorkspaceState(patched,true);
-  removePendingUndoEntry(pending.id);
+  const removedUndo=removePendingUndoEntry(pending.id);
   state=restored;
-  preserveUndoOnNextSave=true;save();persistPendingDeleteUndos();
+  preserveUndoOnNextSave=true;
+  if(!save()){
+   state=previousState;preserveUndoOnNextSave=false;
+   if(removedUndo){pendingDeleteUndos.splice(Math.max(0,Math.min(pendingDeleteUndos.length,pendingIndex)),0,removedUndo);scheduleUndoExpiry(removedUndo);persistPendingDeleteUndos();}
+   renderApp();renderUndoToasts();showToast('撤销操作未能可靠保存，已保留删除记录和原有数据，请释放本地存储空间后重试。');return;
+  }
+  persistPendingDeleteUndos();
   ui.modal=null;ui.recordId=null;ui.resourceMode='view';ui.noteMode='view';
   renderApp();renderUndoToasts();
   showToast(`已撤销${undoItemTypeName(pending)}「${pending.label}」${pending.affectedCount>1?`，恢复 ${pending.affectedCount} 项及其关联数据`:''}。`);
@@ -3470,7 +3715,7 @@ function openLesson(id,options={}){
 }
 function openCourse(id){if(!findCourse(id))return;if(ui.page==='learning'&&ui.learningView==='lesson')saveLastReadPosition(true);ui.page='learning';ui.learningView='course';ui.courseId=id;ui.lessonId=null;renderApp();window.scrollTo({top:0,behavior:'smooth'});}
 function openRecord(id){if(!state.records.some(r=>r.id===id))return;ui.recordId=id;ui.recordModalMode='view';ui.modal='record';renderApp();}
-function toggleLesson(id){const i=state.completedLessons.indexOf(id);if(i>=0)state.completedLessons.splice(i,1);else state.completedLessons.push(id);save();renderApp();showToast(i>=0?'已取消完成标记':'已记录课程进度');}
+function toggleLesson(id){const i=state.completedLessons.indexOf(id);if(i>=0)state.completedLessons.splice(i,1);else state.completedLessons.push(id);if(!save()){if(i>=0)state.completedLessons.splice(i,0,id);else{const added=state.completedLessons.lastIndexOf(id);if(added>=0)state.completedLessons.splice(added,1);}return;}renderApp();showToast(i>=0?'已取消完成标记':'已记录课程进度');}
 function collectWorkspaceStorageMediaReferences(value,result=new Set()){
  if(typeof value==='string'){
   const pattern=/supabase-storage:\/\/knowledge-media\/[0-9a-f-]{36}\/[a-z0-9][a-z0-9._-]{0,159}/ig;
@@ -3556,9 +3801,78 @@ function removeItem(type,id,courseId=null,stageName=null){
  }
  renderApp();renderUndoToasts();
 }
-function downloadText(text,filename,mime='text/plain;charset=utf-8'){const blob=new Blob([text],{type:mime});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-function exportData(){if(workspaceRecovery.active){showToast('当前数据尚未恢复；请使用恢复页面中的“下载原始本地数据”。');return;}const payload={app:'embedded-learning-hub',version:3,exportedAt:new Date().toISOString(),state:state};downloadText(JSON.stringify(payload,null,2),`embedded-learning-hub-backup-${todayStr()}.json`,'application/json;charset=utf-8');showToast('备份文件已生成，请保存到安全位置。');}
-function importData(text){try{
+function downloadBlob(blob,filename){const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
+function downloadText(text,filename,mime='text/plain;charset=utf-8'){downloadBlob(new Blob([text],{type:mime}),filename);}
+function exportData(){if(workspaceRecovery.active){showToast('当前数据尚未恢复；请使用恢复页面中的“下载原始本地数据”。');return;}const payload={app:'embedded-learning-hub',version:4,exportedAt:new Date().toISOString(),state:state};downloadText(JSON.stringify(payload,null,2),`embedded-learning-hub-quick-backup-${todayStr()}.json`,'application/json;charset=utf-8');showToast('快速 JSON 已生成；此文件不包含媒体文件本体，请使用完整 ZIP 进行跨设备迁移。');}
+async function resolveBackupMedia(reference){
+ const service=window.MediaService;
+ if(!service||typeof service.getMedia!=='function')throw new Error('统一媒体服务不可用。');
+ const media=await service.getMedia(reference);
+ if(!media||!(media.blob instanceof Blob))throw new Error('完整备份无法读取媒体文件：'+reference);
+ return {blob:media.blob,mime:media.mime||media.blob.type||'application/octet-stream',name:media.name||'media'};
+}
+async function exportFullBackup(){
+ if(workspaceRecovery.active){showToast('当前数据尚未恢复，暂不能创建完整备份。请先导出原始数据或恢复有效备份。');return;}
+ if(!window.EmbeddedBackup||!window.MediaService){showToast('完整备份或媒体服务尚未加载，请刷新页面后重试。');return;}
+ try{
+  showToast('正在收集工作区和媒体文件并计算校验值…');
+  const result=await window.EmbeddedBackup.createFullBackup(state,resolveBackupMedia);
+  downloadBlob(result.blob,`embedded-learning-hub-full-backup-${todayStr()}.zip`);
+  showToast(`完整 ZIP 已生成：${result.mediaCount} 个媒体文件，已写入 SHA-256 校验信息。`);
+ }catch(error){showToast('完整备份失败：'+String(error&&error.message||error));}
+}
+function collectLocalMediaIds(value,result=new Set()){
+ if(typeof value==='string'){
+  const pattern=/indexeddb-media:\/\/([^\s"'<>]+)/ig;let match;
+  while((match=pattern.exec(value))){const id=window.EmbeddedMedia.idFromReference(match[0]);if(id)result.add(id);}
+ }else if(Array.isArray(value))value.forEach(item=>collectLocalMediaIds(item,result));
+ else if(value&&typeof value==='object')Object.values(value).forEach(item=>collectLocalMediaIds(item,result));
+ return result;
+}
+function assertSelfContainedBackupWorkspace(value){
+ if(typeof value==='string'&&/(?:src|href)\s*=\s*["'](?:supabase-storage:\/\/|data:)/i.test(value))throw new Error('完整 ZIP 中仍存在云端或 Base64 媒体引用，不能保证自包含恢复。请重新导出完整备份。');
+ if(Array.isArray(value))value.forEach(assertSelfContainedBackupWorkspace);
+ else if(value&&typeof value==='object')Object.values(value).forEach(assertSelfContainedBackupWorkspace);
+}
+async function importFullBackupFile(file){
+ if(!file||!window.EmbeddedBackup||!window.MediaService)throw new Error('完整备份或媒体服务尚未加载。');
+ if(workspaceRecovery.active&&typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported)throw new Error('请先下载原始本地数据，再导入备份。');
+ showToast('正在校验 ZIP 结构、工作区与媒体 SHA-256…');
+ const backup=await window.EmbeddedBackup.readFullBackup(file);
+ const migrated=window.EmbeddedWorkspaceMigrations.migrate(backup.workspace).state;
+ const normalized=normalizeWorkspaceState(migrated,true);
+ assertSelfContainedBackupWorkspace(normalized);
+ const mediaById=new Map(backup.media.map(item=>[item.id,item]));
+ const referenced=collectLocalMediaIds(normalized);
+ for(const id of referenced)if(!mediaById.has(id))throw new Error('工作区引用了备份中不存在的媒体文件：'+id);
+ if(!confirm(`完整备份校验通过，包含 ${backup.media.length} 个媒体文件。恢复会覆盖当前工作区，是否继续？`))return;
+ if(backup.media.length){
+  const remap=new Map(backup.media.map(item=>[item.id,window.EmbeddedMedia.makeId()]));
+  function remapRefs(value){
+   if(typeof value==='string')return value.replace(/indexeddb-media:\/\/([^\s"'<>]+)/ig,(whole,encoded)=>{let oldId='';try{oldId=decodeURIComponent(encoded);}catch(_){return whole;}return remap.has(oldId)?window.EmbeddedMedia.referenceFor(remap.get(oldId)):whole;});
+   if(Array.isArray(value))return value.map(remapRefs);
+   if(value&&typeof value==='object'){const result={};for(const [key,item] of Object.entries(value))result[key]=remapRefs(item);return result;}
+   return value;
+  }
+  const restoredState=remapRefs(normalized);
+  const restoreItems=backup.media.map(item=>({...item,id:remap.get(item.id),source:'full-backup-restore'}));
+  // IDB transaction commits first. If the following localStorage write fails,
+  // these new IDs are merely unreferenced orphans; the old workspace stays intact.
+  await window.MediaService.putMany(restoreItems);
+  const finalState=normalizeWorkspaceState(restoredState,true);
+  localStorage.setItem(STORAGE_KEY,JSON.stringify(finalState));
+  state=finalState;
+ }else{
+  localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));
+  state=normalized;
+ }
+ workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};
+ clearPendingDeleteUndo();notifyEmbeddedSyncLocalSave();
+ ui={...ui,page:'dashboard',learningView:'catalog',courseId:null,lessonId:null,modal:null};
+ renderApp();resolveRichLocalMediaReferences(document);
+ showToast(`完整备份恢复成功：${backup.media.length} 个媒体文件已写入本机 IndexedDB。`);
+}
+async function importData(text){try{
  if(typeof text!=='string')throw new Error('备份文件格式不正确。');
  const parsed=JSON.parse(text);
  const incoming=window.EmbeddedWorkspaceSchema&&typeof window.EmbeddedWorkspaceSchema.unwrapBackup==='function'
@@ -3566,8 +3880,13 @@ function importData(text){try{
   :(Object.prototype.hasOwnProperty.call(parsed||{},'state')?(isPlainObject(parsed.state)?parsed.state:(()=>{throw new Error('备份文件包含无效的 state 字段。');})()):parsed);
  if(!isPlainObject(incoming))throw new Error('文件结构不匹配');
  if(workspaceRecovery.active&&typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported)throw new Error('请先下载原始本地数据，再导入备份。');
- const normalized=normalizeWorkspaceState(incoming,true);
- if(!confirm('导入备份会覆盖当前浏览器中的学习数据，建议先导出当前数据。是否继续？'))return;
+ let normalized=normalizeWorkspaceState(incoming,true);
+ if(!confirm('导入快速 JSON 会覆盖当前浏览器中的学习数据，且不会带回 ZIP 中的媒体文件。建议优先使用完整 ZIP。是否继续？'))return;
+ if(window.MediaService&&typeof window.MediaService.migrateInlineDataUrls==='function'){
+  const mediaResult=await window.MediaService.migrateInlineDataUrls(normalized);
+  normalized=normalizeWorkspaceState(mediaResult.state,true);
+  for(const id of collectLocalMediaIds(normalized)){if(!await window.MediaService.getLocal(id))throw new Error('快速 JSON 引用了当前浏览器不存在的媒体文件：'+id+'。请改用包含媒体本体的完整 ZIP。');}
+ }
  const wasRecovery=workspaceRecovery.active;
  if(wasRecovery){
   try{localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));}
@@ -3578,7 +3897,7 @@ function importData(text){try{
   const previousState=state;state=normalized;
   if(!save()){state=previousState;return;}
  }
- ui={...ui,page:'dashboard',learningView:'catalog',courseId:null,lessonId:null,modal:null};renderApp();showToast('数据导入成功');
+ ui={...ui,page:'dashboard',learningView:'catalog',courseId:null,lessonId:null,modal:null};renderApp();resolveRichLocalMediaReferences(document);showToast('快速 JSON 导入成功；如原文件含 IndexedDB 媒体引用，请使用完整 ZIP 恢复媒体本体。');
  }catch(e){showToast('导入失败：'+String(e&&e.message||'备份结构无效；当前原始数据未被覆盖。'));}}
 function resetWorkspaceFromRecovery(){
  if(!workspaceRecovery.active)return;
@@ -3603,6 +3922,7 @@ function richCommandState(editor,command){
  const node=richSelectionNode(editor);if(!node)return false;
  const selectors={bold:'b,strong',italic:'i,em',underline:'u',strikeThrough:'s,strike,del',superscript:'sup',subscript:'sub'};
  if(selectors[command]&&richClosestNode(node,editor,selectors[command]))return true;
+ if(command==='superscript'||command==='subscript'){const expected=command==='superscript'?'super':'sub';let el=node&&node.nodeType===1?node:node&&node.parentElement;while(el&&el!==editor){if((richComputed(el)?.verticalAlign||'').toLowerCase()===expected)return true;el=el.parentElement;}}
  if(command==='bold'||command==='italic'||command==='underline'||command==='strikeThrough'){
   const blocks=new Set(['P','DIV','H1','H2','H3','H4','H5','H6','BLOCKQUOTE','PRE','LI','UL','OL']);let el=node.nodeType===1?node:node.parentElement;
   while(el&&el!==editor&&!blocks.has(el.tagName)){const computed=richComputed(el);if(command==='bold'&&((el.style.fontWeight&&Number.parseInt(el.style.fontWeight,10)>=600)||computed?.fontWeight==='bold'))return true;if(command==='italic'&&(el.style.fontStyle==='italic'||computed?.fontStyle==='italic'))return true;if((command==='underline'||command==='strikeThrough')){const decoration=el.style.textDecorationLine||el.style.textDecoration||computed?.textDecorationLine||'';if(command==='underline'&&decoration.includes('underline'))return true;if(command==='strikeThrough'&&decoration.includes('line-through'))return true;}el=el.parentElement;}
@@ -3618,10 +3938,73 @@ function richCommandState(editor,command){
 function richNormalizeColor(value){const text=String(value||'').trim().toLowerCase();if(!text)return '';const hex=text.match(/^#([0-9a-f]{3,8})$/i);if(hex){let h=hex[1];if(h.length===3)h=h.split('').map(x=>x+x).join('');return h.length===6?'#'+h:'';}const rgb=text.match(/rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i);if(rgb)return '#'+rgb.slice(1,4).map(x=>Math.max(0,Math.min(255,Number(x))).toString(16).padStart(2,'0')).join('');return '';}
 function richReadCommandValue(command){try{return String(document.queryCommandValue(command)||'').trim();}catch(_){return '';}}
 function richReadBlock(editor){const node=richSelectionNode(editor);const block=richClosestNode(node,editor,'p,h1,h2,h3,h4,h5,h6,blockquote,pre,li,div');if(!block)return 'P';const tag=block.tagName.toUpperCase();return tag==='DIV'||tag==='LI'?'P':tag;}
-function richReadFontSize(editor){let value=richReadCommandValue('fontSize').replace(/[\"']/g,'');if(/^[1-7]$/.test(value))return value;const px=parseFloat(richComputed(richSelectionNode(editor))?.fontSize||'16');return px<=13?'2':px<=16?'3':px<=19?'4':px<=24?'5':px<=32?'6':'7';}
-function richReadFontName(editor){let value=richReadCommandValue('fontName').replace(/[\"']/g,'').split(',')[0].trim().toLowerCase();if(!value){value=(richComputed(richSelectionNode(editor))?.fontFamily||'').split(',')[0].replace(/[\"']/g,'').trim().toLowerCase();}const options=Array.from(editor.closest('.rich-editor-shell')?.querySelector('[data-rich-select="fontName"]')?.options||[]);return options.find(o=>o.value.toLowerCase()===value)?.value||'Arial';}
+function richFontSizeBasePixels(node,editor){
+ const px=Number.parseFloat(richComputed(node)?.fontSize||'');if(!Number.isFinite(px))return NaN;
+ let depth=0,el=node&&node.nodeType===1?node:node&&node.parentElement;
+ while(el&&el!==editor){if(el.tagName==='SUP'||el.tagName==='SUB')depth++;el=el.parentElement;}
+ return px/Math.pow(5/6,depth);
+}
+function richFontSizeOptionFromPixels(value){
+ const px=Number.parseFloat(value);
+ if(!Number.isFinite(px))return '3';
+ // Inverse of the Chromium legacy FONT size table used by sanitizeKnowledgeHtml:
+ // 2=13px, 3=16px, 4=18px, 5=24px, 6=32px, 7=48px.
+ if(px<=14.5)return '2';
+ if(px<=17)return '3';
+ if(px<=21)return '4';
+ if(px<=28)return '5';
+ if(px<=40)return '6';
+ return '7';
+}
+function richActiveSelectionRange(editor){
+ const selection=window.getSelection();
+ if(selection&&selection.rangeCount&&editor.contains(selection.anchorNode)&&editor.contains(selection.focusNode))return selection.getRangeAt(0);
+ const saved=editor._richSavedRange||richEditorSavedRange;
+ return saved&&saved.commonAncestorContainer&&editor.contains(saved.commonAncestorContainer)?saved:null;
+}
+function richReadFontSize(editor){
+ const range=richActiveSelectionRange(editor);
+ if(range&&!range.collapsed){
+  const values=new Set();
+  const walker=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT);
+  let textNode;
+  while((textNode=walker.nextNode())){
+   if(!textNode.nodeValue||!textNode.nodeValue.trim())continue;
+   try{if(!range.intersectsNode(textNode))continue;}catch(_){continue;}
+   values.add(richFontSizeOptionFromPixels(richFontSizeBasePixels(textNode,editor)||15));
+   if(values.size>1)return '';
+  }
+  if(values.size===1){const only=values.values().next().value;if(only!=='__unknown__')return only;}
+ }
+ const node=range?range.startContainer:richSelectionNode(editor);
+ const px=richFontSizeBasePixels(node,editor)||Number.parseFloat(richComputed(editor)?.fontSize||'15px');
+ return richFontSizeOptionFromPixels(px);
+}
+function richFontFamilyOptionFromValue(value,options){
+ const primary=String(value||'').split(',')[0].replace(/["\']/g,'').trim().toLowerCase();
+ return options.find(option=>option.value.toLowerCase()===primary)?.value||'';
+}
+function richReadFontName(editor){
+ const options=Array.from(editor.closest('.rich-editor-shell')?.querySelector('[data-rich-select="fontName"]')?.options||[]);
+ const range=richActiveSelectionRange(editor);
+ if(range&&!range.collapsed){
+  const values=new Set();const walker=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT);let textNode;
+  while((textNode=walker.nextNode())){
+   if(!textNode.nodeValue||!textNode.nodeValue.trim())continue;
+   try{if(!range.intersectsNode(textNode))continue;}catch(_){continue;}
+   const family=richComputed(textNode)?.fontFamily||'';const option=richFontFamilyOptionFromValue(family,options);
+   values.add(option||'__unknown__');if(values.size>1)return '';
+  }
+  if(values.size===1)return values.values().next().value;
+ }
+ const node=range?range.startContainer:richSelectionNode(editor);
+ const computedFamily=richComputed(node)?.fontFamily||'';
+ const computedOption=richFontFamilyOptionFromValue(computedFamily,options);if(computedOption)return computedOption;
+ const commandOption=richFontFamilyOptionFromValue(richReadCommandValue('fontName'),options);
+ return commandOption||'Arial';
+}
 function richReadColor(editor,command,cssProp){let value=richNormalizeColor(richReadCommandValue(command));if(!value&&command==='hiliteColor')value=richNormalizeColor(richReadCommandValue('backColor'));if(command==='hiliteColor'&&value==='#ffffff')return '';if(value)return value;const node=richSelectionNode(editor);let el=node&&node.nodeType===1?node:node&&node.parentElement;while(el&&el!==editor){const raw=richComputed(el)?.[cssProp]||'';const color=richNormalizeColor(raw);if(color)return color;if(cssProp==='backgroundColor'&&raw&&raw!=='transparent'&&!raw.includes('0, 0, 0, 0'))return '';el=el.parentElement;}return '';}
-function richSetSelectState(select,value){if(!select)return;const option=Array.from(select.options).find(o=>o.value.toLowerCase()===String(value||'').toLowerCase());select.classList.toggle('is-mixed',!option);select.dataset.currentValue=String(value||'');if(option)select.value=option.value;else if(!select.matches(':focus'))select.selectedIndex=-1;}
+function richSetSelectState(select,value){if(!select)return;const option=Array.from(select.options).find(o=>o.value.toLowerCase()===String(value||'').toLowerCase());select.classList.toggle('is-mixed',!option);select.dataset.currentValue=String(value||'');if(option)select.value=option.value;else if(!select.matches(':focus'))select.selectedIndex=-1;if(select.dataset.richSelect==='fontName')select.style.fontFamily=option?(option.style.fontFamily||`"${option.value}",sans-serif`):'';}
 function syncRichEditorToolbar(editor){if(!editor||!editor.isConnected)return;const shell=editor.closest('.rich-editor-shell');if(!shell)return;
  const states=['bold','italic','underline','strikeThrough','superscript','subscript','justifyLeft','justifyCenter','justifyRight','justifyFull','insertUnorderedList','insertOrderedList'];
  shell.querySelectorAll('[data-rich-command]').forEach(button=>{const command=button.dataset.richCommand;if(!states.includes(command))return;const active=richCommandState(editor,command);button.classList.toggle('is-active',active);button.setAttribute('aria-pressed',String(active));});
@@ -3635,8 +4018,23 @@ function rememberRichEditorSelection(){const sel=window.getSelection();if(!sel||
 function restoreRichEditorSelection(editor){editor.focus();const sel=window.getSelection();const saved=editor._richSavedRange||richEditorSavedRange;if(saved&&saved.commonAncestorContainer&&editor.contains(saved.commonAncestorContainer)){try{sel.removeAllRanges();sel.addRange(saved);return true;}catch(_){}}return false;}
 function updateRichEditorHidden(editor){const form=editor&&editor.closest('form');const hidden=form&&(form.querySelector('textarea[name="content"]')||form.querySelector('textarea[name="lessonContent"]'));if(hidden)hidden.value=sanitizeKnowledgeHtml(editor.innerHTML);}
 function syncRichEditorSoon(editor){if(!editor)return;requestAnimationFrame(()=>syncRichEditorToolbar(editor));}
+function resolveRichLocalMediaReferences(rootNode=document){
+ const api=window.MediaService;if(!api||typeof api.resolveUrl!=='function'||!rootNode)return;
+ const selector='img[src^="indexeddb-media://"],a.rich-attachment[href^="indexeddb-media://"],img[data-local-media-ref],a.rich-attachment[data-local-media-ref]';
+ const nodes=[];if(rootNode.nodeType===1&&rootNode.matches&&rootNode.matches(selector))nodes.push(rootNode);
+ if(rootNode.querySelectorAll)nodes.push(...rootNode.querySelectorAll(selector));
+ for(const node of nodes){
+  const isAttachment=node.tagName==='A';const attr=isAttachment?'href':'src';
+  const reference=node.getAttribute('data-local-media-ref')||node.getAttribute(attr)||'';
+  if(!reference.startsWith('indexeddb-media://')||node.getAttribute('data-local-media-resolved')===reference)continue;
+  api.resolveUrl(reference).then(url=>{
+   if(!url||!node.isConnected||((node.getAttribute('data-local-media-ref')||node.getAttribute(attr))!==reference))return;
+   node.setAttribute('data-local-media-ref',reference);node.setAttribute(attr,url);node.setAttribute('data-local-media-resolved',reference);
+  }).catch(error=>console.warn('[EmbeddedLearningHub] Local media could not be resolved.',error));
+ }
+}
 function resolveRichStorageReferences(rootNode=document){
- const api=window.EmbeddedSync;if(!api||typeof api.resolveMediaUrl!=='function'||!rootNode)return;
+ const api=window.MediaService;if(!api||typeof api.resolveUrl!=='function'||!rootNode)return;
  const selector='img[src^="supabase-storage://"],a.rich-attachment[href^="supabase-storage://"],img[data-storage-ref],a.rich-attachment[data-storage-ref]';
  const nodes=[];if(rootNode.nodeType===1&&rootNode.matches&&rootNode.matches(selector))nodes.push(rootNode);
  if(rootNode.querySelectorAll)nodes.push(...rootNode.querySelectorAll(selector));
@@ -3644,7 +4042,7 @@ function resolveRichStorageReferences(rootNode=document){
   const isAttachment=node.tagName==='A';const attr=isAttachment?'href':'src';
   const reference=node.getAttribute('data-storage-ref')||node.getAttribute(attr)||'';
   if(!reference.startsWith('supabase-storage://')||node.getAttribute('data-storage-resolved')===reference)continue;
-  api.resolveMediaUrl(reference,isAttachment,isAttachment?(node.getAttribute('download')||'download'):undefined).then(url=>{
+  api.resolveUrl(reference,{forceDownload:isAttachment,filename:isAttachment?(node.getAttribute('download')||'download'):undefined}).then(url=>{
    if(!url||!node.isConnected||((node.getAttribute('data-storage-ref')||node.getAttribute(attr))!==reference))return;
    node.setAttribute('data-storage-ref',reference);node.setAttribute(attr,url);node.setAttribute('data-storage-resolved',reference);
   }).catch(error=>console.warn('[EmbeddedLearningHub] Storage media could not be resolved.',error));
@@ -3658,7 +4056,7 @@ function clearResolvedRichStorageReferences(){
  });
 }
 if(typeof MutationObserver!=='undefined'){
- const richStorageObserver=new MutationObserver(records=>{for(const record of records)for(const node of record.addedNodes)if(node.nodeType===1)resolveRichStorageReferences(node);});
+ const richStorageObserver=new MutationObserver(records=>{for(const record of records)for(const node of record.addedNodes)if(node.nodeType===1){resolveRichStorageReferences(node);resolveRichLocalMediaReferences(node);}});
  richStorageObserver.observe(document.body||document.documentElement,{childList:true,subtree:true});
 }
 // Private signed URLs expire. Refresh attachment links at the moment of download,
@@ -3692,8 +4090,28 @@ document.addEventListener('input',e=>{const editor=richEditorFromNode(e.target);
 document.addEventListener('keyup',e=>{const editor=richEditorFromNode(e.target);if(editor)syncRichEditorSoon(editor);});
 document.addEventListener('mouseup',e=>{const editor=richEditorFromNode(e.target);if(editor)syncRichEditorSoon(editor);});
 document.addEventListener('mousedown',function(e){if(e.target.closest('[data-rich-command],[data-rich-insert],[data-rich-action]'))e.preventDefault();});
-document.addEventListener('click',function(e){const action=e.target.closest('[data-rich-action]');const btn=e.target.closest('[data-rich-command]');if(!action&&!btn)return;const target=action||btn;const wrap=target.closest('.rich-editor-shell');const editor=wrap&&wrap.querySelector('[data-rich-editor]');if(!editor)return;restoreRichEditorSelection(editor);editor.focus();if(action){if(action.dataset.richAction==='link'){const url=window.prompt('输入链接地址（https://…）');if(url&&/^https?:\/\//i.test(url.trim())){const label=window.prompt('链接显示文字（可留空使用选中文字）')||'';if(label){document.execCommand('insertHTML',false,`<a href="${esc(url.trim())}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`);}else document.execCommand('createLink',false,url.trim());}else if(url)showToast('链接必须以 http:// 或 https:// 开头。');}else if(action.dataset.richAction==='table'){const rows=Math.max(1,Math.min(12,Number(window.prompt('表格行数（1–12）','3'))||3));const cols=Math.max(1,Math.min(8,Number(window.prompt('表格列数（1–8）','3'))||3));let html='<table class="rich-content-table" style="width:100%;border-collapse:collapse;margin:12px 0"><tbody>';for(let r=0;r<rows;r++){html+='<tr>';for(let c=0;c<cols;c++)html+=`<${r===0?'th':'td'} style="border:1px solid #dbe5d9;padding:8px;min-width:50px">${r===0?'表头':'单元格'}</${r===0?'th':'td'}>`;html+='</tr>';}html+='</tbody></table><p><br></p>';document.execCommand('insertHTML',false,html);}}else{try{document.execCommand(btn.dataset.richCommand,false,btn.dataset.richValue||null);}catch(_){}}updateRichEditorHidden(editor);rememberRichEditorSelection();syncRichEditorSoon(editor);});
-document.addEventListener('change',function(e){const select=e.target.closest('[data-rich-select]');if(!select)return;const wrap=select.closest('.rich-editor-shell');const editor=wrap&&wrap.querySelector('[data-rich-editor]');if(!editor)return;const cmd=select.dataset.richSelect;const value=select.value;if(cmd==='formatBlock'&&!value)return;if(cmd==='hiliteColor'&&!value)return;restoreRichEditorSelection(editor);if(cmd==='hiliteColor'&&value==='transparent'){try{document.execCommand('removeFormat',false,null);}catch(_){}updateRichEditorHidden(editor);syncRichEditorSoon(editor);return;}try{if(cmd==='hiliteColor'){document.execCommand('styleWithCSS',false,true);const applied=document.execCommand('hiliteColor',false,value);if(!applied)document.execCommand('backColor',false,value);}else{document.execCommand(cmd,false,value);}}catch(_){}updateRichEditorHidden(editor);rememberRichEditorSelection();syncRichEditorSoon(editor);});
+document.addEventListener('click',function(e){const action=e.target.closest('[data-rich-action]');const btn=e.target.closest('[data-rich-command]');if(!action&&!btn)return;const target=action||btn;const wrap=target.closest('.rich-editor-shell');const editor=wrap&&wrap.querySelector('[data-rich-editor]');if(!editor)return;restoreRichEditorSelection(editor);editor.focus();if(action){if(action.dataset.richAction==='link'){const url=window.prompt('输入链接地址（https://…）');if(url&&/^https?:\/\//i.test(url.trim())){const label=window.prompt('链接显示文字（可留空使用选中文字）')||'';if(label){replaceSelectionWithHtml(editor,`<a href="${esc(url.trim())}">${esc(label)}</a>`);}else{restoreRichEditorSelection(editor);document.execCommand('createLink',false,url.trim());}}else if(url)showToast('链接必须以 http:// 或 https:// 开头。');}else if(action.dataset.richAction==='table'){const rows=Math.max(1,Math.min(12,Number(window.prompt('表格行数（1–12）','3'))||3));const cols=Math.max(1,Math.min(8,Number(window.prompt('表格列数（1–8）','3'))||3));let html='<table class="rich-content-table" style="width:100%;border-collapse:collapse;margin:12px 0"><tbody>';for(let r=0;r<rows;r++){html+='<tr>';for(let c=0;c<cols;c++)html+=`<${r===0?'th':'td'} style="border:1px solid #dbe5d9;padding:8px;min-width:50px">${r===0?'表头':'单元格'}</${r===0?'th':'td'}>`;html+='</tr>';}html+='</tbody></table><p><br></p>';replaceSelectionWithBlockHtml(editor,html);}}else{try{const markIndent=btn.dataset.richCommand==='indent';document.execCommand(btn.dataset.richCommand,false,btn.dataset.richValue||null);if(markIndent){editor.querySelectorAll('blockquote').forEach(block=>{const leftMargin=parseInt(block.style.marginLeft||'0',10);const nativeIndent=(block.style.borderStyle==='none'||block.style.border==='none')&&(!block.style.padding||block.style.padding==='0px')&&leftMargin>0;if(nativeIndent)block.classList.add('rich-plain-indent');});}}catch(_){}}updateRichEditorHidden(editor);rememberRichEditorSelection();syncRichEditorSoon(editor);});
+document.addEventListener('change',function(e){
+ const select=e.target.closest('[data-rich-select]');if(!select)return;
+ const wrap=select.closest('.rich-editor-shell');const editor=wrap&&wrap.querySelector('[data-rich-editor]');if(!editor)return;
+ const cmd=select.dataset.richSelect;const value=select.value;
+ if(cmd==='formatBlock'&&!value)return;if(cmd==='hiliteColor'&&!value)return;
+ restoreRichEditorSelection(editor);
+ if(cmd==='hiliteColor'){
+  try{
+   document.execCommand('styleWithCSS',false,true);
+   const applied=document.execCommand('hiliteColor',false,value);
+   if(!applied)document.execCommand('backColor',false,value);
+  }catch(_){}finally{
+   // Do not leave styleWithCSS enabled: that changes later bold/italic/strike
+   // commands into inline CSS spans, which older serializers may discard.
+   try{document.execCommand('styleWithCSS',false,false);}catch(_){}
+  }
+ }else{
+  try{document.execCommand(cmd,false,value);}catch(_){}
+ }
+ updateRichEditorHidden(editor);rememberRichEditorSelection();syncRichEditorSoon(editor);
+});
 document.addEventListener('input',function(e){const width=e.target.closest('[data-knowledge-width]');if(width){scheduleKnowledgeDetailWidth(width.value);return;}const editor=e.target.closest('[data-rich-editor]');if(editor)updateRichEditorHidden(editor);});
 document.addEventListener('change',function(e){const width=e.target.closest('[data-knowledge-width]');if(width){setKnowledgeDetailWidth(width.value,true);}});
 let richPointerResize=null;
@@ -3720,10 +4138,10 @@ document.addEventListener('click',function(e){
   if(recoveryAction.dataset.action==='recovery-reset'){resetWorkspaceFromRecovery();return;}
   return;
  }
- const mobile=e.target.closest('#mobile-menu');if(mobile){setMobileNav(!document.getElementById('sidebar').classList.contains('open'));return;}if(e.target.closest('#mobile-nav-backdrop')){setMobileNav(false);return;}const navItem=e.target.closest('.nav-item[data-action="navigate"]');if(navItem&&window.matchMedia('(max-width: 900px)').matches)setMobileNav(false,true);const resourceCard=e.target.closest('.resource-card[data-resource-id]');if(resourceCard&&!e.target.closest('button,a,input,select,textarea,[data-action]')){ui.resourceId=resourceCard.dataset.resourceId;ui.resourceMode='view';ui.modal='resource-detail';renderApp();return;}const el=e.target.closest('[data-action]');if(!el)return;const a=el.dataset.action;if(a==='reset-knowledge-width'){setKnowledgeDetailWidth(KNOWLEDGE_DETAIL_WIDTH_DEFAULT,true);return;}if(a==='refresh-usage'){refreshSupabaseUsage(false);return;}if(a==='scan-storage'){scanStorageForCleanup();return;}if(a==='cleanup-storage'){cleanupStorageNow();return;}if(a&&a.startsWith('sync-')){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const calls={'sync-sign-out':()=>api.signOut(),'sync-upload-local':()=>api.uploadLocal(),'sync-restore-cloud':()=>api.restoreCloud(),'sync-force-upload':()=>api.forceUploadLocal(),'sync-conflict-remote':()=>api.resolveConflict('remote'),'sync-conflict-local':()=>api.resolveConflict('local'),'sync-now':()=>api.syncNow(),'sync-reconnect':()=>api.reinitialise(),'sync-reset-password':()=>api.resetPassword(document.getElementById('sync-email')?.value||'')};const call=calls[a];if(call)Promise.resolve().then(call).then(()=>{if(ui.page==='settings')renderApp();}).catch(err=>{if(ui.page==='settings')renderApp();showToast('云同步操作失败：'+(err.message||err));});return;}if(a==='close-modal'){ui.modal=null;ui.recordId=null;ui.resourceMode='view';renderApp();return;}if(a==='view-record'){const targetRecord=state.records.find(r=>r.id===el.dataset.id);if(targetRecord&&targetRecord.date){ui.recordSelectedDate=targetRecord.date;ui.recordMonth=targetRecord.date.slice(0,7);}openRecord(el.dataset.id);return;}if(a==='view-resource'){ui.resourceId=el.dataset.id;ui.resourceMode='view';ui.modal='resource-detail';renderApp();return;}if(a==='edit-resource'){ui.resourceId=el.dataset.id||ui.resourceId;ui.resourceMode='edit';ui.modal='resource-detail';renderApp();return;}if(a==='select-record-date'){const date=el.dataset.date;if(date){ui.recordSelectedDate=date;ui.recordMonth=date.slice(0,7);renderApp();}return;}if(a==='record-month-prev'||a==='record-month-next'){const current=ui.recordMonth||todayStr().slice(0,7);const parts=current.split('-').map(Number);const d=new Date(parts[0],parts[1]-1+(a==='record-month-next'?1:-1),1);ui.recordMonth=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;ui.recordSelectedDate=`${ui.recordMonth}-01`;renderApp();return;}if(a==='open-note'){const nid=el.dataset.id||el.closest('[data-note-id]')?.dataset.noteId;if(nid){ui.noteId=nid;ui.noteMode='view';ui.modal='knowledge-detail';renderApp();}return;}if(a==='view-note'){ui.noteMode='view';renderApp();return;}if(a==='edit-note'){const nid=el.dataset.id||ui.noteId;if(nid){ui.noteId=nid;ui.noteMode='edit';ui.modal='knowledge-detail';renderApp();}return;}if(a==='edit-course'){ui.editCourseId=el.dataset.id;ui.modal='course-edit';renderApp();return;}if(a==='add-lesson'){ui.editCourseId=el.dataset.id;ui.modal='lesson-create';renderApp();return;}if(a==='edit-lesson'){ui.editLessonId=el.dataset.id;ui.modal='lesson-edit';renderApp();return;}if(a==='edit-stage'){ui.editCourseId=el.dataset.courseId;ui.editStageName=decodeURIComponent(el.dataset.stageKey||'');ui.modal='stage-edit';renderApp();return;}if(a==='edit-record'){ui.recordModalMode='edit';renderApp();return;}if(a==='cancel-record-edit'){ui.recordModalMode='view';renderApp();return;}if(a==='navigate'){navigate(el.dataset.page);return;}if(a==='open-modal'){ui.modal=el.dataset.modal;if(ui.modal==='record-create'){ui.page='records';ui.recordDraftDate=el.dataset.date||ui.recordSelectedDate||todayStr();ui.recordSelectedDate=ui.recordDraftDate;ui.recordMonth=ui.recordDraftDate.slice(0,7);ui.recordDraftTitle='';}renderApp();return;}if(a==='open-course'){openCourse(el.dataset.id);return;}if(a==='continue-lesson'||a==='open-lesson'){openLesson(el.dataset.id,{resume:a==='continue-lesson'&&el.dataset.resume==='1'});return;}if(a==='back-learning'){ui.learningView='catalog';ui.courseId=null;ui.lessonId=null;renderApp();return;}if(a==='back-course'){saveLastReadPosition(true);ui.learningView='course';ui.lessonId=null;renderApp();return;}if(a==='toggle-lesson'){toggleLesson(el.dataset.id);return;}if(a==='copy-lesson-code'){const f=findLesson(el.dataset.id);if(f&&f.lesson.teachingAsset){copyLessonExample(f.lesson.teachingAsset.code);}return;}if(a==='knowledge-filter'){ui.knowledgeCategory=el.dataset.category||'';renderApp();return;}if(a==='course-filter'){ui.courseFilter=el.dataset.filter;renderApp();return;}if(a==='resource-filter'){ui.resourceFilter=el.dataset.filter;renderApp();return;}if(a==='delete-item'){const type=el.dataset.type,id=el.dataset.id;removeItem(type,id);return;}if(a==='delete-course'){const c=findCourse(el.dataset.id);if(c&&confirm(`确定删除模块“${c.title}”吗？其中 ${c.lessons.length} 节课及对应的完成记录、课时编辑内容都会移除；删除后可在 10 秒内撤销。`))removeItem('course',c.id);return;}if(a==='delete-lesson'){const f=findLesson(el.dataset.id);if(f)removeItem('lesson',f.lesson.id);return;}if(a==='delete-stage'){const cid=el.dataset.courseId,stage=decodeURIComponent(el.dataset.stageKey||'');const c=findCourse(cid),matches=c?c.lessons.filter(l=>(l.stage||'补充与拓展')===stage):[];if(c&&confirm(`确定删除“${getStageEdit(cid,stage).title||stage}”阶段吗？该阶段的 ${matches.length} 节课及其完成记录都会移除；删除后可在 10 秒内撤销。`))removeItem('stage',null,cid,stage);return;}if(a==='export-data'){exportData();return;}if(a==='reset-data'){if(confirm('确定重置吗？当前学习进度、可编辑课程、自定义内容、记录和知识卡片都会从此浏览器删除。请先导出备份。')){const previousState=state;state=defaultState();if(!save()){state=previousState;return;}ui={page:'dashboard',learningView:'catalog',courseId:null,lessonId:null,courseFilter:'全部',courseSearch:'',recordFilter:'全部',resourceFilter:'全部',query:'',modal:null,recordId:null,recordModalMode:'view'};renderApp();showToast('已恢复初始状态');}return;}if(a==='lesson-prev'||a==='lesson-next'){const f=findLesson(ui.lessonId);if(!f)return;const i=f.course.lessons.findIndex(l=>l.id===ui.lessonId);const next=f.course.lessons[i+(a==='lesson-next'?1:-1)];if(next)openLesson(next.id);return;}if(a==='lesson-to-record'){ui.page='records';ui.recordMonth=todayStr().slice(0,7);ui.recordSelectedDate=todayStr();ui.recordDraftDate=todayStr();ui.recordDraftTitle=`学习：${el.dataset.title||''}`;ui.modal='record-create';renderApp();setTimeout(()=>document.getElementById('rec-title')?.focus(),0);return;}if(a==='search-open'){const t=el.dataset.type,id=el.dataset.id;if(t==='course')openCourse(id);else if(t==='lesson')openLesson(id);else if(t==='note'||t==='resource'){if(t==='resource')ui.resourceFilter='全部';navigate(t==='note'?'knowledge':'resources');const attr=t==='note'?'data-note-id':'data-resource-id';setTimeout(()=>{const target=Array.from(document.querySelectorAll('['+attr+']')).find(node=>node.getAttribute(attr)===id);if(target){target.classList.add('search-target-highlight');target.scrollIntoView({behavior:'smooth',block:'center'});setTimeout(()=>target.classList.remove('search-target-highlight'),1900);}},80);}else if(t==='record'){openRecord(id);}return;}});
-document.addEventListener('submit',function(e){const form=e.target;if(form.id==='global-search'||form.id==='search-page-form'){e.preventDefault();const fd=new FormData(form);ui.query=String(fd.get('q')||'');ui.page='search';ui.learningView='catalog';renderApp();return;}if(form.id==='course-search-form'){e.preventDefault();ui.courseSearch=String(new FormData(form).get('q')||'');renderApp();return;}const type=form.dataset.form;if(!type)return;e.preventDefault();if(['note','note-edit','lesson-edit','lesson-create','course'].includes(type)){const editor=form.querySelector('[data-rich-editor]'),hidden=form.querySelector('textarea[name="content"]')||(type==='course'?form.querySelector('textarea[name="lessonContent"]'):null);if(editor&&hidden){const plain=(editor.innerText||editor.textContent||'').replace(/\u200B/g,'').trim();if(!plain&&!editor.querySelector('img,.rich-attachment')){showToast('请填写正文，或至少插入一张图片/一个附件');editor.focus();return;}hidden.value=sanitizeKnowledgeHtml(editor.innerHTML);if(!hidden.value.trim()){showToast('正文格式无法保存，请重新输入后再试');editor.focus();return;}}}const fd=new FormData(form);const val=k=>String(fd.get(k)||'').trim();if(type==='cloud-config'){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}api.configure(val('url'),val('publishableKey')).then(()=>{renderApp();showToast('Supabase 连接配置已保存。');}).catch(err=>{renderApp();showToast('连接配置失败：'+(err.message||err));});return;}if(type==='cloud-auth'){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const intent=e.submitter&&e.submitter.value==='signup'?'signup':'signin';api.signIn(val('email'),String(fd.get('password')||''),intent).then(()=>{renderApp();if(intent==='signup')showToast('注册流程已提交；如需邮箱验证请先查收邮件。');else showToast('登录请求已完成，正在检查云端数据。');}).catch(err=>{renderApp();showToast('账号操作失败：'+(err.message||err));});return;}if(type==='cloud-password-update'){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const password=String(fd.get('password')||''),confirmPassword=String(fd.get('confirmPassword')||'');if(password!==confirmPassword){showToast('两次输入的新密码不一致。');return;}api.updatePassword(password).then(()=>{renderApp();showToast('密码已更新。');}).catch(err=>{renderApp();showToast('密码更新失败：'+(err.message||err));});return;}if(type==='note-edit'){const n=state.notes.find(x=>x.id===form.dataset.id);if(!n){showToast('找不到这张知识卡片');return;}if(!val('title')){showToast('请填写知识卡片标题');return;}Object.assign(n,{title:val('title'),category:val('category')||'MY NOTE',content:sanitizeKnowledgeHtml(val('content')),updatedAt:new Date().toISOString()});save();ui.noteMode='view';ui.modal='knowledge-detail';renderApp();showToast('知识卡片已更新');return;}if(type==='lesson-create'){const cid=form.dataset.courseId,c=findCourse(cid),title=val('title'),content=val('content');if(!c){showToast('找不到要添加课时的模块');return;}if(!title||!content){showToast('请填写课时标题和完整正文');return;}if(c.lessons.some(l=>(l.title||'').trim().toLocaleLowerCase()===title.toLocaleLowerCase())){showToast('该模块中已有同名课时，请使用不同标题');return;}const id=uid('lesson'),takeaways=String(fd.get('takeaways')||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);const lesson={id,title,stage:val('stage')||'补充与拓展',minutes:Math.max(1,Math.min(600,Number(val('minutes'))||20)),summary:val('summary')||richHtmlPlainText(content).slice(0,180)||'包含图文和附件的学习正文。',editableContent:sanitizeKnowledgeHtml(content),userEdited:true,sections:[],takeaways,exercise:val('exercise'),exerciseAnswer:val('exerciseAnswer'),reference:val('reference'),custom:true,userCreated:true};state.addedLessons=state.addedLessons||{};state.addedLessons[cid]=state.addedLessons[cid]||[];state.addedLessons[cid].push(lesson);save();ui.modal=null;ui.page='learning';ui.learningView='course';ui.courseId=cid;ui.lessonId=null;renderApp();showToast('已新增课时');return;}if(type==='course-edit'){const c=findCourse(form.dataset.id);if(!c){showToast('找不到知识模块');return;}const title=val('title');if(!title){showToast('请填写模块标题');return;}state.courseEdits=state.courseEdits||{};state.courseEdits[c.id]={...(state.courseEdits[c.id]||{}),title,category:val('category')||c.category,level:val('level')||c.level,duration:val('duration')||c.duration,desc:val('desc')};save();ui.modal=null;renderApp();showToast('知识模块已更新');return;}if(type==='lesson-edit'){const f=findLesson(form.dataset.id);if(!f){showToast('找不到课时内容');return;}const title=val('title');if(!title){showToast('请填写课时标题');return;}const takeaways=String(fd.get('takeaways')||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);const editedLesson={title,summary:val('summary'),minutes:Math.max(1,Math.min(600,Number(val('minutes'))||20)),editableContent:sanitizeKnowledgeHtml(val('content')),userEdited:true,sections:[],takeaways,exercise:val('exercise'),exerciseAnswer:val('exerciseAnswer'),reference:val('reference')};const sourceLesson=storedLessonSource(f.lesson.id);state.lessonEdits=state.lessonEdits||{};if(sourceLesson){Object.assign(sourceLesson,editedLesson);delete state.lessonEdits[f.lesson.id];}else state.lessonEdits[f.lesson.id]=editedLesson;save();ui.modal=null;ui.learningView='lesson';ui.lessonId=f.lesson.id;ui.page='learning';renderApp();showToast('课时标题与正文已保存');return;}if(type==='stage-edit'){const cid=form.dataset.courseId,stage=form.dataset.stage;if(!findCourse(cid)){showToast('找不到知识模块');return;}state.stageEdits=state.stageEdits||{};state.stageEdits[stageEditKey(cid,stage)]={title:val('title'),goal:val('goal')};save();ui.modal=null;ui.learningView='course';ui.courseId=cid;renderApp();showToast('学习阶段已更新');return;}if(type==='record-edit'){const r=state.records.find(x=>x.id===form.dataset.id);if(!r){showToast('找不到这条学习记录，请刷新后重试');return;}const title=val('title');if(!title){showToast('请填写学习主题');return;}Object.assign(r,{title,date:val('date')||todayStr(),minutes:Math.max(1,Math.min(1440,Number(val('minutes'))||30)),category:val('category')||'自定义',content:val('content'),next:val('next'),updatedAt:new Date().toISOString()});save();ui.recordModalMode='view';ui.recordFilter='全部';ui.recordSelectedDate=r.date;ui.recordMonth=r.date.slice(0,7);renderApp();showToast('学习记录已更新');return;}if(type==='record'){const r={id:uid('record'),title:val('title'),date:val('date')||todayStr(),minutes:Math.max(1,Math.min(1440,Number(val('minutes'))||30)),category:val('category')||'自定义',content:val('content'),next:val('next'),createdAt:new Date().toISOString()};if(!r.title)return;state.records.push(r);save();ui.recordFilter='全部';ui.recordSelectedDate=r.date;ui.recordMonth=r.date.slice(0,7);ui.recordDraftTitle='';ui.recordDraftDate='';ui.modal=null;renderApp();showToast('学习记录已保存');return;}if(type==='course'){const title=val('title'),lessonTitle=val('lessonTitle'),lessonContent=val('lessonContent');if(!title||!lessonTitle||!lessonContent)return;if(allCourses().some(c=>(c.title||'').trim().toLocaleLowerCase()===title.toLocaleLowerCase())){showToast('已经存在同名知识模块，请修改模块名称');return;}const cid=uid('course'),lid=uid('lesson');const cat=val('category')||'自定义';const c={id:cid,title,category:cat,level:val('level')||'自定义',duration:'自定义',color:'mint',icon:'book',code:'MY MODULE',desc:val('desc')||'个人自定义学习模块。',custom:true,lessons:[{id:lid,title:lessonTitle,minutes:20,summary:richHtmlPlainText(lessonContent).slice(0,180)||'包含图文和附件的学习正文。',editableContent:sanitizeKnowledgeHtml(lessonContent),userEdited:true,sections:[],takeaways:['用自己的话解释本节核心概念。','结合目标芯片或一个小实验进行验证。'],exercise:'写下本节知识点的一个练习、实验或需要进一步确认的问题。'}]};state.customCourses.push(c);save();ui.modal=null;ui.page='learning';ui.learningView='course';ui.courseId=cid;ui.lessonId=null;renderApp();showToast('自定义课程已创建');return;}if(type==='resource-edit'){const r=state.resources.find(x=>x.id===form.dataset.id);if(!r){showToast('找不到这条资源');return;}const url=safeUrl(val('url'));if(url==='#'){showToast('请输入以 http:// 或 https:// 开头的有效链接');return;}if(state.resources.some(x=>x.id!==r.id&&safeUrl(x.url)===url)){showToast('另一条收藏已使用这个链接，请合并或更换链接');return;}const title=val('title');if(!title){showToast('请填写资源名称');return;}Object.assign(r,{title,url,category:val('category')||'自定义',tag:val('tag')||'MY RESOURCE',desc:val('desc'),updatedAt:new Date().toISOString()});save();ui.resourceId=r.id;ui.resourceMode='view';ui.modal='resource-detail';ui.resourceFilter='全部';renderApp();showToast('资源已更新');return;}if(type==='resource'){const url=safeUrl(val('url'));if(url==='#'){showToast('请输入以 http:// 或 https:// 开头的有效链接');return;}if(state.resources.some(r=>safeUrl(r.url)===url)){showToast('这个链接已经收藏，请编辑现有资源避免重复');return;}const title=val('title');if(!title){showToast('请填写资源名称');return;}state.resources.push({id:uid('resource'),title:val('title'),url,category:val('category')||'自定义',tag:val('tag')||'MY RESOURCE',desc:val('desc')||'个人收藏资源。',custom:true});save();ui.modal=null;ui.resourceFilter='全部';renderApp();showToast('资源已收藏');return;}if(type==='note'){state.notes.push({id:uid('note'),title:val('title'),category:val('category')||'MY NOTE',content:sanitizeKnowledgeHtml(val('content')),createdAt:new Date().toISOString(),custom:true});save();ui.modal=null;renderApp();showToast('知识卡片已保存');return;}if(type==='settings'){state.profileName=val('profileName')||'学习者';save();renderApp();showToast('偏好已保存');return;}});
-document.addEventListener('change',function(e){if(e.target.id==='recovery-import-file'&&e.target.files&&e.target.files[0]){if(typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported){showToast('请先下载原始本地数据，再导入备份。');e.target.value='';return;}const file=e.target.files[0];file.text().then(importData).catch(()=>showToast('无法读取该备份文件'));e.target.value='';return;}if(e.target.id==='record-date-jump'&&/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)){ui.recordSelectedDate=e.target.value;ui.recordMonth=e.target.value.slice(0,7);renderApp();return;}if(e.target.id==='record-filter'){ui.recordFilter=e.target.value;renderApp();return;}if(e.target.id==='import-file'&&e.target.files&&e.target.files[0]){const file=e.target.files[0];file.text().then(importData).catch(()=>showToast('无法读取该文件'));e.target.value='';}});
-document.addEventListener('keydown',function(e){const editingTarget=e.target&&e.target.closest&&e.target.closest('input,textarea,select,[contenteditable="true"],[data-rich-editor]');if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='z'&&!e.shiftKey&&pendingDeleteUndos.length&&!editingTarget&&!ui.modal){e.preventDefault();undoLastDelete();return;}if(e.key==='Escape'&&ui.modal){ui.modal=null;ui.recordId=null;renderApp();e.preventDefault();return;}if(e.key==='Escape'&&document.getElementById('sidebar')?.classList.contains('open')){setMobileNav(false);e.preventDefault();return;}if(e.key==='Tab'&&ui.modal){const dialog=document.querySelector('#modal-root [role="dialog"]');if(dialog){const items=Array.from(dialog.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(!items.length){e.preventDefault();dialog.focus();return;}const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();return;}if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();return;}}}if(e.key==='Tab'&&!ui.modal&&document.getElementById('sidebar')?.classList.contains('open')&&window.matchMedia('(max-width: 900px)').matches){const sidebar=document.getElementById('sidebar');const items=Array.from(sidebar.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(items.length){const first=items[0],last=items[items.length-1];if(e.shiftKey&&(document.activeElement===first||!sidebar.contains(document.activeElement))){e.preventDefault();last.focus();return;}if(!e.shiftKey&&(document.activeElement===last||!sidebar.contains(document.activeElement))){e.preventDefault();first.focus();return;}}}if(e.key!=='Enter'&&e.key!==' ')return;const el=e.target.closest('[role="button"][tabindex="0"][data-action]');if(el&&e.target===el&&!el.matches('button,a,input,textarea,select')){e.preventDefault();el.click();return;}const resourceCard=e.target.closest('.resource-card[data-resource-id]');if(resourceCard&&e.target===resourceCard){e.preventDefault();ui.resourceId=resourceCard.dataset.resourceId;ui.resourceMode='view';ui.modal='resource-detail';renderApp();}});
+ const mobile=e.target.closest('#mobile-menu');if(mobile){setMobileNav(!document.getElementById('sidebar').classList.contains('open'));return;}if(e.target.closest('#mobile-nav-backdrop')){setMobileNav(false);return;}const navItem=e.target.closest('.nav-item[data-action="navigate"]');if(navItem&&window.matchMedia('(max-width: 900px)').matches)setMobileNav(false,true);const resourceCard=e.target.closest('.resource-card[data-resource-id]');if(resourceCard&&!e.target.closest('button,a,input,select,textarea,[data-action]')){ui.resourceId=resourceCard.dataset.resourceId;ui.resourceMode='view';ui.modal='resource-detail';renderApp();return;}const el=e.target.closest('[data-action]');if(!el)return;const a=el.dataset.action;if(hasPendingRichUpload(document.querySelector('#modal-root')||document)&&['close-modal','view-note'].includes(a)){showToast('图片或附件仍在读取/上传，请等待插入完成后再离开编辑窗口。');return;}if(a==='reset-knowledge-width'){setKnowledgeDetailWidth(KNOWLEDGE_DETAIL_WIDTH_DEFAULT,true);return;}if(a==='refresh-usage'){refreshSupabaseUsage(false);return;}if(a==='scan-storage'){scanStorageForCleanup();return;}if(a==='cleanup-storage'){cleanupStorageNow();return;}if(a&&a.startsWith('sync-')){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const calls={'sync-sign-out':()=>api.signOut(),'sync-upload-local':()=>api.uploadLocal(),'sync-restore-cloud':()=>api.restoreCloud(),'sync-force-upload':()=>api.forceUploadLocal(),'sync-conflict-remote':()=>api.resolveConflict('remote'),'sync-conflict-local':()=>api.resolveConflict('local'),'sync-now':()=>api.syncNow(),'sync-reconnect':()=>api.reinitialise(),'sync-reset-password':()=>api.resetPassword(document.getElementById('sync-email')?.value||'')};const call=calls[a];if(call)Promise.resolve().then(call).then(()=>{if(ui.page==='settings')renderApp();}).catch(err=>{if(ui.page==='settings')renderApp();showToast('云同步操作失败：'+(err.message||err));});return;}if(a==='close-modal'){ui.modal=null;ui.recordId=null;ui.resourceMode='view';renderApp();return;}if(a==='view-record'){const targetRecord=state.records.find(r=>r.id===el.dataset.id);if(targetRecord&&targetRecord.date){ui.recordSelectedDate=targetRecord.date;ui.recordMonth=targetRecord.date.slice(0,7);}openRecord(el.dataset.id);return;}if(a==='view-resource'){ui.resourceId=el.dataset.id;ui.resourceMode='view';ui.modal='resource-detail';renderApp();return;}if(a==='edit-resource'){ui.resourceId=el.dataset.id||ui.resourceId;ui.resourceMode='edit';ui.modal='resource-detail';renderApp();return;}if(a==='select-record-date'){const date=el.dataset.date;if(date){ui.recordSelectedDate=date;ui.recordMonth=date.slice(0,7);renderApp();}return;}if(a==='record-month-prev'||a==='record-month-next'){const current=ui.recordMonth||todayStr().slice(0,7);const parts=current.split('-').map(Number);const d=new Date(parts[0],parts[1]-1+(a==='record-month-next'?1:-1),1);ui.recordMonth=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;ui.recordSelectedDate=`${ui.recordMonth}-01`;renderApp();return;}if(a==='open-note'){const nid=el.dataset.id||el.closest('[data-note-id]')?.dataset.noteId;if(nid){ui.noteId=nid;ui.noteMode='view';ui.modal='knowledge-detail';renderApp();}return;}if(a==='view-note'){ui.noteMode='view';renderApp();return;}if(a==='edit-note'){const nid=el.dataset.id||ui.noteId;if(nid){ui.noteId=nid;ui.noteMode='edit';ui.modal='knowledge-detail';renderApp();}return;}if(a==='edit-course'){ui.editCourseId=el.dataset.id;ui.modal='course-edit';renderApp();return;}if(a==='add-lesson'){ui.editCourseId=el.dataset.id;ui.modal='lesson-create';renderApp();return;}if(a==='edit-lesson'){ui.editLessonId=el.dataset.id;ui.modal='lesson-edit';renderApp();return;}if(a==='edit-stage'){ui.editCourseId=el.dataset.courseId;ui.editStageName=decodeURIComponent(el.dataset.stageKey||'');ui.modal='stage-edit';renderApp();return;}if(a==='edit-record'){ui.recordModalMode='edit';renderApp();return;}if(a==='cancel-record-edit'){ui.recordModalMode='view';renderApp();return;}if(a==='navigate'){navigate(el.dataset.page);return;}if(a==='open-modal'){ui.modal=el.dataset.modal;if(ui.modal==='record-create'){ui.page='records';ui.recordDraftDate=el.dataset.date||ui.recordSelectedDate||todayStr();ui.recordSelectedDate=ui.recordDraftDate;ui.recordMonth=ui.recordDraftDate.slice(0,7);ui.recordDraftTitle='';}renderApp();return;}if(a==='open-course'){openCourse(el.dataset.id);return;}if(a==='continue-lesson'||a==='open-lesson'){openLesson(el.dataset.id,{resume:a==='continue-lesson'&&el.dataset.resume==='1'});return;}if(a==='back-learning'){ui.learningView='catalog';ui.courseId=null;ui.lessonId=null;renderApp();return;}if(a==='back-course'){saveLastReadPosition(true);ui.learningView='course';ui.lessonId=null;renderApp();return;}if(a==='toggle-lesson'){toggleLesson(el.dataset.id);return;}if(a==='copy-lesson-code'){const f=findLesson(el.dataset.id);if(f&&f.lesson.teachingAsset){copyLessonExample(f.lesson.teachingAsset.code);}return;}if(a==='knowledge-filter'){ui.knowledgeCategory=el.dataset.category||'';renderApp();return;}if(a==='course-filter'){ui.courseFilter=el.dataset.filter;renderApp();return;}if(a==='resource-filter'){ui.resourceFilter=el.dataset.filter;renderApp();return;}if(a==='delete-item'){const type=el.dataset.type,id=el.dataset.id;removeItem(type,id);return;}if(a==='delete-course'){const c=findCourse(el.dataset.id);if(c&&confirm(`确定删除模块“${c.title}”吗？其中 ${c.lessons.length} 节课及对应的完成记录、课时编辑内容都会移除；删除后可在 10 秒内撤销。`))removeItem('course',c.id);return;}if(a==='delete-lesson'){const f=findLesson(el.dataset.id);if(f)removeItem('lesson',f.lesson.id);return;}if(a==='delete-stage'){const cid=el.dataset.courseId,stage=decodeURIComponent(el.dataset.stageKey||'');const c=findCourse(cid),matches=c?c.lessons.filter(l=>(l.stage||'补充与拓展')===stage):[];if(c&&confirm(`确定删除“${getStageEdit(cid,stage).title||stage}”阶段吗？该阶段的 ${matches.length} 节课及其完成记录都会移除；删除后可在 10 秒内撤销。`))removeItem('stage',null,cid,stage);return;}if(a==='export-data'){exportData();return;}if(a==='export-full-backup'){exportFullBackup();return;}if(a==='reset-data'){if(confirm('确定重置吗？当前学习进度、可编辑课程、自定义内容、记录和知识卡片都会从此浏览器删除。请先导出备份。')){const previousState=state;state=defaultState();if(!save()){state=previousState;return;}ui={page:'dashboard',learningView:'catalog',courseId:null,lessonId:null,courseFilter:'全部',courseSearch:'',recordFilter:'全部',resourceFilter:'全部',query:'',modal:null,recordId:null,recordModalMode:'view'};renderApp();showToast('已恢复初始状态');}return;}if(a==='lesson-prev'||a==='lesson-next'){const f=findLesson(ui.lessonId);if(!f)return;const i=f.course.lessons.findIndex(l=>l.id===ui.lessonId);const next=f.course.lessons[i+(a==='lesson-next'?1:-1)];if(next)openLesson(next.id);return;}if(a==='lesson-to-record'){ui.page='records';ui.recordMonth=todayStr().slice(0,7);ui.recordSelectedDate=todayStr();ui.recordDraftDate=todayStr();ui.recordDraftTitle=`学习：${el.dataset.title||''}`;ui.modal='record-create';renderApp();setTimeout(()=>document.getElementById('rec-title')?.focus(),0);return;}if(a==='search-open'){const t=el.dataset.type,id=el.dataset.id;if(t==='course')openCourse(id);else if(t==='lesson')openLesson(id);else if(t==='note'||t==='resource'){if(t==='resource')ui.resourceFilter='全部';navigate(t==='note'?'knowledge':'resources');const attr=t==='note'?'data-note-id':'data-resource-id';setTimeout(()=>{const target=Array.from(document.querySelectorAll('['+attr+']')).find(node=>node.getAttribute(attr)===id);if(target){target.classList.add('search-target-highlight');target.scrollIntoView({behavior:'smooth',block:'center'});setTimeout(()=>target.classList.remove('search-target-highlight'),1900);}},80);}else if(t==='record'){openRecord(id);}return;}});
+document.addEventListener('submit',function(e){const form=e.target;const pendingRichUpload=hasPendingRichUpload(form);if(pendingRichUpload){e.preventDefault();showToast('图片或附件仍在读取/上传，请等待完成后再保存。');return;}if(form.id==='global-search'||form.id==='search-page-form'){e.preventDefault();const fd=new FormData(form);ui.query=String(fd.get('q')||'');ui.page='search';ui.learningView='catalog';renderApp();return;}if(form.id==='course-search-form'){e.preventDefault();ui.courseSearch=String(new FormData(form).get('q')||'');renderApp();return;}const type=form.dataset.form;if(!type)return;e.preventDefault();if(['note','note-edit','lesson-edit','lesson-create','course'].includes(type)){const editor=form.querySelector('[data-rich-editor]'),hidden=form.querySelector('textarea[name="content"]')||(type==='course'?form.querySelector('textarea[name="lessonContent"]'):null);if(editor&&hidden){const plain=(editor.innerText||editor.textContent||'').replace(/\u200B/g,'').trim();if(!plain&&!editor.querySelector('img,.rich-attachment')){showToast('请填写正文，或至少插入一张图片/一个附件');editor.focus();return;}hidden.value=sanitizeKnowledgeHtml(editor.innerHTML);if(!hidden.value.trim()){showToast('正文格式无法保存，请重新输入后再试');editor.focus();return;}}}const fd=new FormData(form);const val=k=>String(fd.get(k)||'').trim();if(type==='cloud-config'){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}api.configure(val('url'),val('publishableKey')).then(()=>{renderApp();showToast('Supabase 连接配置已保存。');}).catch(err=>{renderApp();showToast('连接配置失败：'+(err.message||err));});return;}if(type==='cloud-auth'){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const intent=e.submitter&&e.submitter.value==='signup'?'signup':'signin';api.signIn(val('email'),String(fd.get('password')||''),intent).then(()=>{renderApp();if(intent==='signup')showToast('注册流程已提交；如需邮箱验证请先查收邮件。');else showToast('登录请求已完成，正在检查云端数据。');}).catch(err=>{renderApp();showToast('账号操作失败：'+(err.message||err));});return;}if(type==='cloud-password-update'){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const password=String(fd.get('password')||''),confirmPassword=String(fd.get('confirmPassword')||'');if(password!==confirmPassword){showToast('两次输入的新密码不一致。');return;}api.updatePassword(password).then(()=>{renderApp();showToast('密码已更新。');}).catch(err=>{renderApp();showToast('密码更新失败：'+(err.message||err));});return;}if(type==='note-edit'){const n=state.notes.find(x=>x.id===form.dataset.id);if(!n){showToast('找不到这张知识卡片');return;}const title=val('title');if(!title){showToast('请填写知识卡片标题');return;}const editor=form.querySelector('[data-rich-editor]');const hidden=form.querySelector('textarea[name="content"]');const rawContent=editor?editor.innerHTML:(hidden?hidden.value:String(fd.get('content')||''));const content=sanitizeKnowledgeHtml(rawContent);if(!content.trim()){showToast('正文内容为空或格式无法识别，请检查编辑内容后重试。');editor?.focus();return;}const previous={title:n.title,category:n.category,content:n.content,updatedAt:n.updatedAt};Object.assign(n,{title,category:val('category')||'MY NOTE',content,updatedAt:new Date().toISOString()});if(!save()){Object.assign(n,previous);return;}ui.noteMode='view';ui.modal='knowledge-detail';renderApp();showToast('知识卡片已更新');return;}if(type==='lesson-create'){const cid=form.dataset.courseId,c=findCourse(cid),title=val('title'),content=val('content');if(!c){showToast('找不到要添加课时的模块');return;}if(!title||!content){showToast('请填写课时标题和完整正文');return;}if(c.lessons.some(l=>(l.title||'').trim().toLocaleLowerCase()===title.toLocaleLowerCase())){showToast('该模块中已有同名课时，请使用不同标题');return;}const id=uid('lesson'),takeaways=String(fd.get('takeaways')||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);const lesson={id,title,stage:val('stage')||'补充与拓展',minutes:Math.max(1,Math.min(600,Number(val('minutes'))||20)),summary:val('summary')||richHtmlPlainText(content).slice(0,180)||'包含图文和附件的学习正文。',editableContent:sanitizeKnowledgeHtml(content),userEdited:true,sections:[],takeaways,exercise:val('exercise'),exerciseAnswer:val('exerciseAnswer'),reference:val('reference'),custom:true,userCreated:true};const previousAddedLessons=state.addedLessons;state.addedLessons=state.addedLessons||{};const previousLessonBucket=state.addedLessons[cid];const lessonBucket=previousLessonBucket||[];state.addedLessons[cid]=lessonBucket;lessonBucket.push(lesson);if(!save()){lessonBucket.pop();if(!previousLessonBucket)delete state.addedLessons[cid];if(!previousAddedLessons)delete state.addedLessons;return;}ui.modal=null;ui.page='learning';ui.learningView='course';ui.courseId=cid;ui.lessonId=null;renderApp();showToast('已新增课时');return;}if(type==='course-edit'){const c=findCourse(form.dataset.id);if(!c){showToast('找不到知识模块');return;}const title=val('title');if(!title){showToast('请填写模块标题');return;}state.courseEdits=state.courseEdits||{};const previousEdit=state.courseEdits[c.id];state.courseEdits[c.id]={...(previousEdit||{}),title,category:val('category')||c.category,level:val('level')||c.level,duration:val('duration')||c.duration,desc:val('desc')};if(!save()){if(previousEdit===undefined)delete state.courseEdits[c.id];else state.courseEdits[c.id]=previousEdit;return;}ui.modal=null;renderApp();showToast('知识模块已更新');return;}if(type==='lesson-edit'){const f=findLesson(form.dataset.id);if(!f){showToast('找不到课时内容');return;}const title=val('title');if(!title){showToast('请填写课时标题');return;}const takeaways=String(fd.get('takeaways')||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);const editedLesson={title,summary:val('summary'),minutes:Math.max(1,Math.min(600,Number(val('minutes'))||20)),editableContent:sanitizeKnowledgeHtml(val('content')),userEdited:true,sections:[],takeaways,exercise:val('exercise'),exerciseAnswer:val('exerciseAnswer'),reference:val('reference')};const sourceLesson=storedLessonSource(f.lesson.id);state.lessonEdits=state.lessonEdits||{};const hadPreviousEdit=Object.prototype.hasOwnProperty.call(state.lessonEdits,f.lesson.id);const previousEdit=state.lessonEdits[f.lesson.id];const previousSource=sourceLesson?{...sourceLesson}:null;if(sourceLesson){Object.assign(sourceLesson,editedLesson);delete state.lessonEdits[f.lesson.id];}else state.lessonEdits[f.lesson.id]=editedLesson;if(!save()){if(sourceLesson){for(const key of Object.keys(sourceLesson))if(!Object.prototype.hasOwnProperty.call(previousSource,key))delete sourceLesson[key];Object.assign(sourceLesson,previousSource);}if(hadPreviousEdit)state.lessonEdits[f.lesson.id]=previousEdit;else delete state.lessonEdits[f.lesson.id];return;}ui.modal=null;ui.learningView='lesson';ui.lessonId=f.lesson.id;ui.page='learning';renderApp();showToast('课时标题与正文已保存');return;}if(type==='stage-edit'){const cid=form.dataset.courseId,stage=form.dataset.stage;if(!findCourse(cid)){showToast('找不到知识模块');return;}state.stageEdits=state.stageEdits||{};const key=stageEditKey(cid,stage);const hadPrevious=Object.prototype.hasOwnProperty.call(state.stageEdits,key);const previous=state.stageEdits[key];state.stageEdits[key]={title:val('title'),goal:val('goal')};if(!save()){if(hadPrevious)state.stageEdits[key]=previous;else delete state.stageEdits[key];return;}ui.modal=null;ui.learningView='course';ui.courseId=cid;renderApp();showToast('学习阶段已更新');return;}if(type==='record-edit'){const r=state.records.find(x=>x.id===form.dataset.id);if(!r){showToast('找不到这条学习记录，请刷新后重试');return;}const title=val('title');if(!title){showToast('请填写学习主题');return;}const previous={...r};Object.assign(r,{title,date:val('date')||todayStr(),minutes:Math.max(1,Math.min(1440,Number(val('minutes'))||30)),category:val('category')||'自定义',content:val('content'),next:val('next'),updatedAt:new Date().toISOString()});if(!save()){for(const key of Object.keys(r))if(!Object.prototype.hasOwnProperty.call(previous,key))delete r[key];Object.assign(r,previous);return;}ui.recordModalMode='view';ui.recordFilter='全部';ui.recordSelectedDate=r.date;ui.recordMonth=r.date.slice(0,7);renderApp();showToast('学习记录已更新');return;}if(type==='record'){const r={id:uid('record'),title:val('title'),date:val('date')||todayStr(),minutes:Math.max(1,Math.min(1440,Number(val('minutes'))||30)),category:val('category')||'自定义',content:val('content'),next:val('next'),createdAt:new Date().toISOString()};if(!r.title)return;state.records.push(r);if(!save()){state.records.pop();return;}ui.recordFilter='全部';ui.recordSelectedDate=r.date;ui.recordMonth=r.date.slice(0,7);ui.recordDraftTitle='';ui.recordDraftDate='';ui.modal=null;renderApp();showToast('学习记录已保存');return;}if(type==='course'){const title=val('title'),lessonTitle=val('lessonTitle'),lessonContent=val('lessonContent');if(!title||!lessonTitle||!lessonContent)return;if(allCourses().some(c=>(c.title||'').trim().toLocaleLowerCase()===title.toLocaleLowerCase())){showToast('已经存在同名知识模块，请修改模块名称');return;}const cid=uid('course'),lid=uid('lesson');const cat=val('category')||'自定义';const c={id:cid,title,category:cat,level:val('level')||'自定义',duration:'自定义',color:'mint',icon:'book',code:'MY MODULE',desc:val('desc')||'个人自定义学习模块。',custom:true,lessons:[{id:lid,title:lessonTitle,minutes:20,summary:richHtmlPlainText(lessonContent).slice(0,180)||'包含图文和附件的学习正文。',editableContent:sanitizeKnowledgeHtml(lessonContent),userEdited:true,sections:[],takeaways:['用自己的话解释本节核心概念。','结合目标芯片或一个小实验进行验证。'],exercise:'写下本节知识点的一个练习、实验或需要进一步确认的问题。'}]};state.customCourses.push(c);if(!save()){state.customCourses.pop();return;}ui.modal=null;ui.page='learning';ui.learningView='course';ui.courseId=cid;ui.lessonId=null;renderApp();showToast('自定义课程已创建');return;}if(type==='resource-edit'){const r=state.resources.find(x=>x.id===form.dataset.id);if(!r){showToast('找不到这条资源');return;}const url=safeUrl(val('url'));if(url==='#'){showToast('请输入以 http:// 或 https:// 开头的有效链接');return;}if(state.resources.some(x=>x.id!==r.id&&safeUrl(x.url)===url)){showToast('另一条收藏已使用这个链接，请合并或更换链接');return;}const title=val('title');if(!title){showToast('请填写资源名称');return;}const previous={...r};Object.assign(r,{title,url,category:val('category')||'自定义',tag:val('tag')||'MY RESOURCE',desc:val('desc'),updatedAt:new Date().toISOString()});if(!save()){for(const key of Object.keys(r))if(!Object.prototype.hasOwnProperty.call(previous,key))delete r[key];Object.assign(r,previous);return;}ui.resourceId=r.id;ui.resourceMode='view';ui.modal='resource-detail';ui.resourceFilter='全部';renderApp();showToast('资源已更新');return;}if(type==='resource'){const url=safeUrl(val('url'));if(url==='#'){showToast('请输入以 http:// 或 https:// 开头的有效链接');return;}if(state.resources.some(r=>safeUrl(r.url)===url)){showToast('这个链接已经收藏，请编辑现有资源避免重复');return;}const title=val('title');if(!title){showToast('请填写资源名称');return;}const resource={id:uid('resource'),title:val('title'),url,category:val('category')||'自定义',tag:val('tag')||'MY RESOURCE',desc:val('desc')||'个人收藏资源。',custom:true};state.resources.push(resource);if(!save()){state.resources.pop();return;}ui.modal=null;ui.resourceFilter='全部';renderApp();showToast('资源已收藏');return;}if(type==='note'){const note={id:uid('note'),title:val('title'),category:val('category')||'MY NOTE',content:sanitizeKnowledgeHtml(val('content')),createdAt:new Date().toISOString(),custom:true};state.notes.push(note);if(!save()){state.notes.pop();return;}ui.modal=null;renderApp();showToast('知识卡片已保存');return;}if(type==='settings'){const previousProfileName=state.profileName;state.profileName=val('profileName')||'学习者';if(!save()){state.profileName=previousProfileName;return;}renderApp();showToast('偏好已保存');return;}});
+document.addEventListener('change',function(e){if((e.target.id==='recovery-import-file'||e.target.id==='import-file')&&e.target.files&&e.target.files[0]){if(e.target.id==='recovery-import-file'&&typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported){showToast('请先下载原始本地数据，再导入备份。');e.target.value='';return;}const file=e.target.files[0];const isZip=/\.zip$/i.test(file.name)||file.type==='application/zip';(isZip?importFullBackupFile(file):file.text().then(importData)).catch(error=>showToast('无法导入该备份：'+String(error&&error.message||error)));e.target.value='';return;}if(e.target.id==='record-date-jump'&&/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)){ui.recordSelectedDate=e.target.value;ui.recordMonth=e.target.value.slice(0,7);renderApp();return;}if(e.target.id==='record-filter'){ui.recordFilter=e.target.value;renderApp();return;}});
+document.addEventListener('keydown',function(e){const editingTarget=e.target&&e.target.closest&&e.target.closest('input,textarea,select,[contenteditable="true"],[data-rich-editor]');if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='z'&&!e.shiftKey&&pendingDeleteUndos.length&&!editingTarget&&!ui.modal){e.preventDefault();undoLastDelete();return;}if(e.key==='Escape'&&ui.modal){if(hasPendingRichUpload(document.querySelector('#modal-root')||document)){e.preventDefault();showToast('图片或附件仍在读取/上传，请等待插入完成后再关闭编辑窗口。');return;}ui.modal=null;ui.recordId=null;renderApp();e.preventDefault();return;}if(e.key==='Escape'&&document.getElementById('sidebar')?.classList.contains('open')){setMobileNav(false);e.preventDefault();return;}if(e.key==='Tab'&&ui.modal){const dialog=document.querySelector('#modal-root [role="dialog"]');if(dialog){const items=Array.from(dialog.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(!items.length){e.preventDefault();dialog.focus();return;}const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();return;}if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();return;}}}if(e.key==='Tab'&&!ui.modal&&document.getElementById('sidebar')?.classList.contains('open')&&window.matchMedia('(max-width: 900px)').matches){const sidebar=document.getElementById('sidebar');const items=Array.from(sidebar.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(items.length){const first=items[0],last=items[items.length-1];if(e.shiftKey&&(document.activeElement===first||!sidebar.contains(document.activeElement))){e.preventDefault();last.focus();return;}if(!e.shiftKey&&(document.activeElement===last||!sidebar.contains(document.activeElement))){e.preventDefault();first.focus();return;}}}if(e.key!=='Enter'&&e.key!==' ')return;const el=e.target.closest('[role="button"][tabindex="0"][data-action]');if(el&&e.target===el&&!el.matches('button,a,input,textarea,select')){e.preventDefault();el.click();return;}const resourceCard=e.target.closest('.resource-card[data-resource-id]');if(resourceCard&&e.target===resourceCard){e.preventDefault();ui.resourceId=resourceCard.dataset.resourceId;ui.resourceMode='view';ui.modal='resource-detail';renderApp();}});
 window.EmbeddedLearningApp={
  getState:()=>JSON.parse(JSON.stringify(state)),
  getPendingUndoMediaReferences:()=>Array.from(new Set(pendingDeleteUndos.flatMap(entry=>Array.isArray(entry.mediaCandidates)?entry.mediaCandidates:[]))),
@@ -3742,5 +4160,32 @@ window.addEventListener('scroll',function(){
 },{passive:true});
 window.addEventListener('pagehide',()=>saveLastReadPosition(true));
 document.addEventListener('visibilitychange',function(){if(document.hidden)saveLastReadPosition(true);if(!document.hidden&&pendingDeleteUndos.length)updateUndoToastProgress();});
-renderApp();
-if(!workspaceRecovery.active&&restorePendingDeleteUndo())renderUndoToasts();
+async function initializeLocalMediaMigration(){
+ if(workspaceRecovery.active||!window.MediaService||typeof window.MediaService.migrateInlineDataUrls!=='function')return;
+ try{
+  const result=await window.MediaService.migrateInlineDataUrls(state);
+  if(!result.changed)return;
+  const migrated=normalizeWorkspaceState(result.state,true);
+  const serialized=JSON.stringify(migrated);
+  // IndexedDB commit completes before the workspace switches to stable references.
+  // A localStorage failure leaves the old Base64 workspace untouched and usable.
+  localStorage.setItem(STORAGE_KEY,serialized);
+  state=migrated;
+  console.info('[EmbeddedLearningHub] Migrated legacy inline media to IndexedDB.',{count:result.migratedCount,bytes:result.bytes});
+  setTimeout(()=>showToast(`已将 ${result.migratedCount} 个旧媒体文件迁移到本机媒体库。`),0);
+ }catch(error){
+  console.error('[EmbeddedLearningHub] Legacy media migration was deferred; original workspace data was preserved.',error);
+  setTimeout(()=>showToast('旧版图片/附件尚未迁移；原始内容仍保留。请检查浏览器存储权限后重试，并先导出 JSON 备份。'),0);
+ }
+}
+const localMediaStartup=document.getElementById('main');
+if(localMediaStartup&&!workspaceRecovery.active)localMediaStartup.innerHTML='<section class="panel" style="padding:28px;text-align:center"><strong>正在检查本地媒体与工作区数据…</strong><p style="color:var(--muted);font-size:13px">不会删除原始数据，请保持页面打开。</p></section>';
+const localMediaReady=initializeLocalMediaMigration();
+// Cloud sync waits for this promise so legacy Base64 data is committed to IndexedDB
+// before any remote upload or cloud restore can run.
+window.EmbeddedLearningApp.whenReady=localMediaReady;
+localMediaReady.then(()=>{
+ renderApp();
+ resolveRichLocalMediaReferences(document);
+ if(!workspaceRecovery.active&&restorePendingDeleteUndo())renderUndoToasts();
+});

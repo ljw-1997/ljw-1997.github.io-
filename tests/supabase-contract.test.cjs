@@ -68,7 +68,9 @@ test('browser sync uploads and signs private Storage media, then migrates legacy
   assert.match(sync, /supabase-storage:\/\/' \+ STORAGE_BUCKET/);
   assert.match(app, /supabase-storage:\\\/\\\/knowledge-media/);
   assert.match(app, /data-storage-ref/);
-  assert.match(app, /uploadMediaFile\(file,mime,\{/);
+  assert.match(app, /window\.MediaService\.put\(file,\{mime,name:file\.name\|\|'media',source:'editor-upload'\}\)/);
+  assert.match(sync, /window\.EmbeddedMedia\.getByReference\(mediaReference\)/);
+  assert.match(sync, /uploadBlobToStorage\(blob, legacyMime/);
 });
 
 test('Storage cleanup scans only the authenticated user tree and deletes through the Storage API', () => {
@@ -99,16 +101,18 @@ test('module deletion keeps attachments during undo and reclaims only after undo
 });
 
 
-test('V20.3 rich-media uploads expose live byte progress and accessible status UI', () => {
+test('rich-media uploads save locally first and expose accessible local-save status UI', () => {
   assert.match(sync, /client\.auth\.getSession\(\)/);
   assert.match(sync, /xhr\.upload\.addEventListener\('progress'/);
   assert.match(sync, /onProgress\(event\.lengthComputable/);
   assert.match(sync, /Authorization', 'Bearer ' \+ session\.access_token/);
   assert.match(app, /data-rich-upload-status/);
-  assert.match(app, /role="progressbar" aria-label="附件上传进度"/);
-  assert.match(app, /onProgress:progress=>setRichUploadProgress/);
+  assert.match(app, /role="progressbar" aria-label="媒体保存状态"/);
+  assert.match(app, /window\.MediaService\.put\(file,\{mime,name:file\.name\|\|'media',source:'editor-upload'\}\)/);
+  assert.match(app, /已保存到本机 IndexedDB/);
+  assert.match(app, /云同步后会迁移到 Supabase Storage/);
   assert.match(app, /finishRichUploadProgress\(wrap,'error'/);
-  assert.match(app, /正在读取到本机/);
+  assert.match(app, /准备保存/);
 });
 
 test('V20.3 public site branding is renamed to 我的学习站', () => {
