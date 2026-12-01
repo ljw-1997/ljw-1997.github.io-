@@ -1,4 +1,4 @@
-# 拾序 · V24.4
+# 拾序 · V24.5
 
 **WORK · LEARN · LIVE**
 
@@ -135,7 +135,7 @@ python tests/rich-editor-composition-chromium.py
 python tests/rich-editor-full-tool-matrix-chromium.py
 ```
 
-GitHub Actions 在 Push、Pull Request 和手动触发时执行语法检查、Node 测试、兼容包一致性、静态依赖检查及 Chromium 浏览器回归。CI 通过前仍应在实际部署目标中检查页面、浏览器存储和 Supabase 集成。
+当前工程不包含 GitHub Actions 工作流；上述检查均可按需在本地手动执行。推送到 GitHub 不会自动运行项目测试。GitHub Pages 静态托管不依赖此工作流；部署后仍应在实际目标环境检查页面、浏览器存储和 Supabase 集成。
 
 ## 设计约束
 
