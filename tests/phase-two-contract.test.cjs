@@ -16,7 +16,7 @@ const rlsJs = fs.readFileSync(path.join(root, 'supabase/tests/rls-smoke-test.js'
 test('tus-js-client is pinned and loaded before the sync client', () => {
   const supabaseSdk = html.indexOf('supabase-js@2.119.0');
   const tusSdk = html.indexOf('tus-js-client@4.3.1');
-  const syncClient = html.indexOf("syncModule.src = './sync-client.js'");
+  const syncClient = html.indexOf("syncModule.src = './sync-client.js?v=24.6.1-20261201.1'");
   assert.ok(supabaseSdk >= 0 && tusSdk > supabaseSdk && syncClient > tusSdk);
   assert.match(sync, /TUS_THRESHOLD_BYTES\s*=\s*6\s*\*\s*1000\s*\*\s*1000/);
   assert.match(sync, /retryDelays:\s*\[0,\s*3000,\s*5000,\s*10000,\s*20000\]/);

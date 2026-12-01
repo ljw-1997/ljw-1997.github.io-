@@ -13,17 +13,17 @@ const migrations = fs.readFileSync(path.join(root, 'workspace-migrations.js'), '
 
 test('phase 1 services are imported before the application bootstrap and cloud sync module', () => {
   const imports = [
-    "import './workspace-schema.js'",
-    "import './workspace-migrations.js'",
-    "import './media-service.js'",
-    "import './backup-service.js'"
+    "import './workspace-schema.js?v=24.6.1-20261201.1'",
+    "import './workspace-migrations.js?v=24.6.1-20261201.1'",
+    "import './media-service.js?v=24.6.1-20261201.1'",
+    "import './backup-service.js?v=24.6.1-20261201.1'"
   ];
   const positions = imports.map(reference => app.indexOf(reference));
   assert.ok(positions.every(position => position >= 0));
   assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
-  const appModule = html.indexOf("appModule.src = './app.js'");
+  const appModule = html.indexOf("appModule.src = './app.js?v=24.6.1-20261201.1'");
   const appLoaded = html.indexOf('appModule.onload = () =>');
-  const syncModule = html.indexOf("syncModule.src = './sync-client.js'");
+  const syncModule = html.indexOf("syncModule.src = './sync-client.js?v=24.6.1-20261201.1'");
   assert.ok(appModule >= 0 && appLoaded > appModule && syncModule > appLoaded);
 });
 

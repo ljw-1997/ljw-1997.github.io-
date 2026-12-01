@@ -69,6 +69,10 @@ with sync_playwright() as playwright:
         page_titles[page_id] = page.locator('#main .page-head h1').inner_text()
     payload['page_navigation'] = page_titles
     assert all(page_titles.values()), 'one or more page views failed to render'
+    page.locator('.nav-item[data-page="settings"]').click()
+    page.wait_for_selector('.app-build-stamp')
+    payload['runtime_release_marker'] = page.locator('.app-build-stamp').inner_text()
+    assert 'V24.6.1' in payload['runtime_release_marker'] and '20261201-01' in payload['runtime_release_marker']
 
     page.locator('.nav-item[data-page="knowledge"]').click()
     page.wait_for_function("document.querySelector('#main .page-head h1')?.textContent?.trim() === '我的知识库'")

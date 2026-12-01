@@ -8,14 +8,14 @@ const read = relative => fs.readFileSync(path.join(root, relative), 'utf8');
 test('file:// uses a generated classic runtime while HTTP(S) keeps modular loading', () => {
   const html = read('index.html');
   assert.match(html, /window\.location\.protocol === 'file:'/);
-  assert.match(html, /runtime\.src = '\.\/file-runtime\.js'/);
-  assert.match(html, /appModule\.src = '\.\/app\.js'/);
-  assert.match(html, /syncModule\.src = '\.\/sync-client\.js'/);
+  assert.match(html, /runtime\.src = '\.\/file-runtime\.js\?v=24\.6\.1-20261201\.1'/);
+  assert.match(html, /appModule\.src = '\.\/app\.js\?v=24\.6\.1-20261201\.1'/);
+  assert.match(html, /syncModule\.src = '\.\/sync-client\.js\?v=24\.6\.1-20261201\.1'/);
   const app = read('app.js');
   for (const item of [
-    "import './workspace-schema.js'", "import './workspace-migrations.js'", "import './media-service.js'",
-    "import './backup-service.js'", "from './core/workspace-store.mjs'", "from './views/page-renderers.mjs'",
-    "from './editor/rich-editor-controller.mjs'"
+    "import './workspace-schema.js?v=24.6.1-20261201.1'", "import './workspace-migrations.js?v=24.6.1-20261201.1'", "import './media-service.js?v=24.6.1-20261201.1'",
+    "import './backup-service.js?v=24.6.1-20261201.1'", "from './core/workspace-store.mjs?v=24.6.1-20261201.1'", "from './views/page-renderers.mjs?v=24.6.1-20261201.1'",
+    "from './editor/rich-editor-controller.mjs?v=24.6.1-20261201.1'"
   ]) assert.ok(app.includes(item), `missing expected module dependency: ${item}`);
 });
 

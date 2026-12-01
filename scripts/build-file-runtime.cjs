@@ -28,13 +28,13 @@ function build() {
 
   let app = read('app.js');
   const imports = [
-    /^import '\.\/workspace-schema\.js';\s*$/m,
-    /^import '\.\/workspace-migrations\.js';\s*$/m,
-    /^import '\.\/media-service\.js';\s*$/m,
-    /^import '\.\/backup-service\.js';\s*$/m,
-    /^import \{ createWorkspaceStore \} from '\.\/core\/workspace-store\.mjs';\s*$/m,
-    /^import \{ createViewRenderers \} from '\.\/views\/page-renderers\.mjs';\s*$/m,
-    /^import \{ createRichEditorController \} from '\.\/editor\/rich-editor-controller\.mjs';\s*$/m
+    /^import '\.\/workspace-schema\.js(?:\?[^']*)?';\s*$/m,
+    /^import '\.\/workspace-migrations\.js(?:\?[^']*)?';\s*$/m,
+    /^import '\.\/media-service\.js(?:\?[^']*)?';\s*$/m,
+    /^import '\.\/backup-service\.js(?:\?[^']*)?';\s*$/m,
+    /^import \{ createWorkspaceStore \} from '\.\/core\/workspace-store\.mjs(?:\?[^']*)?';\s*$/m,
+    /^import \{ createViewRenderers \} from '\.\/views\/page-renderers\.mjs(?:\?[^']*)?';\s*$/m,
+    /^import \{ createRichEditorController \} from '\.\/editor\/rich-editor-controller\.mjs(?:\?[^']*)?';\s*$/m
   ];
   imports.forEach((expression, index) => { app = removeExactly(app, expression, `app.js import ${index + 1}`); });
   let sync = removeExactly(read('sync-client.js'), /^export \{\};\s*$/m, 'sync-client module marker');

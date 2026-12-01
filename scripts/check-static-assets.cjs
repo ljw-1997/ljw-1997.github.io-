@@ -15,8 +15,8 @@ function checkLocalReference(owner, rawReference, baseDirectory = root) {
 for (const match of index.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)) checkLocalReference('index.html script', match[1]);
 for (const match of index.matchAll(/<link\b[^>]*\bhref=["']([^"']+)["'][^>]*>/gi)) if (/stylesheet/i.test(match[0])) checkLocalReference('index.html stylesheet', match[1]);
 if (!index.includes("window.location.protocol === 'file:'")) failures.push('index.html: missing file:// runtime selection.');
-if (!index.includes("runtime.src = './file-runtime.js'")) failures.push('index.html: file:// must load file-runtime.js.');
-if (!index.includes("appModule.src = './app.js'") || !index.includes("syncModule.src = './sync-client.js'")) failures.push('index.html: HTTP(S) module runtime missing.');
+if (!/runtime\.src = '\.\/file-runtime\.js\?v=24\.6\.1-20261201\.1'/.test(index)) failures.push('index.html: file:// must load versioned file-runtime.js.');
+if (!/appModule\.src = '\.\/app\.js\?v=24\.6\.1-20261201\.1'/.test(index) || !/syncModule\.src = '\.\/sync-client\.js\?v=24\.6\.1-20261201\.1'/.test(index)) failures.push('index.html: HTTP(S) module runtime missing versioned entry points.')
 checkLocalReference('file:// runtime', './file-runtime.js');
 if (fs.existsSync(path.join(root, 'data'))) failures.push('retired curriculum/course data directory must not be shipped.');
 for (const retired of ['data-page=\"learning\"', '学习地图', '课程进度']) {

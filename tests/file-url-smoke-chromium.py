@@ -32,7 +32,7 @@ with sync_playwright() as playwright:
                             "typeof window.EmbeddedLearningApp.getState === 'function'")
     sync_api = page.evaluate("typeof window.EmbeddedSync === 'object'")
     main_text = page.locator('#main').inner_text()
-    runtime_loaded = any(url.endswith('/file-runtime.js') or url.endswith('file-runtime.js') for url in requests)
+    runtime_loaded = any(url.split('?', 1)[0].endswith('/file-runtime.js') or url.split('?', 1)[0].endswith('file-runtime.js') for url in requests)
     visible_content = bool(page.locator('#main .personal-hero, #main .workspace-recovery').count())
 
     assert page.evaluate('location.protocol') == 'file:', 'test did not use the file:// protocol'

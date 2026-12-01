@@ -6,7 +6,8 @@
 <meta name="theme-color" content="#1c3025" />
 <meta name="description" content="拾序：将工作、学习与生活整理在一起的个人工作台，记录日常、沉淀知识、管理资源。" />
 <title>拾序 · 个人工作台</title>
-<link rel="stylesheet" href="./styles.css" />
+<meta name="app-release" content="V24.6.1" />
+<link rel="stylesheet" href="./styles.css?v=24.6.1-20261201.1" />
 </head>
 <body>
 <div class="app">
@@ -36,7 +37,7 @@
   </div>
 </div>
 <div id="modal-root"></div><div id="toast-root" aria-live="polite"></div>
-<script src="./sync-config.js"></script>
+<script src="./sync-config.js?v=24.6.1-20261201.1"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0"></script>
 <script src="https://cdn.jsdelivr.net/npm/tus-js-client@4.3.1/dist/tus.min.js"></script>
 <script>
@@ -54,7 +55,7 @@
     // file:// blocks native ES module imports in major browsers.
     // Use the generated, dependency-inlined classic runtime instead.
     const runtime = document.createElement('script');
-    runtime.src = './file-runtime.js';
+    runtime.src = './file-runtime.js?v=24.6.1-20261201.1';
     runtime.onerror = () => showLoadError('file-runtime.js');
     document.head.appendChild(runtime);
     return;
@@ -63,11 +64,11 @@
   // Keep the normal modular loading path for HTTP(S), including GitHub Pages.
   const appModule = document.createElement('script');
   appModule.type = 'module';
-  appModule.src = './app.js';
+  appModule.src = './app.js?v=24.6.1-20261201.1';
   appModule.onload = () => {
     const syncModule = document.createElement('script');
     syncModule.type = 'module';
-    syncModule.src = './sync-client.js';
+    syncModule.src = './sync-client.js?v=24.6.1-20261201.1';
     syncModule.onerror = () => console.error('[WorkLifeHub] sync-client.js failed to load.');
     document.head.appendChild(syncModule);
   };

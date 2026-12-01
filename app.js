@@ -1,10 +1,10 @@
-import './workspace-schema.js';
-import './workspace-migrations.js';
-import './media-service.js';
-import './backup-service.js';
-import { createWorkspaceStore } from './core/workspace-store.mjs';
-import { createViewRenderers } from './views/page-renderers.mjs';
-import { createRichEditorController } from './editor/rich-editor-controller.mjs';
+import './workspace-schema.js?v=24.6.1-20261201.1';
+import './workspace-migrations.js?v=24.6.1-20261201.1';
+import './media-service.js?v=24.6.1-20261201.1';
+import './backup-service.js?v=24.6.1-20261201.1';
+import { createWorkspaceStore } from './core/workspace-store.mjs?v=24.6.1-20261201.1';
+import { createViewRenderers } from './views/page-renderers.mjs?v=24.6.1-20261201.1';
+import { createRichEditorController } from './editor/rich-editor-controller.mjs?v=24.6.1-20261201.1';
 
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
