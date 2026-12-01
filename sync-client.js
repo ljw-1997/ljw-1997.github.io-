@@ -87,7 +87,7 @@
     return item.reference;
   }
   function rememberCloudMediaReference(key, sha256, reference) {
-    if (!key || !sha256 || !mediaReferenceToOwnedPath(reference) || !user) return;
+    if (!key || !mediaReferenceToOwnedPath(reference) || !user) return;
     const item = { sha256, reference, updatedAt: new Date().toISOString() };
     cloudMediaReferenceCache.set(String(user.id).toLowerCase() + ':' + key, item);
     const map = readCloudMediaMap();
@@ -95,6 +95,40 @@
     const entries = Object.entries(map).sort((a, b) => String(b[1].updatedAt || '').localeCompare(String(a[1].updatedAt || '')));
     const bounded = Object.fromEntries(entries.slice(0, 5000));
     localSet(MEDIA_MAP_PREFIX + String(user.id).toLowerCase(), JSON.stringify(bounded));
+  }
+
+  function getCloudMediaReferenceForLocalId(localId) {
+    if (!user || !window.EmbeddedMedia || !localId) return null;
+    const key = 'local:' + String(localId);
+    const cacheKey = String(user.id).toLowerCase() + ':' + key;
+    const item = readCloudMediaMap()[key] || cloudMediaReferenceCache.get(cacheKey);
+    return item && mediaReferenceToOwnedPath(item.reference) ? item.reference : null;
+  }
+  function forgetCloudMediaReferenceForLocalId(localId) {
+    if (!window.EmbeddedMedia || !localId) return 0;
+    const mapKey = 'local:' + String(localId);
+    let removed = 0;
+    // A local media ID can have per-account mappings. Once its Blob is
+    // permanently collected, none of those cached remote URIs may be reused
+    // after a later backup restore; stale objects can instead be found by the
+    // account-scoped orphan scan when that account is next connected.
+    try {
+      for (let index = localStorage.length - 1; index >= 0; index--) {
+        const storageKey = localStorage.key(index);
+        if (!storageKey || !storageKey.startsWith(MEDIA_MAP_PREFIX)) continue;
+        let map;
+        try { map = JSON.parse(localStorage.getItem(storageKey) || '{}') || {}; }
+        catch (_) { continue; }
+        if (!Object.prototype.hasOwnProperty.call(map, mapKey)) continue;
+        delete map[mapKey];
+        localStorage.setItem(storageKey, JSON.stringify(map));
+        removed++;
+      }
+    } catch (_) {}
+    for (const cacheKey of cloudMediaReferenceCache.keys()) {
+      if (cacheKey.endsWith(':' + mapKey)) cloudMediaReferenceCache.delete(cacheKey);
+    }
+    return removed;
   }
   async function getCachedLocalMediaReference(cloudReference) {
     if (!user || !cloudReference || !window.EmbeddedMedia) return null;
@@ -671,6 +705,7 @@
     const { referencedPaths } = await getStorageCleanupContext();
     const safePaths = candidates.filter(path => !referencedPaths.has(path));
     const deletedObjects = await removeOwnedStoragePaths(safePaths);
+    if (deletedObjects) app()?.onStorageUsageChanged?.();
     return { deletedObjects, skippedReferenced: candidates.length - safePaths.length };
   }
 
@@ -1254,6 +1289,7 @@
       }
       const row = normaliseCloudRow(data);
       setLinked(row, prepared.localState);
+      app()?.onStorageUsageChanged?.();
       toast('本机学习数据已迁移到云端；本地媒体仍保存在 IndexedDB，可离线访问。');
     } catch (error) {
       // Keep the initial migration actionable after a queued media upload fails.
@@ -1357,6 +1393,7 @@
         return;
       }
       setLinked(normaliseCloudRow(data), prepared.localState);
+      app()?.onStorageUsageChanged?.();
     } catch (error) {
       uploadFailed = true;
       throw error;
@@ -1462,6 +1499,8 @@
     scanStorageCleanup,
     cleanupOrphanedStorage,
     cleanupRemovedMedia,
+    getCloudMediaReferenceForLocalId,
+    forgetCloudMediaReferenceForLocalId,
     onLocalSave,
     reinitialise: initialiseFromConfig
   };

@@ -12,7 +12,19 @@ function fakeIndexedDb() {
       put(record) { records.set(record.id, record); },
       get(id) { const request = {}; queueMicrotask(() => { request.result = records.get(id) || null; request.onsuccess?.(); }); return request; },
       delete(id) { records.delete(id); },
-      getAll() { const request = {}; queueMicrotask(() => { request.result = Array.from(records.values()); request.onsuccess?.(); }); return request; }
+      getAll() { const request = {}; queueMicrotask(() => { request.result = Array.from(records.values()); request.onsuccess?.(); }); return request; },
+      openCursor() {
+        const request = {};
+        const values = Array.from(records.values());
+        let index = 0;
+        const advance = () => queueMicrotask(() => {
+          if (index >= values.length) { request.result = null; request.onsuccess?.(); return; }
+          request.result = { value: values[index++], continue: advance };
+          request.onsuccess?.();
+        });
+        advance();
+        return request;
+      }
     };
     stores.set(name, value);
     return value;
@@ -172,6 +184,29 @@ test('local media removal deletes the IndexedDB Blob and revokes cached object U
     assert.ok(await isolatedMedia.get('media-gc-test'));
     await isolatedMedia.remove(saved.reference);
     assert.equal(await isolatedMedia.get('media-gc-test'), null);
+  } finally {
+    globalThis.indexedDB = previous;
+  }
+});
+
+
+test('local storage usage reports IndexedDB attachment bytes and drops after removal', async () => {
+  const previous = globalThis.indexedDB;
+  const modulePath = require.resolve('../media-service.js');
+  delete require.cache[modulePath];
+  const isolatedMedia = require('../media-service.js');
+  const fake = fakeIndexedDb();
+  globalThis.indexedDB = { open: fake.open };
+  try {
+    const payload = new Blob([new Uint8Array(12 * 1024 * 1024)], { type: 'application/octet-stream' });
+    const saved = await isolatedMedia.put(payload, { id: 'media-usage-test', name: 'large.bin' });
+    const afterSave = await isolatedMedia.getStorageUsage();
+    assert.equal(afterSave.mediaBytes, 12 * 1024 * 1024);
+    assert.equal(afterSave.mediaCount, 1);
+    await isolatedMedia.remove(saved.reference);
+    const afterRemove = await isolatedMedia.getStorageUsage();
+    assert.equal(afterRemove.mediaBytes, 0);
+    assert.equal(afterRemove.mediaCount, 0);
   } finally {
     globalThis.indexedDB = previous;
   }

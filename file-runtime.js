@@ -541,10 +541,51 @@
     } catch (_) { return null; }
   }
 
+  async function getStorageUsage() {
+    const db = await openDatabase();
+    const media = await new Promise((resolve, reject) => {
+      const store = db.transaction(STORE, 'readonly').objectStore(STORE);
+      let mediaBytes = 0;
+      let mediaCount = 0;
+      const addRecord = record => {
+        if (!record || typeof record !== 'object') return;
+        mediaBytes += Math.max(0, Number(record.size) || Number(record.blob && record.blob.size) || 0);
+        mediaCount++;
+      };
+      if (typeof store.openCursor === 'function') {
+        const request = store.openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (cursor) {
+            addRecord(cursor.value);
+            cursor.continue();
+          } else resolve({ mediaBytes, mediaCount });
+        };
+        request.onerror = () => reject(request.error || new Error('统计本地附件空间失败。'));
+        return;
+      }
+      // Compatibility fallback for minimal IndexedDB implementations.
+      const request = store.getAll();
+      request.onsuccess = () => {
+        (request.result || []).forEach(addRecord);
+        resolve({ mediaBytes, mediaCount });
+      };
+      request.onerror = () => reject(request.error || new Error('统计本地附件空间失败。'));
+    });
+    const estimateValue = await estimate();
+    return {
+      mediaBytes: media.mediaBytes,
+      mediaCount: media.mediaCount,
+      usage: estimateValue ? estimateValue.usage : 0,
+      quota: estimateValue ? estimateValue.quota : 0,
+      measuredAt: new Date().toISOString()
+    };
+  }
+
   const localAdapter = Object.freeze({
     DB_NAME, DB_VERSION, STORE, QUEUE_STORE, REF_PREFIX, makeId, referenceFor, idFromReference, openDatabase,
     put, putMany, get, getByReference, getBlob, resolveUrl, list, remove,
-    digest, dataUrlToBlob, migrateInlineDataUrls, estimate,
+    digest, dataUrlToBlob, migrateInlineDataUrls, estimate, getStorageUsage,
     putUploadTask, getUploadTask, updateUploadTask, listUploadTasks, removeUploadTask
   });
   const mediaService = Object.freeze({
@@ -554,7 +595,7 @@
     getByReference,
     getBlob,
     migrateInlineDataUrls,
-    estimate,
+    estimate, getStorageUsage,
     putUploadTask, getUploadTask, updateUploadTask, listUploadTasks, removeUploadTask,
     async getMedia(reference) {
       const value = String(reference || '');
@@ -1884,10 +1925,15 @@ function renderKnowledge(){
 }
 let usageMonitorTimer = null;
 let usageMonitorBusy = false;
+let usageMonitorRefreshPending = false;
 let usageMonitorData = null;
 let usageMonitorError = '';
 let usageMonitorUpdatedAt = null;
 let usageMonitorForUserId = '';
+let localMediaUsage = null;
+let localMediaUsageBusy = false;
+let localMediaUsageError = '';
+let localMediaUsageUpdatedAt = null;
 let storageCleanupBusy = false;
 let storageCleanupError = '';
 let storageCleanupReport = null;
@@ -1910,11 +1956,33 @@ function usageMeter(title,bytes,quota,description,tone='') {
 }
 function renderUsageMonitor(ss) {
  const user=ss&&ss.user;
- if(!user) return `<section class="usage-monitor" id="supabase-usage-panel"><div class="usage-monitor-head"><div><h4>Supabase 容量监控</h4><p>登录云端账号后，可查看当前项目的数据库与文件存储用量。</p></div></div><div class="usage-monitor-empty">请先登录 Supabase 账号。</div></section>`;
- const db=usageMonitorData;
- const updated=usageMonitorUpdatedAt?new Date(usageMonitorUpdatedAt).toLocaleString('zh-CN'):'尚未查询';
- const body=db?`<div class="usage-metrics-grid">${usageMeter('PostgreSQL 数据库',db.database_bytes,USAGE_DATABASE_QUOTA_BYTES,'整个项目的 PostgreSQL 数据库大小（含表、索引等）。')}${usageMeter('Supabase Storage',db.storage_bytes,USAGE_STORAGE_QUOTA_BYTES,`${Number(db.storage_file_count)||0} 个文件对象的大小合计。`)}</div><div class="usage-workspace-row"><span>学习工作区表（embedded_learning_workspaces）</span><strong>${usageFormatBytes(db.workspace_table_bytes||0)}</strong></div>`:`<div class="usage-monitor-empty">${usageMonitorBusy?'正在读取 Supabase 容量数据…':usageMonitorError?esc(usageMonitorError):'点击“立即刷新”读取用量。'}</div>`;
- return `<section class="usage-monitor" id="supabase-usage-panel"><div class="usage-monitor-head"><div><h4>Supabase 容量监控</h4><p>近实时查询 · 设置页打开时每 60 秒自动刷新</p></div><button class="btn small ${usageMonitorBusy?'soft':'primary'}" data-action="refresh-usage" ${usageMonitorBusy?'disabled':''}>${usageMonitorBusy?'查询中…':'↻ 立即刷新'}</button></div>${body}<div class="usage-monitor-foot"><span>最近查询：${esc(updated)}</span><span>参考上限：数据库 500 MB · 文件存储 1 GB</span></div>${usageMonitorError?`<p class="usage-monitor-error">本次刷新失败：${esc(usageMonitorError)}；上方保留的是上次成功查询的数据。</p>`:''}<p class="usage-monitor-note">配额按 Free Plan 参考值显示，可用容量以你的 Supabase 套餐和 Dashboard 为准。数据库大小查询为即时 SQL 估算；Supabase Dashboard 的数据库用量报表可能采用不同统计口径或刷新周期。此处显示的是容量占用，不是服务器 RAM。</p></section>`;
+ const db=user?usageMonitorData:null;
+ const local=localMediaUsage;
+ const localUpdated=localMediaUsageUpdatedAt?new Date(localMediaUsageUpdatedAt).toLocaleString('zh-CN'):'尚未查询';
+ const cloudUpdated=usageMonitorUpdatedAt?new Date(usageMonitorUpdatedAt).toLocaleString('zh-CN'):'尚未查询';
+ const localBody=local?`${local.quota>0?`<div class="usage-metrics-grid">${usageMeter('浏览器站点存储（估算）',local.usage,local.quota,'浏览器为当前网站分配的整体存储，包含 IndexedDB、工作区和其他站点数据。')}</div>`:''}<div class="usage-workspace-row"><span>本机 IndexedDB 附件库</span><strong>${usageFormatBytes(local.mediaBytes)} · ${Number(local.mediaCount)||0} 个文件</strong></div>`:`<div class="usage-monitor-empty">${localMediaUsageBusy?'正在统计本机附件库…':localMediaUsageError?esc(localMediaUsageError):'本机附件空间数据暂不可用。'}</div>`;
+ const cloudBody=!user?'<div class="usage-monitor-empty">登录 Supabase 账号后，可查看云端数据库与 Storage 用量；本机附件统计不受登录状态影响。</div>':db?`<div class="usage-metrics-grid">${usageMeter('PostgreSQL 数据库',db.database_bytes,USAGE_DATABASE_QUOTA_BYTES,'整个项目的 PostgreSQL 数据库大小（含表、索引等）。')}${usageMeter('Supabase Storage',db.storage_bytes,USAGE_STORAGE_QUOTA_BYTES,`${Number(db.storage_file_count)||0} 个文件对象的大小合计。`)}</div><div class="usage-workspace-row"><span>学习工作区表（embedded_learning_workspaces）</span><strong>${usageFormatBytes(db.workspace_table_bytes||0)}</strong></div>`:`<div class="usage-monitor-empty">${usageMonitorBusy?'正在读取 Supabase 容量数据…':usageMonitorError?esc(usageMonitorError):'点击“刷新用量”读取云端容量。'}</div>`;
+ const busy=usageMonitorBusy||localMediaUsageBusy;
+ return `<section class="usage-monitor" id="supabase-usage-panel"><div class="usage-monitor-head"><div><h4>存储空间监控</h4><p>本机附件、浏览器站点存储与 Supabase 云端分别统计 · 设置页打开时每 60 秒自动刷新</p></div><button class="btn small ${busy?'soft':'primary'}" data-action="refresh-usage" ${busy?'disabled':''}>${busy?'查询中…':'↻ 刷新用量'}</button></div><div class="usage-monitor-section"><div class="cloud-sync-eyebrow">LOCAL STORAGE</div><h4>本机存储</h4>${localBody}<div class="usage-monitor-foot"><span>最近统计：${esc(localUpdated)}</span><span>附件大小按 IndexedDB 元数据汇总</span></div>${localMediaUsageError?`<p class="usage-monitor-error">本机统计失败：${esc(localMediaUsageError)}</p>`:''}</div><div class="usage-monitor-section"><div class="cloud-sync-eyebrow">SUPABASE PROJECT</div><h4>云端存储</h4>${cloudBody}<div class="usage-monitor-foot"><span>最近查询：${esc(cloudUpdated)}</span><span>参考上限：数据库 500 MB · 文件存储 1 GB</span></div>${usageMonitorError?`<p class="usage-monitor-error">云端刷新失败：${esc(usageMonitorError)}；保留上次成功查询的数据。</p>`:''}</div><p class="usage-monitor-note">本机附件库统计 IndexedDB 中实际保存的附件文件大小；浏览器站点存储是浏览器提供的整体估算。Supabase Storage 仅统计已经上传到云端的对象，本机刚保存但尚未完成云同步的文件不会计入云端容量。以上均为磁盘/存储容量，不是服务器 RAM 或运行时内存。</p></section>`;
+}
+async function refreshLocalMediaUsage(silent=false){
+ if(localMediaUsageBusy)return;
+ const api=window.MediaService;
+ if(!api||typeof api.getStorageUsage!=='function'){
+  localMediaUsageError='本地媒体统计模块尚未加载，请刷新页面后重试。';
+  if(!silent)updateUsageMonitorDom();
+  return;
+ }
+ localMediaUsageBusy=true;localMediaUsageError='';updateUsageMonitorDom();
+ try{
+  localMediaUsage=await api.getStorageUsage();
+  localMediaUsageUpdatedAt=localMediaUsage.measuredAt||new Date().toISOString();
+ }catch(error){
+  localMediaUsageError=String(error&&error.message||error||'本机附件统计失败。');
+ }finally{
+  localMediaUsageBusy=false;
+  updateUsageMonitorDom();
+ }
 }
 function renderStorageCleanupPanel(ss){
  const user=ss&&ss.user;
@@ -1959,15 +2027,23 @@ function updateUsageMonitorDom() {
  panel.outerHTML=renderUsageMonitor(ss);
 }
 async function refreshSupabaseUsage(silent=false) {
- if(usageMonitorBusy)return;
+ const localTask=refreshLocalMediaUsage(true);
+ if(usageMonitorBusy){usageMonitorRefreshPending=true;await localTask;return;}
  const api=window.EmbeddedSync;
+ const current=api&&typeof api.getStatus==='function'?api.getStatus():{};
+ if(!current.user){
+  usageMonitorError='';
+  usageMonitorData=null;
+  await localTask;
+  updateUsageMonitorDom();
+  return;
+ }
  if(!api||typeof api.getProjectUsage!=='function'){
   usageMonitorError='云同步模块尚未准备好，请刷新页面后重试。';
+  await localTask;
   if(!silent)updateUsageMonitorDom();
   return;
  }
- const current=api.getStatus();
- if(!current.user){usageMonitorError='请先登录 Supabase 账号。';updateUsageMonitorDom();return;}
  usageMonitorBusy=true;usageMonitorError='';updateUsageMonitorDom();
  try{
   usageMonitorData=await api.getProjectUsage();
@@ -1976,20 +2052,26 @@ async function refreshSupabaseUsage(silent=false) {
   usageMonitorError=String(err&&err.message||err||'容量查询失败。');
  }finally{
   usageMonitorBusy=false;
+  await localTask;
   updateUsageMonitorDom();
+  if(usageMonitorRefreshPending){
+   usageMonitorRefreshPending=false;
+   if(ui.page==='settings')setTimeout(()=>refreshSupabaseUsage(true),0);
+  }
  }
 }
 function startUsageMonitor() {
  const userId=window.EmbeddedSync?.getStatus()?.user?.id||'';
- if(usageMonitorTimer&&userId===usageMonitorForUserId)return;
+ if(usageMonitorTimer&&userId===usageMonitorForUserId){refreshSupabaseUsage(true);return;}
  if(usageMonitorTimer)clearInterval(usageMonitorTimer);
  usageMonitorTimer=null;
  if(userId!==usageMonitorForUserId){usageMonitorData=null;usageMonitorError='';usageMonitorUpdatedAt=null;}
  usageMonitorForUserId=userId;
- if(userId){
-  refreshSupabaseUsage(true);
-  usageMonitorTimer=setInterval(()=>{if(ui.page==='settings'&&window.EmbeddedSync?.getStatus()?.user?.id)refreshSupabaseUsage(true);},USAGE_MONITOR_REFRESH_MS);
- }
+ // Local media usage is useful even when the visitor is not signed in to Supabase.
+ refreshSupabaseUsage(true);
+ usageMonitorTimer=setInterval(()=>{
+  if(ui.page==='settings')refreshSupabaseUsage(true);
+ },USAGE_MONITOR_REFRESH_MS);
 }
 function stopUsageMonitor() {
  if(usageMonitorTimer){clearInterval(usageMonitorTimer);usageMonitorTimer=null;}
@@ -2561,8 +2643,10 @@ let undoProgressTimer=null;
 let preserveUndoOnNextSave=false;
 function clearPendingDeleteUndo(clearVisible=true){
  const cancelledEntries=pendingDeleteUndos.slice();
- cancelledEntries.forEach(cleanupExpiredStorageMedia);
+ // Remove cancelled undo snapshots before garbage collection. Otherwise their
+ // own patches appear as live references and protect the very media being freed.
  pendingDeleteUndos=[];
+ cancelledEntries.forEach(cleanupExpiredStorageMedia);
  undoExpiryTimers.forEach(timer=>clearTimeout(timer));undoExpiryTimers.clear();
  if(undoProgressTimer){clearInterval(undoProgressTimer);undoProgressTimer=null;}
  try{sessionStorage.removeItem(UNDO_STORAGE_KEY);sessionStorage.removeItem(LEGACY_UNDO_STORAGE_KEY);}catch(_){}
@@ -2741,20 +2825,48 @@ function collectProtectedLocalMediaIds(excludeUndoId=null){
  document.querySelectorAll('[data-rich-editor]').forEach(editor=>collectLocalMediaIds(editor.innerHTML,protectedIds));
  return protectedIds;
 }
-async function cleanupUnreferencedLocalMedia(candidates,excludeUndoId=null){
+function cloudReferencesForLocalMediaIds(ids){
+ const sync=window.EmbeddedSync;
+ if(!sync||typeof sync.getCloudMediaReferenceForLocalId!=='function')return [];
+ return Array.from(new Set((ids||[]).map(id=>sync.getCloudMediaReferenceForLocalId(id)).filter(Boolean)));
+}
+async function cleanupUnreferencedLocalMedia(candidates,excludeUndoId=null,options={}){
  const ids=Array.from(new Set((candidates||[]).map(String).filter(Boolean)));
  if(!ids.length||!window.MediaService||typeof window.MediaService.remove!=='function')return 0;
  const protectedIds=collectProtectedLocalMediaIds(excludeUndoId);
  const removable=ids.filter(id=>!protectedIds.has(id));
  if(!removable.length)return 0;
+ const sync=window.EmbeddedSync;
+ const cloudReferences=Array.from(new Set([
+  ...cloudReferencesForLocalMediaIds(removable),
+  ...(Array.isArray(options.extraCloudReferences)?options.extraCloudReferences:[])
+ ].filter(Boolean)));
  await window.MediaService.remove(removable);
+ // The local Blob is now permanently gone. Drop cached remote URIs for these
+ // IDs so a later restore cannot reuse a cloud object that cleanup may remove.
+ if(sync&&typeof sync.forgetCloudMediaReferenceForLocalId==='function'){
+  removable.forEach(id=>sync.forgetCloudMediaReferenceForLocalId(id));
+ }
  showToast(`已释放 ${removable.length} 个不再使用的本地附件对象。`);
+ if(cloudReferences.length&&sync&&typeof sync.cleanupRemovedMedia==='function'){
+  try{
+   const result=await sync.cleanupRemovedMedia(cloudReferences);
+   if(result&&result.deletedObjects)showToast(`已释放 ${result.deletedObjects} 个不再使用的云端附件对象。`);
+  }catch(error){
+   console.warn('[WorkLifeHub] Cloud media garbage collection deferred.',error);
+   showToast('本机附件已回收；云端附件暂未回收，可在设置中的 Storage 清理中重新扫描。');
+  }
+ }
+ if(ui.page==='settings')refreshSupabaseUsage(true);
  return removable.length;
 }
 function cleanupExpiredStorageMedia(entry){
  const references=Array.isArray(entry?.mediaCandidates)?entry.mediaCandidates:[];
  const localIds=Array.isArray(entry?.localMediaCandidates)?entry.localMediaCandidates:[];
- if(localIds.length)cleanupUnreferencedLocalMedia(localIds).catch(error=>{console.warn('[WorkLifeHub] Local media garbage collection deferred.',error);showToast('附件已从工作区删除，但本机空间暂未回收；可重新打开应用后重试。');});
+ if(localIds.length){
+  cleanupUnreferencedLocalMedia(localIds,null,{extraCloudReferences:references}).catch(error=>{console.warn('[WorkLifeHub] Local media garbage collection deferred.',error);showToast('附件已从工作区删除，但本机空间暂未回收；可重新打开应用后重试。');});
+  return;
+ }
  const api=window.EmbeddedSync;
  if(!references.length||!api||typeof api.cleanupRemovedMedia!=='function')return;
  Promise.resolve().then(()=>api.cleanupRemovedMedia(references)).then(result=>{
@@ -2901,10 +3013,13 @@ function removeItem(type,id){
  if(type==='record'&&ui.recordId===id){ui.modal=null;ui.recordId=null;}
  const mediaBefore=collectWorkspaceStorageMediaReferences(undoBefore);
  const mediaAfter=collectWorkspaceStorageMediaReferences(state);
- const mediaCandidates=Array.from(mediaBefore).filter(reference=>!mediaAfter.has(reference));
  const localMediaBefore=collectLocalMediaIds(undoBefore);
  const localMediaAfter=collectLocalMediaIds(state);
  const localMediaCandidates=Array.from(localMediaBefore).filter(id=>!localMediaAfter.has(id));
+ const mediaCandidates=Array.from(new Set([
+  ...Array.from(mediaBefore).filter(reference=>!mediaAfter.has(reference)),
+  ...cloudReferencesForLocalMediaIds(localMediaCandidates)
+ ]));
  preserveUndoOnNextSave=true;
  if(!save()){
   state=undoBefore;preserveUndoOnNextSave=false;renderApp();
@@ -3081,8 +3196,9 @@ document.addEventListener('change',function(e){if((e.target.id==='recovery-impor
 document.addEventListener('keydown',function(e){const editingTarget=e.target&&e.target.closest&&e.target.closest('input,textarea,select,[contenteditable="true"],[data-rich-editor]');if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='z'&&!e.shiftKey&&pendingDeleteUndos.length&&!editingTarget&&!ui.modal){e.preventDefault();undoLastDelete();return;}if(e.key==='Escape'&&ui.modal){if(hasPendingRichUpload(document.querySelector('#modal-root')||document)){e.preventDefault();showToast('图片或附件仍在读取/上传，请等待插入完成后再关闭编辑窗口。');return;}ui.modal=null;ui.recordId=null;renderApp();e.preventDefault();return;}if(e.key==='Escape'&&document.getElementById('sidebar')?.classList.contains('open')){setMobileNav(false);e.preventDefault();return;}if(e.key==='Tab'&&ui.modal){const dialog=document.querySelector('#modal-root [role="dialog"]');if(dialog){const items=Array.from(dialog.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(!items.length){e.preventDefault();dialog.focus();return;}const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();return;}if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();return;}}}if(e.key==='Tab'&&!ui.modal&&document.getElementById('sidebar')?.classList.contains('open')&&window.matchMedia('(max-width: 900px)').matches){const sidebar=document.getElementById('sidebar');const items=Array.from(sidebar.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(items.length){const first=items[0],last=items[items.length-1];if(e.shiftKey&&(document.activeElement===first||!sidebar.contains(document.activeElement))){e.preventDefault();last.focus();return;}if(!e.shiftKey&&(document.activeElement===last||!sidebar.contains(document.activeElement))){e.preventDefault();first.focus();return;}}}if(e.key!=='Enter'&&e.key!==' ')return;const el=e.target.closest('[role="button"][tabindex="0"][data-action]');if(el&&e.target===el&&!el.matches('button,a,input,textarea,select')){e.preventDefault();el.click();return;}const resourceCard=e.target.closest('.resource-card[data-resource-id]');if(resourceCard&&e.target===resourceCard){e.preventDefault();ui.resourceId=resourceCard.dataset.resourceId;ui.resourceMode='view';ui.modal='resource-detail';renderApp();}});
 window.EmbeddedLearningApp={
  getState:()=>JSON.parse(JSON.stringify(state)),
- getPendingUndoMediaReferences:()=>Array.from(new Set(pendingDeleteUndos.flatMap(entry=>Array.isArray(entry.mediaCandidates)?entry.mediaCandidates:[]))),
- getActiveEditorStorageMediaReferences:()=>{const refs=new Set();document.querySelectorAll('[data-rich-editor]').forEach(editor=>collectWorkspaceStorageMediaReferences(editor.innerHTML,refs));return Array.from(refs);},
+ getPendingUndoMediaReferences:()=>{const refs=new Set(pendingDeleteUndos.flatMap(entry=>Array.isArray(entry.mediaCandidates)?entry.mediaCandidates:[]));pendingDeleteUndos.forEach(entry=>cloudReferencesForLocalMediaIds(entry.localMediaCandidates||[]).forEach(reference=>refs.add(reference)));return Array.from(refs);},
+ getActiveEditorStorageMediaReferences:()=>{const refs=new Set();const sync=window.EmbeddedSync;document.querySelectorAll('[data-rich-editor]').forEach(editor=>{collectWorkspaceStorageMediaReferences(editor.innerHTML,refs);if(sync&&typeof sync.getCloudMediaReferenceForLocalId==='function')collectLocalMediaIds(editor.innerHTML).forEach(id=>{const reference=sync.getCloudMediaReferenceForLocalId(id);if(reference)refs.add(reference);});});return Array.from(refs);},
+ onStorageUsageChanged:()=>{if(ui.page==='settings')refreshSupabaseUsage(true);},
  isRecoveryMode:()=>workspaceRecovery.active,
  isWorkspaceStaleFromOtherTab:()=>workspaceStore.isStale(),
  applyRemoteState:(incoming)=>{if(workspaceRecovery.active)throw new Error('本机工作区处于恢复保护模式，已拒绝云端覆盖。请先恢复本地数据。');if(!isPlainObject(incoming))throw new Error('云端数据结构不符合预期，已拒绝覆盖本机数据。');const normalized=normalizeWorkspaceState(incoming,true);const preservedUi={...ui};const scrollX=window.scrollX,scrollY=window.scrollY;const active=document.activeElement;const editing=Boolean(document.querySelector('#modal-root form')||(active&&(active.closest('form')||active.matches('input,textarea,select,[contenteditable="true"]')||active.closest('[data-rich-editor]'))));if(!persistWorkspaceSerialized(JSON.stringify(normalized)))throw new Error('当前标签页工作区已被另一标签页更新；为避免覆盖，拒绝应用云端版本。请刷新后重新检查同步状态。');clearPendingDeleteUndo();state=normalized;ui=preservedUi;if(!editing){renderApp();requestAnimationFrame(()=>window.scrollTo({left:scrollX,top:scrollY,behavior:'auto'}));}return true;},
@@ -3268,7 +3384,7 @@ localMediaReady.then(()=>{
     return item.reference;
   }
   function rememberCloudMediaReference(key, sha256, reference) {
-    if (!key || !sha256 || !mediaReferenceToOwnedPath(reference) || !user) return;
+    if (!key || !mediaReferenceToOwnedPath(reference) || !user) return;
     const item = { sha256, reference, updatedAt: new Date().toISOString() };
     cloudMediaReferenceCache.set(String(user.id).toLowerCase() + ':' + key, item);
     const map = readCloudMediaMap();
@@ -3276,6 +3392,40 @@ localMediaReady.then(()=>{
     const entries = Object.entries(map).sort((a, b) => String(b[1].updatedAt || '').localeCompare(String(a[1].updatedAt || '')));
     const bounded = Object.fromEntries(entries.slice(0, 5000));
     localSet(MEDIA_MAP_PREFIX + String(user.id).toLowerCase(), JSON.stringify(bounded));
+  }
+
+  function getCloudMediaReferenceForLocalId(localId) {
+    if (!user || !window.EmbeddedMedia || !localId) return null;
+    const key = 'local:' + String(localId);
+    const cacheKey = String(user.id).toLowerCase() + ':' + key;
+    const item = readCloudMediaMap()[key] || cloudMediaReferenceCache.get(cacheKey);
+    return item && mediaReferenceToOwnedPath(item.reference) ? item.reference : null;
+  }
+  function forgetCloudMediaReferenceForLocalId(localId) {
+    if (!window.EmbeddedMedia || !localId) return 0;
+    const mapKey = 'local:' + String(localId);
+    let removed = 0;
+    // A local media ID can have per-account mappings. Once its Blob is
+    // permanently collected, none of those cached remote URIs may be reused
+    // after a later backup restore; stale objects can instead be found by the
+    // account-scoped orphan scan when that account is next connected.
+    try {
+      for (let index = localStorage.length - 1; index >= 0; index--) {
+        const storageKey = localStorage.key(index);
+        if (!storageKey || !storageKey.startsWith(MEDIA_MAP_PREFIX)) continue;
+        let map;
+        try { map = JSON.parse(localStorage.getItem(storageKey) || '{}') || {}; }
+        catch (_) { continue; }
+        if (!Object.prototype.hasOwnProperty.call(map, mapKey)) continue;
+        delete map[mapKey];
+        localStorage.setItem(storageKey, JSON.stringify(map));
+        removed++;
+      }
+    } catch (_) {}
+    for (const cacheKey of cloudMediaReferenceCache.keys()) {
+      if (cacheKey.endsWith(':' + mapKey)) cloudMediaReferenceCache.delete(cacheKey);
+    }
+    return removed;
   }
   async function getCachedLocalMediaReference(cloudReference) {
     if (!user || !cloudReference || !window.EmbeddedMedia) return null;
@@ -3852,6 +4002,7 @@ localMediaReady.then(()=>{
     const { referencedPaths } = await getStorageCleanupContext();
     const safePaths = candidates.filter(path => !referencedPaths.has(path));
     const deletedObjects = await removeOwnedStoragePaths(safePaths);
+    if (deletedObjects) app()?.onStorageUsageChanged?.();
     return { deletedObjects, skippedReferenced: candidates.length - safePaths.length };
   }
 
@@ -4435,6 +4586,7 @@ localMediaReady.then(()=>{
       }
       const row = normaliseCloudRow(data);
       setLinked(row, prepared.localState);
+      app()?.onStorageUsageChanged?.();
       toast('本机学习数据已迁移到云端；本地媒体仍保存在 IndexedDB，可离线访问。');
     } catch (error) {
       // Keep the initial migration actionable after a queued media upload fails.
@@ -4538,6 +4690,7 @@ localMediaReady.then(()=>{
         return;
       }
       setLinked(normaliseCloudRow(data), prepared.localState);
+      app()?.onStorageUsageChanged?.();
     } catch (error) {
       uploadFailed = true;
       throw error;
@@ -4643,6 +4796,8 @@ localMediaReady.then(()=>{
     scanStorageCleanup,
     cleanupOrphanedStorage,
     cleanupRemovedMedia,
+    getCloudMediaReferenceForLocalId,
+    forgetCloudMediaReferenceForLocalId,
     onLocalSave,
     reinitialise: initialiseFromConfig
   };

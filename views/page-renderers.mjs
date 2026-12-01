@@ -758,10 +758,15 @@ function renderKnowledge(){
 }
 let usageMonitorTimer = null;
 let usageMonitorBusy = false;
+let usageMonitorRefreshPending = false;
 let usageMonitorData = null;
 let usageMonitorError = '';
 let usageMonitorUpdatedAt = null;
 let usageMonitorForUserId = '';
+let localMediaUsage = null;
+let localMediaUsageBusy = false;
+let localMediaUsageError = '';
+let localMediaUsageUpdatedAt = null;
 let storageCleanupBusy = false;
 let storageCleanupError = '';
 let storageCleanupReport = null;
@@ -784,11 +789,33 @@ function usageMeter(title,bytes,quota,description,tone='') {
 }
 function renderUsageMonitor(ss) {
  const user=ss&&ss.user;
- if(!user) return `<section class="usage-monitor" id="supabase-usage-panel"><div class="usage-monitor-head"><div><h4>Supabase 容量监控</h4><p>登录云端账号后，可查看当前项目的数据库与文件存储用量。</p></div></div><div class="usage-monitor-empty">请先登录 Supabase 账号。</div></section>`;
- const db=usageMonitorData;
- const updated=usageMonitorUpdatedAt?new Date(usageMonitorUpdatedAt).toLocaleString('zh-CN'):'尚未查询';
- const body=db?`<div class="usage-metrics-grid">${usageMeter('PostgreSQL 数据库',db.database_bytes,USAGE_DATABASE_QUOTA_BYTES,'整个项目的 PostgreSQL 数据库大小（含表、索引等）。')}${usageMeter('Supabase Storage',db.storage_bytes,USAGE_STORAGE_QUOTA_BYTES,`${Number(db.storage_file_count)||0} 个文件对象的大小合计。`)}</div><div class="usage-workspace-row"><span>学习工作区表（embedded_learning_workspaces）</span><strong>${usageFormatBytes(db.workspace_table_bytes||0)}</strong></div>`:`<div class="usage-monitor-empty">${usageMonitorBusy?'正在读取 Supabase 容量数据…':usageMonitorError?esc(usageMonitorError):'点击“立即刷新”读取用量。'}</div>`;
- return `<section class="usage-monitor" id="supabase-usage-panel"><div class="usage-monitor-head"><div><h4>Supabase 容量监控</h4><p>近实时查询 · 设置页打开时每 60 秒自动刷新</p></div><button class="btn small ${usageMonitorBusy?'soft':'primary'}" data-action="refresh-usage" ${usageMonitorBusy?'disabled':''}>${usageMonitorBusy?'查询中…':'↻ 立即刷新'}</button></div>${body}<div class="usage-monitor-foot"><span>最近查询：${esc(updated)}</span><span>参考上限：数据库 500 MB · 文件存储 1 GB</span></div>${usageMonitorError?`<p class="usage-monitor-error">本次刷新失败：${esc(usageMonitorError)}；上方保留的是上次成功查询的数据。</p>`:''}<p class="usage-monitor-note">配额按 Free Plan 参考值显示，可用容量以你的 Supabase 套餐和 Dashboard 为准。数据库大小查询为即时 SQL 估算；Supabase Dashboard 的数据库用量报表可能采用不同统计口径或刷新周期。此处显示的是容量占用，不是服务器 RAM。</p></section>`;
+ const db=user?usageMonitorData:null;
+ const local=localMediaUsage;
+ const localUpdated=localMediaUsageUpdatedAt?new Date(localMediaUsageUpdatedAt).toLocaleString('zh-CN'):'尚未查询';
+ const cloudUpdated=usageMonitorUpdatedAt?new Date(usageMonitorUpdatedAt).toLocaleString('zh-CN'):'尚未查询';
+ const localBody=local?`${local.quota>0?`<div class="usage-metrics-grid">${usageMeter('浏览器站点存储（估算）',local.usage,local.quota,'浏览器为当前网站分配的整体存储，包含 IndexedDB、工作区和其他站点数据。')}</div>`:''}<div class="usage-workspace-row"><span>本机 IndexedDB 附件库</span><strong>${usageFormatBytes(local.mediaBytes)} · ${Number(local.mediaCount)||0} 个文件</strong></div>`:`<div class="usage-monitor-empty">${localMediaUsageBusy?'正在统计本机附件库…':localMediaUsageError?esc(localMediaUsageError):'本机附件空间数据暂不可用。'}</div>`;
+ const cloudBody=!user?'<div class="usage-monitor-empty">登录 Supabase 账号后，可查看云端数据库与 Storage 用量；本机附件统计不受登录状态影响。</div>':db?`<div class="usage-metrics-grid">${usageMeter('PostgreSQL 数据库',db.database_bytes,USAGE_DATABASE_QUOTA_BYTES,'整个项目的 PostgreSQL 数据库大小（含表、索引等）。')}${usageMeter('Supabase Storage',db.storage_bytes,USAGE_STORAGE_QUOTA_BYTES,`${Number(db.storage_file_count)||0} 个文件对象的大小合计。`)}</div><div class="usage-workspace-row"><span>学习工作区表（embedded_learning_workspaces）</span><strong>${usageFormatBytes(db.workspace_table_bytes||0)}</strong></div>`:`<div class="usage-monitor-empty">${usageMonitorBusy?'正在读取 Supabase 容量数据…':usageMonitorError?esc(usageMonitorError):'点击“刷新用量”读取云端容量。'}</div>`;
+ const busy=usageMonitorBusy||localMediaUsageBusy;
+ return `<section class="usage-monitor" id="supabase-usage-panel"><div class="usage-monitor-head"><div><h4>存储空间监控</h4><p>本机附件、浏览器站点存储与 Supabase 云端分别统计 · 设置页打开时每 60 秒自动刷新</p></div><button class="btn small ${busy?'soft':'primary'}" data-action="refresh-usage" ${busy?'disabled':''}>${busy?'查询中…':'↻ 刷新用量'}</button></div><div class="usage-monitor-section"><div class="cloud-sync-eyebrow">LOCAL STORAGE</div><h4>本机存储</h4>${localBody}<div class="usage-monitor-foot"><span>最近统计：${esc(localUpdated)}</span><span>附件大小按 IndexedDB 元数据汇总</span></div>${localMediaUsageError?`<p class="usage-monitor-error">本机统计失败：${esc(localMediaUsageError)}</p>`:''}</div><div class="usage-monitor-section"><div class="cloud-sync-eyebrow">SUPABASE PROJECT</div><h4>云端存储</h4>${cloudBody}<div class="usage-monitor-foot"><span>最近查询：${esc(cloudUpdated)}</span><span>参考上限：数据库 500 MB · 文件存储 1 GB</span></div>${usageMonitorError?`<p class="usage-monitor-error">云端刷新失败：${esc(usageMonitorError)}；保留上次成功查询的数据。</p>`:''}</div><p class="usage-monitor-note">本机附件库统计 IndexedDB 中实际保存的附件文件大小；浏览器站点存储是浏览器提供的整体估算。Supabase Storage 仅统计已经上传到云端的对象，本机刚保存但尚未完成云同步的文件不会计入云端容量。以上均为磁盘/存储容量，不是服务器 RAM 或运行时内存。</p></section>`;
+}
+async function refreshLocalMediaUsage(silent=false){
+ if(localMediaUsageBusy)return;
+ const api=window.MediaService;
+ if(!api||typeof api.getStorageUsage!=='function'){
+  localMediaUsageError='本地媒体统计模块尚未加载，请刷新页面后重试。';
+  if(!silent)updateUsageMonitorDom();
+  return;
+ }
+ localMediaUsageBusy=true;localMediaUsageError='';updateUsageMonitorDom();
+ try{
+  localMediaUsage=await api.getStorageUsage();
+  localMediaUsageUpdatedAt=localMediaUsage.measuredAt||new Date().toISOString();
+ }catch(error){
+  localMediaUsageError=String(error&&error.message||error||'本机附件统计失败。');
+ }finally{
+  localMediaUsageBusy=false;
+  updateUsageMonitorDom();
+ }
 }
 function renderStorageCleanupPanel(ss){
  const user=ss&&ss.user;
@@ -833,15 +860,23 @@ function updateUsageMonitorDom() {
  panel.outerHTML=renderUsageMonitor(ss);
 }
 async function refreshSupabaseUsage(silent=false) {
- if(usageMonitorBusy)return;
+ const localTask=refreshLocalMediaUsage(true);
+ if(usageMonitorBusy){usageMonitorRefreshPending=true;await localTask;return;}
  const api=window.EmbeddedSync;
+ const current=api&&typeof api.getStatus==='function'?api.getStatus():{};
+ if(!current.user){
+  usageMonitorError='';
+  usageMonitorData=null;
+  await localTask;
+  updateUsageMonitorDom();
+  return;
+ }
  if(!api||typeof api.getProjectUsage!=='function'){
   usageMonitorError='云同步模块尚未准备好，请刷新页面后重试。';
+  await localTask;
   if(!silent)updateUsageMonitorDom();
   return;
  }
- const current=api.getStatus();
- if(!current.user){usageMonitorError='请先登录 Supabase 账号。';updateUsageMonitorDom();return;}
  usageMonitorBusy=true;usageMonitorError='';updateUsageMonitorDom();
  try{
   usageMonitorData=await api.getProjectUsage();
@@ -850,20 +885,26 @@ async function refreshSupabaseUsage(silent=false) {
   usageMonitorError=String(err&&err.message||err||'容量查询失败。');
  }finally{
   usageMonitorBusy=false;
+  await localTask;
   updateUsageMonitorDom();
+  if(usageMonitorRefreshPending){
+   usageMonitorRefreshPending=false;
+   if(ui.page==='settings')setTimeout(()=>refreshSupabaseUsage(true),0);
+  }
  }
 }
 function startUsageMonitor() {
  const userId=window.EmbeddedSync?.getStatus()?.user?.id||'';
- if(usageMonitorTimer&&userId===usageMonitorForUserId)return;
+ if(usageMonitorTimer&&userId===usageMonitorForUserId){refreshSupabaseUsage(true);return;}
  if(usageMonitorTimer)clearInterval(usageMonitorTimer);
  usageMonitorTimer=null;
  if(userId!==usageMonitorForUserId){usageMonitorData=null;usageMonitorError='';usageMonitorUpdatedAt=null;}
  usageMonitorForUserId=userId;
- if(userId){
-  refreshSupabaseUsage(true);
-  usageMonitorTimer=setInterval(()=>{if(ui.page==='settings'&&window.EmbeddedSync?.getStatus()?.user?.id)refreshSupabaseUsage(true);},USAGE_MONITOR_REFRESH_MS);
- }
+ // Local media usage is useful even when the visitor is not signed in to Supabase.
+ refreshSupabaseUsage(true);
+ usageMonitorTimer=setInterval(()=>{
+  if(ui.page==='settings')refreshSupabaseUsage(true);
+ },USAGE_MONITOR_REFRESH_MS);
 }
 function stopUsageMonitor() {
  if(usageMonitorTimer){clearInterval(usageMonitorTimer);usageMonitorTimer=null;}

@@ -361,10 +361,51 @@
     } catch (_) { return null; }
   }
 
+  async function getStorageUsage() {
+    const db = await openDatabase();
+    const media = await new Promise((resolve, reject) => {
+      const store = db.transaction(STORE, 'readonly').objectStore(STORE);
+      let mediaBytes = 0;
+      let mediaCount = 0;
+      const addRecord = record => {
+        if (!record || typeof record !== 'object') return;
+        mediaBytes += Math.max(0, Number(record.size) || Number(record.blob && record.blob.size) || 0);
+        mediaCount++;
+      };
+      if (typeof store.openCursor === 'function') {
+        const request = store.openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (cursor) {
+            addRecord(cursor.value);
+            cursor.continue();
+          } else resolve({ mediaBytes, mediaCount });
+        };
+        request.onerror = () => reject(request.error || new Error('统计本地附件空间失败。'));
+        return;
+      }
+      // Compatibility fallback for minimal IndexedDB implementations.
+      const request = store.getAll();
+      request.onsuccess = () => {
+        (request.result || []).forEach(addRecord);
+        resolve({ mediaBytes, mediaCount });
+      };
+      request.onerror = () => reject(request.error || new Error('统计本地附件空间失败。'));
+    });
+    const estimateValue = await estimate();
+    return {
+      mediaBytes: media.mediaBytes,
+      mediaCount: media.mediaCount,
+      usage: estimateValue ? estimateValue.usage : 0,
+      quota: estimateValue ? estimateValue.quota : 0,
+      measuredAt: new Date().toISOString()
+    };
+  }
+
   const localAdapter = Object.freeze({
     DB_NAME, DB_VERSION, STORE, QUEUE_STORE, REF_PREFIX, makeId, referenceFor, idFromReference, openDatabase,
     put, putMany, get, getByReference, getBlob, resolveUrl, list, remove,
-    digest, dataUrlToBlob, migrateInlineDataUrls, estimate,
+    digest, dataUrlToBlob, migrateInlineDataUrls, estimate, getStorageUsage,
     putUploadTask, getUploadTask, updateUploadTask, listUploadTasks, removeUploadTask
   });
   const mediaService = Object.freeze({
@@ -374,7 +415,7 @@
     getByReference,
     getBlob,
     migrateInlineDataUrls,
-    estimate,
+    estimate, getStorageUsage,
     putUploadTask, getUploadTask, updateUploadTask, listUploadTasks, removeUploadTask,
     async getMedia(reference) {
       const value = String(reference || '');

@@ -96,11 +96,11 @@ test('Storage cleanup scans only the authenticated user tree and deletes through
 test('module deletion keeps attachments during undo and reclaims only after undo expiry', () => {
   assert.match(app, /const mediaBefore=collectWorkspaceStorageMediaReferences\(undoBefore\)/);
   assert.match(app, /const mediaAfter=collectWorkspaceStorageMediaReferences\(state\)/);
-  assert.match(app, /mediaCandidates=Array\.from\(mediaBefore\)\.filter\(reference=>!mediaAfter\.has\(reference\)\)/);
+  assert.match(app, /mediaCandidates=Array\.from\(new Set\(\[/);
   assert.match(app, /cleanupExpiredStorageMedia\(entry\)/);
   assert.match(app, /removePendingUndoEntry\(id\);persistPendingDeleteUndos\(\);cleanupExpiredStorageMedia\(entry\)/);
-  assert.match(app, /getPendingUndoMediaReferences:\(\)=>Array\.from\(new Set\(pendingDeleteUndos\.flatMap/);
-  assert.match(app, /getActiveEditorStorageMediaReferences:\(\)=>\{const refs=new Set\(\);document\.querySelectorAll/);
+  assert.match(app, /getPendingUndoMediaReferences:\(\)=>\{const refs=new Set\(pendingDeleteUndos\.flatMap/);
+  assert.match(app, /getActiveEditorStorageMediaReferences:\(\)=>\{const refs=new Set\(\);const sync=window\.EmbeddedSync;document\.querySelectorAll/);
   assert.match(sync, /pendingUndoReferences\.forEach\(reference =>/);
 });
 
@@ -126,4 +126,12 @@ test('V24.2 public site branding uses the short 拾序 identity', () => {
   assert.match(html, /<div class="brand-title">拾序<\/div>/);
   assert.match(html, /<span>拾序<\/span>/);
   assert.doesNotMatch(html, /我的工作学习生活站|我的学习站|学习总览|学习地图|EMBEDDED LEARNING STATION/);
+});
+
+
+test('sync client exposes the verified local-to-cloud attachment mapping and refreshes usage after cloud writes', () => {
+  assert.match(sync, /function getCloudMediaReferenceForLocalId\(localId\)/);
+  assert.match(sync, /getCloudMediaReferenceForLocalId,/);
+  assert.match(sync, /forgetCloudMediaReferenceForLocalId,/);
+  assert.match(sync, /app\(\)\?\.onStorageUsageChanged\?\.\(\)/);
 });

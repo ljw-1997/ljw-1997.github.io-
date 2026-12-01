@@ -38,3 +38,26 @@ test('pending undo restores validated local media candidate IDs across a page re
   assert.match(app, /media-\[a-z0-9-\]\{8,80\}/);
   assert.match(runtime, /localMediaCandidates/);
 });
+
+
+test('cancelled undo snapshots are removed before garbage collection protects live references', () => {
+  const start = app.indexOf('function clearPendingDeleteUndo(');
+  const end = app.indexOf('function notifyEmbeddedSyncLocalSave()', start);
+  const branch = app.slice(start, end);
+  assert.ok(branch.indexOf('pendingDeleteUndos=[]') < branch.indexOf('cancelledEntries.forEach(cleanupExpiredStorageMedia)'));
+});
+
+test('local attachment deletion resolves its cached cloud reference and protects it during undo', () => {
+  assert.match(app, /getCloudMediaReferenceForLocalId/);
+  assert.match(app, /cloudReferencesForLocalMediaIds\(removable\)/);
+  assert.match(app, /\.\.\.cloudReferencesForLocalMediaIds\(localMediaCandidates\)/);
+  assert.match(app, /getPendingUndoMediaReferences:\(\)=>\{const refs=new Set\(pendingDeleteUndos/);
+});
+
+
+test('permanently collected local media forgets its cached cloud URI before remote cleanup', () => {
+  const cleanup = app.slice(app.indexOf('async function cleanupUnreferencedLocalMedia'), app.indexOf('function cleanupExpiredStorageMedia'));
+  assert.match(cleanup, /await window\.MediaService\.remove\(removable\)/);
+  assert.match(cleanup, /forgetCloudMediaReferenceForLocalId\(id\)/);
+  assert.ok(cleanup.indexOf('forgetCloudMediaReferenceForLocalId') < cleanup.indexOf('sync.cleanupRemovedMedia'));
+});

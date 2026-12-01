@@ -149,8 +149,10 @@ let undoProgressTimer=null;
 let preserveUndoOnNextSave=false;
 function clearPendingDeleteUndo(clearVisible=true){
  const cancelledEntries=pendingDeleteUndos.slice();
- cancelledEntries.forEach(cleanupExpiredStorageMedia);
+ // Remove cancelled undo snapshots before garbage collection. Otherwise their
+ // own patches appear as live references and protect the very media being freed.
  pendingDeleteUndos=[];
+ cancelledEntries.forEach(cleanupExpiredStorageMedia);
  undoExpiryTimers.forEach(timer=>clearTimeout(timer));undoExpiryTimers.clear();
  if(undoProgressTimer){clearInterval(undoProgressTimer);undoProgressTimer=null;}
  try{sessionStorage.removeItem(UNDO_STORAGE_KEY);sessionStorage.removeItem(LEGACY_UNDO_STORAGE_KEY);}catch(_){}
@@ -329,20 +331,48 @@ function collectProtectedLocalMediaIds(excludeUndoId=null){
  document.querySelectorAll('[data-rich-editor]').forEach(editor=>collectLocalMediaIds(editor.innerHTML,protectedIds));
  return protectedIds;
 }
-async function cleanupUnreferencedLocalMedia(candidates,excludeUndoId=null){
+function cloudReferencesForLocalMediaIds(ids){
+ const sync=window.EmbeddedSync;
+ if(!sync||typeof sync.getCloudMediaReferenceForLocalId!=='function')return [];
+ return Array.from(new Set((ids||[]).map(id=>sync.getCloudMediaReferenceForLocalId(id)).filter(Boolean)));
+}
+async function cleanupUnreferencedLocalMedia(candidates,excludeUndoId=null,options={}){
  const ids=Array.from(new Set((candidates||[]).map(String).filter(Boolean)));
  if(!ids.length||!window.MediaService||typeof window.MediaService.remove!=='function')return 0;
  const protectedIds=collectProtectedLocalMediaIds(excludeUndoId);
  const removable=ids.filter(id=>!protectedIds.has(id));
  if(!removable.length)return 0;
+ const sync=window.EmbeddedSync;
+ const cloudReferences=Array.from(new Set([
+  ...cloudReferencesForLocalMediaIds(removable),
+  ...(Array.isArray(options.extraCloudReferences)?options.extraCloudReferences:[])
+ ].filter(Boolean)));
  await window.MediaService.remove(removable);
+ // The local Blob is now permanently gone. Drop cached remote URIs for these
+ // IDs so a later restore cannot reuse a cloud object that cleanup may remove.
+ if(sync&&typeof sync.forgetCloudMediaReferenceForLocalId==='function'){
+  removable.forEach(id=>sync.forgetCloudMediaReferenceForLocalId(id));
+ }
  showToast(`已释放 ${removable.length} 个不再使用的本地附件对象。`);
+ if(cloudReferences.length&&sync&&typeof sync.cleanupRemovedMedia==='function'){
+  try{
+   const result=await sync.cleanupRemovedMedia(cloudReferences);
+   if(result&&result.deletedObjects)showToast(`已释放 ${result.deletedObjects} 个不再使用的云端附件对象。`);
+  }catch(error){
+   console.warn('[WorkLifeHub] Cloud media garbage collection deferred.',error);
+   showToast('本机附件已回收；云端附件暂未回收，可在设置中的 Storage 清理中重新扫描。');
+  }
+ }
+ if(ui.page==='settings')refreshSupabaseUsage(true);
  return removable.length;
 }
 function cleanupExpiredStorageMedia(entry){
  const references=Array.isArray(entry?.mediaCandidates)?entry.mediaCandidates:[];
  const localIds=Array.isArray(entry?.localMediaCandidates)?entry.localMediaCandidates:[];
- if(localIds.length)cleanupUnreferencedLocalMedia(localIds).catch(error=>{console.warn('[WorkLifeHub] Local media garbage collection deferred.',error);showToast('附件已从工作区删除，但本机空间暂未回收；可重新打开应用后重试。');});
+ if(localIds.length){
+  cleanupUnreferencedLocalMedia(localIds,null,{extraCloudReferences:references}).catch(error=>{console.warn('[WorkLifeHub] Local media garbage collection deferred.',error);showToast('附件已从工作区删除，但本机空间暂未回收；可重新打开应用后重试。');});
+  return;
+ }
  const api=window.EmbeddedSync;
  if(!references.length||!api||typeof api.cleanupRemovedMedia!=='function')return;
  Promise.resolve().then(()=>api.cleanupRemovedMedia(references)).then(result=>{
@@ -489,10 +519,13 @@ function removeItem(type,id){
  if(type==='record'&&ui.recordId===id){ui.modal=null;ui.recordId=null;}
  const mediaBefore=collectWorkspaceStorageMediaReferences(undoBefore);
  const mediaAfter=collectWorkspaceStorageMediaReferences(state);
- const mediaCandidates=Array.from(mediaBefore).filter(reference=>!mediaAfter.has(reference));
  const localMediaBefore=collectLocalMediaIds(undoBefore);
  const localMediaAfter=collectLocalMediaIds(state);
  const localMediaCandidates=Array.from(localMediaBefore).filter(id=>!localMediaAfter.has(id));
+ const mediaCandidates=Array.from(new Set([
+  ...Array.from(mediaBefore).filter(reference=>!mediaAfter.has(reference)),
+  ...cloudReferencesForLocalMediaIds(localMediaCandidates)
+ ]));
  preserveUndoOnNextSave=true;
  if(!save()){
   state=undoBefore;preserveUndoOnNextSave=false;renderApp();
@@ -669,8 +702,9 @@ document.addEventListener('change',function(e){if((e.target.id==='recovery-impor
 document.addEventListener('keydown',function(e){const editingTarget=e.target&&e.target.closest&&e.target.closest('input,textarea,select,[contenteditable="true"],[data-rich-editor]');if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='z'&&!e.shiftKey&&pendingDeleteUndos.length&&!editingTarget&&!ui.modal){e.preventDefault();undoLastDelete();return;}if(e.key==='Escape'&&ui.modal){if(hasPendingRichUpload(document.querySelector('#modal-root')||document)){e.preventDefault();showToast('图片或附件仍在读取/上传，请等待插入完成后再关闭编辑窗口。');return;}ui.modal=null;ui.recordId=null;renderApp();e.preventDefault();return;}if(e.key==='Escape'&&document.getElementById('sidebar')?.classList.contains('open')){setMobileNav(false);e.preventDefault();return;}if(e.key==='Tab'&&ui.modal){const dialog=document.querySelector('#modal-root [role="dialog"]');if(dialog){const items=Array.from(dialog.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(!items.length){e.preventDefault();dialog.focus();return;}const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();return;}if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();return;}}}if(e.key==='Tab'&&!ui.modal&&document.getElementById('sidebar')?.classList.contains('open')&&window.matchMedia('(max-width: 900px)').matches){const sidebar=document.getElementById('sidebar');const items=Array.from(sidebar.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(items.length){const first=items[0],last=items[items.length-1];if(e.shiftKey&&(document.activeElement===first||!sidebar.contains(document.activeElement))){e.preventDefault();last.focus();return;}if(!e.shiftKey&&(document.activeElement===last||!sidebar.contains(document.activeElement))){e.preventDefault();first.focus();return;}}}if(e.key!=='Enter'&&e.key!==' ')return;const el=e.target.closest('[role="button"][tabindex="0"][data-action]');if(el&&e.target===el&&!el.matches('button,a,input,textarea,select')){e.preventDefault();el.click();return;}const resourceCard=e.target.closest('.resource-card[data-resource-id]');if(resourceCard&&e.target===resourceCard){e.preventDefault();ui.resourceId=resourceCard.dataset.resourceId;ui.resourceMode='view';ui.modal='resource-detail';renderApp();}});
 window.EmbeddedLearningApp={
  getState:()=>JSON.parse(JSON.stringify(state)),
- getPendingUndoMediaReferences:()=>Array.from(new Set(pendingDeleteUndos.flatMap(entry=>Array.isArray(entry.mediaCandidates)?entry.mediaCandidates:[]))),
- getActiveEditorStorageMediaReferences:()=>{const refs=new Set();document.querySelectorAll('[data-rich-editor]').forEach(editor=>collectWorkspaceStorageMediaReferences(editor.innerHTML,refs));return Array.from(refs);},
+ getPendingUndoMediaReferences:()=>{const refs=new Set(pendingDeleteUndos.flatMap(entry=>Array.isArray(entry.mediaCandidates)?entry.mediaCandidates:[]));pendingDeleteUndos.forEach(entry=>cloudReferencesForLocalMediaIds(entry.localMediaCandidates||[]).forEach(reference=>refs.add(reference)));return Array.from(refs);},
+ getActiveEditorStorageMediaReferences:()=>{const refs=new Set();const sync=window.EmbeddedSync;document.querySelectorAll('[data-rich-editor]').forEach(editor=>{collectWorkspaceStorageMediaReferences(editor.innerHTML,refs);if(sync&&typeof sync.getCloudMediaReferenceForLocalId==='function')collectLocalMediaIds(editor.innerHTML).forEach(id=>{const reference=sync.getCloudMediaReferenceForLocalId(id);if(reference)refs.add(reference);});});return Array.from(refs);},
+ onStorageUsageChanged:()=>{if(ui.page==='settings')refreshSupabaseUsage(true);},
  isRecoveryMode:()=>workspaceRecovery.active,
  isWorkspaceStaleFromOtherTab:()=>workspaceStore.isStale(),
  applyRemoteState:(incoming)=>{if(workspaceRecovery.active)throw new Error('本机工作区处于恢复保护模式，已拒绝云端覆盖。请先恢复本地数据。');if(!isPlainObject(incoming))throw new Error('云端数据结构不符合预期，已拒绝覆盖本机数据。');const normalized=normalizeWorkspaceState(incoming,true);const preservedUi={...ui};const scrollX=window.scrollX,scrollY=window.scrollY;const active=document.activeElement;const editing=Boolean(document.querySelector('#modal-root form')||(active&&(active.closest('form')||active.matches('input,textarea,select,[contenteditable="true"]')||active.closest('[data-rich-editor]'))));if(!persistWorkspaceSerialized(JSON.stringify(normalized)))throw new Error('当前标签页工作区已被另一标签页更新；为避免覆盖，拒绝应用云端版本。请刷新后重新检查同步状态。');clearPendingDeleteUndo();state=normalized;ui=preservedUi;if(!editing){renderApp();requestAnimationFrame(()=>window.scrollTo({left:scrollX,top:scrollY,behavior:'auto'}));}return true;},
