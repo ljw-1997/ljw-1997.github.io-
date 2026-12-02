@@ -1,6 +1,6 @@
 # 知行台 · 工作学习生活
 
-**当前版本：V21.0.2（知识卡片附件删除后自动释放 Storage 对象）**
+**当前版本：V21.0.3（修复旧记录领域值导致工作区校验失败）**
 
 知行台是一个无需构建步骤的个人工作台，用于统一记录工作进展、学习收获与生活事项，并沉淀可复用的知识和外部资源。工程采用原生 HTML、CSS 与 JavaScript，可直接部署到 GitHub Pages；数据默认保存在当前浏览器，也可选接入 Supabase 实现跨设备同步。
 
@@ -14,7 +14,7 @@
 | **知识库** | 用富文本知识卡片沉淀经验、方法、观点和可复用内容；支持分类、图片、附件与格式编辑。 |
 | **设置与数据** | 管理个人称呼、本地备份、数据恢复、Supabase 云同步、容量查看和附件清理。 |
 
-新建日常记录时可选择 **工作 / 学习 / 生活**。原工作区中没有领域字段的旧记录会归入“学习”，保留其原有标题、日期、用时和正文，不会被擅自推断为工作或生活。
+新建日常记录时可选择 **工作 / 学习 / 生活**。原工作区中没有领域字段、或领域值不属于上述三类的旧记录会在严格校验前自动归入“学习”，再将规范化后的 v4 数据写回本地；导入备份、云端恢复和撤销恢复也使用同一归一化规则。该迁移只调整 `domain` 字段，不改动记录标题、日期、用时、分类和正文；其他结构错误仍会被严格拦截，不会把损坏数据当作有效工作区。
 
 ## 数据模型与模块清理
 
@@ -100,7 +100,7 @@ python -m http.server 8000
 node --test tests/*.test.cjs
 ```
 
-测试涵盖 v4 Schema、旧工作区白名单归一化、旧模块字段清除、记录/资源/知识卡片保存回滚、知识卡片附件删除后清理与共享引用保护、Supabase SQL/RLS/Realtime 契约、私有 Storage 策略、云端旧字段清理同步、附件迁移和撤销引用保护，以及富文本编辑器格式保存链路。资源收藏详情交互与知识卡片附件清理另有 Playwright + Chromium 实测：`python3 tests/resource-library-chromium.py`、`python3 tests/knowledge-note-attachment-cleanup-chromium.py`。
+测试涵盖 v4 Schema、旧工作区白名单归一化和非法/缺失记录领域值迁移、旧模块字段清除、记录/资源/知识卡片保存回滚、知识卡片附件删除后清理与共享引用保护、Supabase SQL/RLS/Realtime 契约、私有 Storage 策略、云端旧字段清理同步、附件迁移和撤销引用保护，以及富文本编辑器格式保存链路。资源收藏详情交互与知识卡片附件清理另有 Playwright + Chromium 实测：`python3 tests/resource-library-chromium.py`、`python3 tests/knowledge-note-attachment-cleanup-chromium.py`。
 
 额外的 Chromium 测试需要 Python Playwright 和 Chromium：
 

@@ -5,38 +5,42 @@ const vm = require('node:vm');
 const schema = require('../workspace-schema.js');
 
 const appSource = fs.readFileSync(require.resolve('../app.js'), 'utf8');
+const normalizerStart = appSource.indexOf('function defaultState()');
+const normalizerEnd = appSource.indexOf('\nlet workspaceRecovery', normalizerStart);
 const loadStart = appSource.indexOf('function loadState(){');
 const loadEnd = appSource.indexOf('\nlet state=loadState();', loadStart);
+assert.ok(normalizerStart >= 0 && normalizerEnd > normalizerStart, 'workspace normalizer source must remain discoverable');
 assert.ok(loadStart >= 0 && loadEnd > loadStart, 'loadState source must remain discoverable');
+const normalizerSource = appSource.slice(normalizerStart, normalizerEnd);
 const loadStateSource = appSource.slice(loadStart, loadEnd);
 
 function runLoadState(raw, shouldThrowOnRead = false) {
   const workspaceRecovery = { active: false, raw: null, reason: '', originalExported: false };
+  let persisted = null;
   const context = {
     STORAGE_KEY: 'embedded-lab-workspace-v1',
+    UNDO_STORAGE_KEY: 'embedded-lab-delete-undo-v2',
+    LEGACY_UNDO_STORAGE_KEY: 'embedded-lab-delete-undo-v1',
     workspaceRecovery,
+    window: { EmbeddedWorkspaceSchema: schema },
     JSON,
+    Object,
     String,
-    isPlainObject: schema.isPlainObject,
-    defaultState: () => ({ version: 4, profileName: '朋友', records: [], resources: [], notes: [], resourceFilter: '全部' }),
-    normalizeWorkspaceState(candidate, strict) {
-      const copy = JSON.parse(JSON.stringify(candidate));
-      if (strict) {
-        const errors = schema.validate(copy);
-        if (errors.length) throw new Error(errors.slice(0, 5).join('; '));
-      }
-      return copy;
-    },
+    uid: prefix => `${prefix}-generated`,
+    todayStr: () => '2026-12-02',
     localStorage: {
       getItem() {
         if (shouldThrowOnRead) throw new Error('storage denied');
         return raw;
       },
+      setItem(key, value) { persisted = { key, value }; },
     },
+    sessionStorage: { removeItem() {} },
   };
   vm.createContext(context);
+  vm.runInContext(normalizerSource, context);
   vm.runInContext(loadStateSource, context);
-  return { state: context.loadState(), recovery: context.workspaceRecovery };
+  return { state: context.loadState(), recovery: context.workspaceRecovery, persisted };
 }
 
 test('valid local workspace loads without entering recovery mode', () => {
@@ -67,4 +71,25 @@ test('storage read failures enter recovery mode without inventing a source backu
   assert.equal(result.recovery.active, true);
   assert.equal(result.recovery.raw, null);
   assert.match(result.recovery.reason, /storage denied/);
+});
+
+
+test('legacy record domains are migrated and persisted locally instead of triggering recovery mode', () => {
+  const raw = JSON.stringify({
+    version: 4,
+    profileName: '朋友',
+    records: [
+      { id: 'r1', title: '事项一', date: '2026-12-01', domain: '项目' },
+      { id: 'r2', title: '事项二', date: '2026-12-01', domain: '个人' },
+      { id: 'r3', title: '事项三', date: '2026-12-01', domain: '日常' },
+    ],
+    resources: [],
+    notes: [],
+    resourceFilter: '全部',
+  });
+  const result = runLoadState(raw);
+  assert.equal(result.recovery.active, false);
+  assert.deepEqual(result.state.records.map(record => record.domain), ['学习', '学习', '学习']);
+  assert.ok(result.persisted, 'normalized workspace should be written back to localStorage');
+  assert.deepEqual(JSON.parse(result.persisted.value).records.map(record => record.domain), ['学习', '学习', '学习']);
 });

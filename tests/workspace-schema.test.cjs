@@ -87,3 +87,11 @@ test('unwraps valid backup envelopes and rejects an invalid state payload', () =
   assert.deepEqual(schema.unwrapBackup({ app: 'zhixing-workspace', version: 4, state: payload }), payload);
   assert.throws(() => schema.unwrapBackup({ app: 'zhixing-workspace', version: 4, state: [] }), /state/);
 });
+
+
+test('schema validation remains strict for unknown domains; app normalizer owns the migration fallback', () => {
+  const issues = schema.validate(validWorkspace({
+    records: [{ id: 'r1', title: 'legacy', date: '2026-11-23', domain: '个人' }],
+  }));
+  assert.ok(issues.some(message => message.includes('records[0].domain')));
+});

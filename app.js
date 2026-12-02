@@ -40,7 +40,17 @@ function isPlainObject(value){return Boolean(value&&typeof value==='object'&&!Ar
 function normalizeWorkspaceState(candidate,strict=false){
  if(!isPlainObject(candidate))throw new Error('工作区数据必须是 JSON 对象。');
  if(strict&&window.EmbeddedWorkspaceSchema&&typeof window.EmbeddedWorkspaceSchema.validate==='function'){
-  const issues=window.EmbeddedWorkspaceSchema.validate(candidate);
+  // v4 migration rule: records created before the three-domain model (or with
+  // custom/unknown domain values) must be normalized before strict validation.
+  // The canonical fallback is 学习, matching the non-strict normalizer below.
+  // Validate a shallow copy so the caller's source object is never mutated.
+  const validationCandidate=Array.isArray(candidate.records)
+   ?Object.assign(Object.create(Object.getPrototypeOf(candidate)),candidate,{records:candidate.records.map(record=>{
+     if(!isPlainObject(record))return record;
+     return ['工作','学习','生活'].includes(record.domain)?record:Object.assign(Object.create(Object.getPrototypeOf(record)),record,{domain:'学习'});
+    })})
+   :candidate;
+  const issues=window.EmbeddedWorkspaceSchema.validate(validationCandidate);
   if(issues.length)throw new Error('工作区校验失败：'+issues.slice(0,5).join('；'));
  }
  const base=defaultState();

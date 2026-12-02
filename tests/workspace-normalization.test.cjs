@@ -85,3 +85,34 @@ test('unknown record domains safely fall back to study and removed properties ar
   assert.equal(Object.hasOwn(clean.records[0], 'courseId'), false);
   assert.equal(Object.hasOwn(clean, 'activeCourse'), false);
 });
+
+
+test('strict normalization migrates legacy, custom and missing record domains before validation', () => {
+  const normalize = createNormalizer();
+  const input = {
+    version: 4,
+    records: [
+      { id: 'r1', title: '旧工作记录', date: '2026-12-01', domain: '项目' },
+      { id: 'r2', title: '旧个人记录', date: '2026-12-01', domain: '个人' },
+      { id: 'r3', title: '旧记录', date: '2026-12-01' },
+      { id: 'r4', title: '新工作记录', date: '2026-12-01', domain: '工作' },
+      { id: 'r5', title: '新生活记录', date: '2026-12-01', domain: '生活' },
+    ],
+    resources: [],
+    notes: [],
+  };
+
+  const clean = normalize(input, true);
+  assert.deepEqual(clean.records.map(record => record.domain), ['学习', '学习', '学习', '工作', '生活']);
+  assert.deepEqual(input.records.map(record => record.domain), ['项目', '个人', undefined, '工作', '生活'], 'migration must not mutate the source backup');
+});
+
+test('strict normalization still rejects unrelated structural errors after domain migration', () => {
+  const normalize = createNormalizer();
+  assert.throws(() => normalize({
+    version: 4,
+    records: [{ id: 'r1', title: '', date: '2026-12-01', domain: '旧分类' }],
+    resources: [],
+    notes: [],
+  }, true), /records\[0\]\.title/);
+});
