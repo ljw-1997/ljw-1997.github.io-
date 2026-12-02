@@ -25,6 +25,8 @@
     }
     if (candidate.version !== undefined && (!Number.isInteger(candidate.version) || candidate.version < 1)) {
       issue('version', '必须是大于等于 1 的整数。');
+    } else if (candidate.version !== undefined && candidate.version > 4) {
+      issue('version', `工作区版本 v${candidate.version} 高于当前客户端支持的 v4；请升级知行台后再导入或同步，已阻止旧版本覆盖新数据。`);
     }
     for (const key of ['profileName', 'resourceFilter']) {
       if (candidate[key] !== undefined && !isString(candidate[key])) issue(key, '必须是字符串。');
@@ -89,7 +91,19 @@
     validateArray('notes', (item, path) => {
       requiredString(item, 'id', path, 200);
       requiredString(item, 'title', path, 1000);
-      for (const key of ['category', 'content', 'createdAt', 'updatedAt']) optionalString(item, key, path);
+      optionalString(item, 'category', path);
+      optionalString(item, 'createdAt', path);
+      optionalString(item, 'updatedAt', path);
+      if (item.content !== undefined && !isString(item.content)) issue(`${path}.content`, '必须是字符串。');
+      else if (isString(item.content) && item.content.length > 1000000) {
+        // V21.0.4 and earlier stored media as Base64 inside the HTML body. Accept
+        // only a bounded legacy payload long enough for one old localStorage media
+        // entry; initializeWorkspace migrates it to IndexedDB before normal saving.
+        const hasLegacyInlineMedia = /(?:src|href)\s*=\s*["']data:[^"']+;base64,/i.test(item.content);
+        if (!hasLegacyInlineMedia || item.content.length > 8000000) {
+          issue(`${path}.content`, '正文超过 1,000,000 字符；仅允许最多 8,000,000 字符的旧版 Base64 附件正文用于启动迁移。');
+        }
+      }
     });
 
     // Unknown properties are deliberately ignored by the normalizer. This also
@@ -99,8 +113,14 @@
 
   function unwrapBackup(parsed) {
     if (!isPlainObject(parsed)) throw new Error('备份文件必须是 JSON 对象。');
+    if (Number.isInteger(parsed.version) && parsed.version > 4) {
+      throw new Error(`备份文件版本 v${parsed.version} 高于当前客户端支持的 v4；请升级知行台后再导入，旧版本不会覆盖较新数据。`);
+    }
     if (Object.prototype.hasOwnProperty.call(parsed, 'state')) {
       if (!isPlainObject(parsed.state)) throw new Error('备份文件包含 state 字段，但其内容不是有效的工作区对象。');
+      if (Number.isInteger(parsed.state.version) && parsed.state.version > 4) {
+        throw new Error(`备份工作区版本 v${parsed.state.version} 高于当前客户端支持的 v4；请升级知行台后再导入，旧版本不会覆盖较新数据。`);
+      }
       return parsed.state;
     }
     return parsed;

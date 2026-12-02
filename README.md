@@ -1,6 +1,6 @@
 # 知行台 · 工作学习生活
 
-**当前版本：V21.0.4（修复跨缓存部署下的旧领域值校验失败）**
+**当前版本：V21.0.5（第一阶段：数据安全与可靠性）**
 
 知行台是一个无需构建步骤的个人工作台，用于统一记录工作进展、学习收获与生活事项，并沉淀可复用的知识和外部资源。工程采用原生 HTML、CSS 与 JavaScript，可直接部署到 GitHub Pages；数据默认保存在当前浏览器，也可选接入 Supabase 实现跨设备同步。
 
@@ -38,7 +38,10 @@
 | `index.html` | 页面入口、主导航与脚本加载。 |
 | `styles.css` | 全局样式、响应式布局、富文本编辑器和交互状态。 |
 | `app.js` | 页面渲染、交互、记录/资源/知识卡片管理、本地存储与备份。 |
-| `workspace-schema.js` | v4 工作区结构校验与备份包解包。 |
+| `workspace-schema.js` | v4 工作区结构校验、备份解包与未来版本防降级。 |
+| `media-store.js` | 使用 IndexedDB 持久化图片与附件 Blob，工作区只保存稳定媒体引用。 |
+| `backup-archive.js` | 不依赖第三方 ZIP 库的 STORE 格式归档、CRC 校验和路径安全检查。 |
+| `docs/optimization-roadmap.md` | 四阶段工程优化路线图；应用首次正常启动时也会写入知识库卡片。 |
 | `sync-config.js` | 可选 Supabase Project URL 与公开 publishable/anon key 配置。 |
 | `sync-client.js` | Supabase Auth、工作区同步、冲突处理、媒体迁移及 Storage 清理。 |
 | `supabase/` | 工作区 SQL、Storage 私有 Bucket/RLS、容量监控 SQL 和 Edge Function。 |
@@ -46,7 +49,7 @@
 
 ## 本地运行与 GitHub Pages 部署
 
-本项目没有 npm 安装、打包或构建步骤。可直接将工程根目录内容部署到 GitHub Pages：
+本项目仍无需 npm 安装、打包或构建步骤。可直接将工程根目录内容部署到 GitHub Pages：
 
 1. 在 GitHub 创建仓库，将工程文件放在仓库根目录。
 2. 打开仓库 **Settings → Pages**。
@@ -65,7 +68,7 @@ python -m http.server 8000
 
 云同步为可选功能。不配置 Supabase 时，知行台仍可在当前浏览器本地使用。配置并登录后，工作区数据可在同一账号的多台设备间同步。
 
-1. 在 Supabase Dashboard → SQL Editor 中依次运行 `supabase/sql/workspace-schema.sql` 和 `supabase/sql/storage-media.sql`。前者创建/升级工作区表并配置每用户 RLS/Realtime；后者创建私有 `knowledge-media` Bucket，并配置按 Auth 用户 UUID 目录隔离的 Storage 策略。
+1. 首次接入 Supabase 的新项目，在 Dashboard → SQL Editor 中运行 `supabase/sql/workspace-schema.sql` 和 `supabase/sql/storage-media.sql`。如果你已经在使用 V21.0.4 的 Supabase 项目，工作区表已经存在，本次只需重新运行 `supabase/sql/storage-media.sql`，以设置 25 MiB 上传限制并创建延迟回收队列、RLS 与保护等待期的触发器；不要重建或删除工作区表。
 2. 在 Supabase Project Connect / API Keys 页面获取 Project URL 和 **publishable key**（旧项目 anon key 也可使用）。
 3. 在知行台 **设置与数据 → 云端同步 → Supabase 连接配置** 中填写 URL 和 key，保存并登录。
 4. 首次迁移本机数据、恢复云端或处理冲突时，按页面提示明确选择操作。覆盖数据前建议先导出当前工作区 JSON。
@@ -77,20 +80,29 @@ python -m http.server 8000
 
 ## 图片与附件存储
 
-知识卡片富文本支持图片、文件附件和丰富文本格式。登录 Supabase 后，二进制文件上传到私有 `knowledge-media` Bucket，工作区正文只保存 `supabase-storage://knowledge-media/<user-id>/<object-name>` 稳定引用；查看时由客户端生成短时 signed URL。signed URL 不会写回工作区。
+知识卡片富文本支持图片、文件附件和丰富文本格式。媒体二进制统一缓存在本机 IndexedDB，工作区正文只保存稳定引用。已登录时，文件上传到私有 `knowledge-media` Bucket，并同步保留本机 Blob 缓存；正文保存 `supabase-storage://knowledge-media/<user-id>/<object-name>` 稳定引用。未登录或离线时先保存为 `zhixing-media://<id>` 本地引用，恢复网络并登录后自动迁移至 Supabase Storage。查看云端媒体时由客户端生成短时 signed URL，signed URL 不会写回工作区。若在线上传成功但本机 IndexedDB 缓存因配额或浏览器限制失败，云端文件仍可使用，但该文件不能保证离线可用，界面会明确提示。
 
-未登录或离线时，媒体可能暂存在浏览器的 Data URL 中，登录同步时再迁移到 Storage。JSON 备份保存工作区内容和对象引用，不包含 Storage 二进制文件；跨 Supabase 项目迁移时需要另外保留媒体对象。
+旧版本写入 HTML 的 Data URL 会在首次正常启动时迁移到 IndexedDB；迁移成功后工作区只保留稳定引用。JSON 备份保存工作区内容和媒体引用，不包含二进制；跨设备或跨 Supabase 项目迁移应使用完整 ZIP 备份。
 
-编辑知识卡片并保存时，系统会比较保存前后的附件引用；先将新正文同步到云端，再清理已经不再被任何知识卡片、工作区项目、当前编辑器或撤销记录引用的 Storage 对象。若同一附件仍被其他内容引用，会保留该对象；若同步尚未完成或网络不可用，则不会冒险删除，之后可在“设置与数据 → Supabase Storage 清理”中再次处理。离线 Data URL 附件则随已保存的正文一起从本地工作区和后续云端状态中移除。
+编辑知识卡片并保存时，系统会比较保存前后的附件引用；先将新正文同步到云端，再清理已经不再被任何知识卡片、工作区项目、当前编辑器或撤销记录引用的 Storage 对象。若同一附件仍被其他内容引用，会保留该对象；若同步尚未完成或网络不可用，则不会冒险删除，之后可在“设置与数据 → Supabase Storage 清理”中再次处理。本机 IndexedDB 中不再被正文、撤销记录或活动编辑器引用的 Blob 也会被回收；10 秒撤销窗口内引用的媒体不会提前删除。
 
-**清除旧模块遗留的 Storage 文件：** 状态归一化和云端同步会删除旧字段引用，但不会未经确认就永久删除 Storage 对象。完成云端同步后，在 **设置与数据 → Supabase Storage 清理** 中点击“扫描未引用文件”，检查报告，再确认清理孤儿对象。该功能只扫描当前登录用户的 UUID 目录，并会复核当前本机、云端、编辑器和撤销队列的引用。Storage 永久删除不可撤销。
+**Storage 附件删除采用两阶段回收：** 从知识卡片移除的云端附件先进入 24 小时延迟队列；到期后客户端等待当前同步完成，重新读取本机与云端工作区，并检查知识卡片、撤销记录、活动编辑器及待回收队列引用，确认无引用后才永久删除。手动“扫描未引用文件”也只会排入 24 小时队列，不会跳过等待期即时删除。队列优先写入本地并在同一账号连接时同步到 `knowledge_media_gc_queue`；通过 SQL 触发器确保其他设备不能缩短已经排定的等待期。为启用跨设备持久队列，请在现有 Supabase 项目重新运行 `supabase/sql/storage-media.sql`（安全可重复执行），不需要重建工作区表。Storage 永久删除不可撤销。
 
 ## 数据保存、备份与恢复
 
-- 本地状态保存在当前浏览器的 `localStorage`；切换浏览器或清除站点数据前应先备份。
-- 可在 **设置与数据** 中导出 JSON 工作区备份或导入当前格式备份。
-- 备份的业务数据仅包含日常记录、资源收藏、知识卡片和当前偏好；不含附件二进制。
+- 工作区索引仍保存在当前浏览器的 `localStorage`；媒体二进制保存在 IndexedDB。切换浏览器或清除站点数据前应先导出完整 ZIP。
+- **设置与数据** 提供 JSON 工作区备份和完整 ZIP 媒体备份。
+- JSON 只包含记录、资源、知识卡片、偏好及媒体引用，不包含附件二进制。完整 ZIP 包含 `workspace.json`、`manifest.json` 和 `media/` 下的附件二进制，ZIP 使用 CRC32 校验，导入前检查文件路径、重复项、大小和引用完整性。
+- 完整 ZIP 导出上限为 512 MiB；完整备份可用于更换浏览器/设备或迁移 Supabase 项目。导入后附件先恢复到本地 IndexedDB，之后登录目标 Supabase 账号时再上传到该项目。
 - 应用检测到本地 JSON 损坏或无法读取时会进入恢复保护模式，不会用临时空数据覆盖原始内容；恢复页提供原始数据下载、有效备份导入和明确的空工作区初始化入口。
+
+## 第一阶段升级说明（V21.0.5 · 已实施）
+
+- 工作区 Schema 维持 v4，不执行破坏性版本升级。任何高于 v4 的本地备份、嵌套备份或云端工作区都会被旧客户端拒绝，避免白名单归一化静默裁剪未来字段。
+- 新附件二进制统一存于 IndexedDB，正文保存稳定引用；在线上传成功后也保留本机 Blob 缓存，供离线查看、编辑和完整备份使用。旧 Data URL 会在首次正常启动时迁移。启动迁移会先写入媒体仓库，再保存替换后的正文；若本地保存失败，会删除本轮新建的媒体 Blob 并恢复原正文。
+- 新附件单文件上限为 25 MiB，Supabase `knowledge-media` Bucket 由 SQL 服务端同步执行该限制；已存在的更大附件不会被删除，但需压缩到限制以内才能重新上传。SQL 同时创建 RLS 保护的延迟回收队列表，并用触发器保证删除等待期只延长、不缩短。
+- 10 秒删除撤销窗口会保护其媒体引用；只有撤销窗口结束后，云端附件才进入 24 小时延迟回收。应用启动时先恢复未过期撤销项，再清理 IndexedDB 孤儿媒体。
+- 知识库中自动写入“知行台四阶段优化路线图”规划卡片；项目文档副本位于 `docs/optimization-roadmap.md`。
 
 ## 自动化测试
 
@@ -100,7 +112,7 @@ python -m http.server 8000
 node --test tests/*.test.cjs
 ```
 
-测试涵盖 v4 Schema、旧工作区白名单归一化和非法/缺失/空格/非字符串记录领域值迁移、旧模块字段清除、记录/资源/知识卡片保存回滚、知识卡片附件删除后清理与共享引用保护、Supabase SQL/RLS/Realtime 契约、私有 Storage 策略、云端旧字段清理同步、附件迁移和撤销引用保护，以及富文本编辑器格式保存链路。资源收藏详情交互与知识卡片附件清理另有 Playwright + Chromium 实测：`python3 tests/resource-library-chromium.py`、`python3 tests/knowledge-note-attachment-cleanup-chromium.py`。
+测试涵盖 ZIP 二进制往返/CRC/路径安全、未来 Schema 降级保护、v4 Schema、IndexedDB 媒体仓库、旧工作区白名单归一化和非法/缺失/空格/非字符串记录领域值迁移、旧模块字段清除、记录/资源/知识卡片保存回滚、知识卡片附件删除后清理与共享引用保护、Supabase SQL/RLS/Realtime 契约、私有 Storage 策略、云端旧字段清理同步、附件迁移和撤销引用保护，以及富文本编辑器格式保存链路。资源收藏详情交互与知识卡片附件清理另有 Playwright + Chromium 实测：`python3 tests/resource-library-chromium.py`、`python3 tests/knowledge-note-attachment-cleanup-chromium.py`。
 
 额外的 Chromium 测试需要 Python Playwright 和 Chromium：
 

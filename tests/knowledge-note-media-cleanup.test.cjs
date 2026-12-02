@@ -54,36 +54,46 @@ test('failed note saves never schedule attachment deletion', () => {
   assert.ok(noteEdit.slice(saveGuard, cleanup).includes('return;'));
 });
 
-test('media cleanup only receives references no longer present in the updated card', async () => {
+test('media cleanup schedules only references no longer present in the updated card', async () => {
   const calls = [];
+  const localCalls = [];
   const messages = [];
   const refs = new Map([
-    ['old', new Set(['supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/old.pdf', 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.png'])],
-    ['new', new Set(['supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.png'])]
+    ['old', new Set([
+      'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/old.pdf',
+      'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.png',
+      'zhixing-media://local-attachment-0001'
+    ])],
+    ['new', new Set([
+      'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.png'
+    ])]
   ]);
   const collect = value => refs.get(value) || new Set();
-  const window = { EmbeddedSync: { cleanupRemovedMedia: async list => { calls.push(list); return { deletedObjects: 1, skippedReferenced: 0 }; } } };
+  const window = { EmbeddedSync: { cleanupRemovedMedia: async list => { calls.push(list); return { scheduledObjects: 1 }; } } };
+  const cleanupLocal = async list => { localCalls.push(list); return { deletedObjects: 1 }; };
   const showToast = message => messages.push(message);
   const console = { warn() {} };
-  const factory = new Function('collectWorkspaceStorageMediaReferences', 'window', 'showToast', 'console', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
-  const cleanup = factory(collect, window, showToast, console);
+  const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'window', 'showToast', 'console', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
+  const cleanup = factory(collect, cleanupLocal, window, showToast, console);
   const result = await cleanup('old', 'new');
   assert.deepEqual(calls, [[...refs.get('old')].slice(0, 1)]);
+  assert.deepEqual(localCalls, [[[...refs.get('old')][0], [...refs.get('old')][2]]]);
   assert.equal(result.deletedObjects, 1);
-  assert.deepEqual(messages, ['已释放 1 个不再使用的附件对象。']);
+  assert.equal(result.scheduledObjects, 1);
+  assert.deepEqual(messages, ['已释放 1 个本地附件缓存。', '已将 1 个云端附件加入 24 小时延迟回收队列。']);
 });
 
 test('no cleanup is requested when a card retains all of its attachment references', async () => {
   let calls = 0;
   const shared = new Set(['supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.pdf']);
-  const factory = new Function('collectWorkspaceStorageMediaReferences', 'window', 'showToast', 'console', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
-  const cleanup = factory(() => shared, { EmbeddedSync: { cleanupRemovedMedia: async () => { calls++; } } }, () => {}, { warn() {} });
+  const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'window', 'showToast', 'console', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
+  const cleanup = factory(() => shared, async () => ({ deletedObjects: 0 }), { EmbeddedSync: { cleanupRemovedMedia: async () => { calls++; } } }, () => {}, { warn() {} });
   const result = await cleanup('old', 'new');
   assert.equal(calls, 0);
   assert.equal(result.deletedObjects, 0);
 });
 
-test('Storage cleanup waits for any in-flight upload and pushes the latest state before checking references', () => {
+test('Storage cleanup waits for in-flight upload and sync before reference recheck', () => {
   const waitFunction = extractFunction(sync, 'async function waitForWorkspacePushSettlement(');
   const contextFunction = extractFunction(sync, 'async function getStorageCleanupContext(');
   assert.match(waitFunction, /while\s*\(pushInFlight\)/);
@@ -93,9 +103,33 @@ test('Storage cleanup waits for any in-flight upload and pushes the latest state
   assert.ok(contextFunction.indexOf('await waitForWorkspacePushSettlement()') < contextFunction.indexOf('const row = await fetchRow()'));
 });
 
-test('Storage object deletion still rechecks all current workspace and active-editor references', () => {
+test('removed cloud attachments are quarantined for 24 hours and not deleted immediately', () => {
   const cleanup = extractFunction(sync, 'async function cleanupRemovedMedia(');
-  assert.match(cleanup, /getStorageCleanupContext\(\)/);
-  assert.match(cleanup, /candidates\.filter\(path => !referencedPaths\.has\(path\)\)/);
-  assert.match(cleanup, /removeOwnedStoragePaths\(safePaths\)/);
+  assert.match(sync, /const MEDIA_GC_GRACE_MS = 24 \* 60 \* 60 \* 1000/);
+  assert.match(cleanup, /deleteAfter: now \+ MEDIA_GC_GRACE_MS/);
+  assert.match(cleanup, /writeMediaGcQueue\(updatedQueue\)/);
+  assert.match(cleanup, /persistLocalMediaGcQueue\(\)/);
+  assert.doesNotMatch(cleanup, /removeOwnedStoragePaths\(/);
+  const processor = extractFunction(sync, 'async function processPendingMediaDeletion(');
+  assert.match(processor, /getStorageCleanupContext\(\)/);
+  assert.match(processor, /candidates|duePaths/);
+  assert.match(processor, /removeOwnedStoragePaths\(safePaths\)/);
+});
+
+test('manual orphan cleanup only schedules objects for delayed deletion', () => {
+  const cleanup = extractFunction(sync, 'async function cleanupOrphanedStorage(');
+  assert.match(cleanup, /cleanupRemovedMedia\(references\)/);
+  assert.match(cleanup, /scheduledObjects/);
+  assert.match(cleanup, /deletedObjects: 0/);
+  assert.doesNotMatch(cleanup, /removeOwnedStoragePaths\(/);
+});
+
+test('offline or signed-out deletion can be queued locally and promoted for the owning account later', () => {
+  const cleanup = extractFunction(sync, 'async function cleanupRemovedMedia(');
+  const persist = extractFunction(sync, 'async function persistLocalMediaGcQueue(');
+  assert.match(cleanup, /parseMediaReference/);
+  assert.match(cleanup, /Schedule locally even while signed out\/offline/);
+  assert.match(persist, /String\(item\.userId \|\| ''\)\.toLowerCase\(\)/);
+  assert.match(persist, /greatest|dbDeleteAfter/);
+  assert.match(persist, /upsert/);
 });

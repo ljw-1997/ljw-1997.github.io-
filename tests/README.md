@@ -13,7 +13,8 @@ node --test tests/*.test.cjs
 - 日常记录、资源收藏与知识卡片的创建、编辑、撤销和本地保存失败回滚；
 - 知识卡片保存后移除附件的引用差异检测、Supabase Storage 删除保护、同步中竞态等待与共享附件保留；
 - Supabase SQL、RLS、Realtime、账号隔离、revision compare-and-swap 与旧云端字段清理；
-- 私有 Storage Bucket、媒体上传/签名 URL、旧 Base64 媒体迁移、孤儿文件扫描和撤销期间附件引用保护；
+- 私有 Storage Bucket、25 MiB 媒体限制、IndexedDB Blob 缓存、旧本地/云端 Base64 媒体迁移、完整 ZIP 二进制备份、CRC/路径安全、24 小时 Storage 延迟回收队列、孤儿文件扫描和撤销期间附件引用保护；
+- 四阶段路线图的知识库种子卡片、未来 Schema 版本防降级，以及 Supabase 回收队列 RLS/等待期单调触发器契约；
 - 富文本格式白名单、下划线/删除线/高亮/字号/上下标组合、表格样式、缩进与列表对齐保存；
 - 编辑器工具栏布局、固定/紧凑状态、上传进度、弹窗/Toast/侧栏动效与无障碍行为。
 

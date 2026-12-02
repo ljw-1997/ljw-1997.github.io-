@@ -95,3 +95,17 @@ test('schema permits legacy domain values while retaining strict validation for 
   }));
   assert.deepEqual(issues, []);
 });
+
+
+test('rejects future workspace versions to prevent old clients from truncating newer data', () => {
+  assert.ok(schema.validate(validWorkspace({ version: 5 })).some(message => message.includes('高于当前客户端支持的 v4')));
+  assert.throws(() => schema.unwrapBackup({ app: 'zhixing-workspace', version: 5, state: validWorkspace() }), /高于当前客户端支持的 v4/);
+  assert.throws(() => schema.unwrapBackup({ app: 'zhixing-workspace', version: 4, state: validWorkspace({ version: 5 }) }), /高于当前客户端支持的 v4/);
+});
+
+test('allows bounded legacy Base64 media content to load for IndexedDB migration but keeps a hard ceiling', () => {
+  const oversizedLegacy = 'data:image/png;base64,' + 'A'.repeat(1_050_000);
+  assert.deepEqual(schema.validate(validWorkspace({ notes: [{ id: 'legacy-media', title: 'legacy', content: `<p><img src="${oversizedLegacy}"></p>` }] })), []);
+  const tooLarge = 'data:image/png;base64,' + 'A'.repeat(8_100_000);
+  assert.ok(schema.validate(validWorkspace({ notes: [{ id: 'too-large', title: 'legacy', content: `<p><img src="${tooLarge}"></p>` }] })).some(message => message.includes('8,000,000')));
+});

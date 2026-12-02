@@ -4,6 +4,12 @@
 
   const TABLE = 'embedded_learning_workspaces';
   const STORAGE_BUCKET = 'knowledge-media';
+  const MEDIA_GC_KEY = 'zhixing-storage-gc-queue-v1';
+  const MEDIA_GC_GRACE_MS = 24 * 60 * 60 * 1000;
+  const MEDIA_GC_POLL_MS = 5 * 60 * 1000;
+  const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+  let mediaGcInFlight = false;
+  let mediaGcTimer = null;
   const SIGNED_URL_TTL = 900;
   const mediaUrlCache = new Map();
   const mediaMigrationInFlight = new Map();
@@ -97,8 +103,17 @@
   function clearTimers() {
     if (pushTimer) clearTimeout(pushTimer);
     if (pollTimer) clearInterval(pollTimer);
+    if (mediaGcTimer) clearInterval(mediaGcTimer);
     pushTimer = null;
     pollTimer = null;
+    mediaGcTimer = null;
+  }
+  function ensureMediaGcPolling() {
+    if (mediaGcTimer) return;
+    mediaGcTimer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      processPendingMediaDeletion().catch(error => console.warn('[EmbeddedSync] Delayed media cleanup deferred.', error));
+    }, MEDIA_GC_POLL_MS);
   }
   function closeRealtime() {
     if (realtimeChannel && client) client.removeChannel(realtimeChannel).catch(() => {});
@@ -113,6 +128,9 @@
   }
   function normaliseCloudRow(row) {
     if (!row || typeof row !== 'object' || !row.user_id || !row.state || typeof row.state !== 'object') return null;
+    if (Number.isInteger(row.state.version) && row.state.version > 4) {
+      throw new Error(`云端工作区版本 v${row.state.version} 高于当前客户端 v4；已停止恢复、覆盖与媒体清理，请升级知行台。`);
+    }
     return { user_id: row.user_id, state: row.state, revision: Number(row.revision) || 1, updated_at: row.updated_at || null };
   }
   function extensionForMime(mime, filename) {
@@ -134,6 +152,7 @@
     return 'f' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 18);
   }
     async function uploadBlobToStorage(blob, mime, filename) {
+    if (!blob || Number(blob.size) > MAX_MEDIA_BYTES) throw new Error('单个附件不能超过 25 MiB。');
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API，请检查 SDK 是否加载成功。');
     const safeMime = String(mime || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
@@ -148,6 +167,7 @@
   }
   async function uploadMediaFile(file, contentType, options = {}) {
     if (!file || typeof file !== 'object') throw new Error('没有选择有效的附件文件。');
+    if (Number(file.size) > MAX_MEDIA_BYTES) throw new Error('单个附件不能超过 25 MiB。');
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     const config = readConfig();
     const { data: sessionData, error: sessionError } = await client.auth.getSession();
@@ -235,10 +255,15 @@
     }
     return result;
   }
-  function mediaReferenceToOwnedPath(reference) {
+  function parseMediaReference(reference) {
     const match = /^supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/([a-z0-9][a-z0-9._-]{0,159})$/i.exec(String(reference || ''));
-    if (!match || !user || match[1].toLowerCase() !== String(user.id).toLowerCase()) return null;
-    return match[1].toLowerCase() + '/' + match[2];
+    if (!match) return null;
+    return { userId: match[1].toLowerCase(), path: match[1].toLowerCase() + '/' + match[2], reference: 'supabase-storage://' + STORAGE_BUCKET + '/' + match[1].toLowerCase() + '/' + match[2] };
+  }
+  function mediaReferenceToOwnedPath(reference) {
+    const parsed = parseMediaReference(reference);
+    if (!parsed || !user || parsed.userId !== String(user.id).toLowerCase()) return null;
+    return parsed.path;
   }
   async function waitForWorkspacePushSettlement(timeoutMs = 20000) {
     const deadline = Date.now() + timeoutMs;
@@ -266,8 +291,9 @@
     if (!localState || typeof localState !== 'object') throw new Error('无法读取当前工作区，已停止清理。');
     const referencedPaths = collectStorageMediaReferences(localState);
     collectStorageMediaReferences(row.state, referencedPaths);
-    // Attachments retained by the 10-second Undo snapshots are still live data:
-    // a manual cleanup must not remove them before the user can restore the item.
+    const queuedPaths = new Set();
+    // Attachments retained by active Undo snapshots are still live data; a manual
+    // scan must not remove them while the user can still restore the deleted item.
     const appAdapter = app();
     if (appAdapter && typeof appAdapter.getPendingUndoMediaReferences === 'function') {
       const pendingUndoReferences = appAdapter.getPendingUndoMediaReferences();
@@ -289,7 +315,23 @@
         });
       }
     }
-    return { row, referencedPaths };
+    // Quarantined objects are protected from the manual orphan-cleanup screen
+    // until their grace period expires. Once due, processPendingMediaDeletion
+    // performs a fresh reference check and may delete them.
+    readMediaGcQueue().filter(item => String(item.userId || '').toLowerCase() === String(user.id).toLowerCase() && Number(item.deleteAfter) > Date.now()).forEach(item => {
+      const path = typeof item.path === 'string' && item.path.startsWith(String(user.id).toLowerCase() + '/') ? item.path : mediaReferenceToOwnedPath(item.reference);
+      if (path) { queuedPaths.add(path); referencedPaths.add(path); }
+    });
+    try {
+      const { data: queued } = await client.from('knowledge_media_gc_queue')
+        .select('object_path,delete_after').eq('user_id', user.id).gt('delete_after', new Date().toISOString()).limit(5000);
+      (Array.isArray(queued) ? queued : []).forEach(item => {
+        if (typeof item.object_path === 'string' && item.object_path.startsWith(String(user.id).toLowerCase() + '/')) {
+          queuedPaths.add(item.object_path); referencedPaths.add(item.object_path);
+        }
+      });
+    } catch (_) { /* Older projects can use the local fallback queue until SQL is applied. */ }
+    return { row, referencedPaths, queuedPaths };
   }
   async function listStorageObjectsRecursive(folderPath, output = [], depth = 0) {
     if (depth > 8) throw new Error('Storage 文件夹嵌套层级异常，已停止扫描。');
@@ -336,80 +378,212 @@
     return removed;
   }
   async function scanStorageCleanup() {
-    const { referencedPaths } = await getStorageCleanupContext();
+    const { referencedPaths, queuedPaths } = await getStorageCleanupContext();
     const objects = await listStorageObjectsRecursive(String(user.id).toLowerCase());
+    const byPath = new Map(objects.map(object => [object.path, object]));
+    const queued = objects.filter(object => queuedPaths.has(object.path));
     const orphaned = objects.filter(object => !referencedPaths.has(object.path));
+    const referenced = objects.filter(object => referencedPaths.has(object.path) && !queuedPaths.has(object.path));
     return {
       userId: user.id,
       totalObjects: objects.length,
       totalBytes: objects.reduce((sum, object) => sum + object.size, 0),
-      referencedObjects: objects.length - orphaned.length,
-      referencedBytes: objects.filter(object => referencedPaths.has(object.path)).reduce((sum, object) => sum + object.size, 0),
+      referencedObjects: referenced.length,
+      referencedBytes: referenced.reduce((sum, object) => sum + object.size, 0),
+      queuedObjects: queued.length,
+      queuedBytes: queued.reduce((sum, object) => sum + object.size, 0),
       orphanObjects: orphaned.length,
       orphanBytes: orphaned.reduce((sum, object) => sum + object.size, 0),
       orphanPaths: orphaned.map(object => object.path),
+      queuedPaths: queued.map(object => object.path),
       scannedAt: new Date().toISOString()
     };
   }
   async function cleanupOrphanedStorage() {
     const report = await scanStorageCleanup();
-    let deletedObjects = 0;
-    let deletedBytes = 0;
-    const objects = await listStorageObjectsRecursive(String(user.id).toLowerCase());
-    const details = new Map(objects.map(object => [object.path, object.size]));
-    // Recheck references before every delete batch so a newly synced attachment
-    // is not removed merely because it was orphaned in an earlier scan.
-    for (let index = 0; index < report.orphanPaths.length; index += 1000) {
-      const batch = report.orphanPaths.slice(index, index + 1000);
-      const { referencedPaths } = await getStorageCleanupContext();
-      const safeBatch = batch.filter(path => !referencedPaths.has(path));
-      if (!safeBatch.length) continue;
-      const removed = await removeOwnedStoragePaths(safeBatch);
-      deletedObjects += removed;
-      deletedBytes += safeBatch.reduce((sum, path) => sum + (details.get(path) || 0), 0);
-    }
+    if (!report.orphanPaths.length) return { ...report, scheduledObjects: 0, scheduledBytes: 0, deletedObjects: 0, deletedBytes: 0 };
+    const sizeByPath = new Map((await listStorageObjectsRecursive(String(user.id).toLowerCase())).map(object => [object.path, object.size]));
+    const references = report.orphanPaths.map(path => 'supabase-storage://' + STORAGE_BUCKET + '/' + path);
+    const queued = await cleanupRemovedMedia(references);
+    const scheduledPaths = report.orphanPaths.slice(0, Math.max(0, Number(queued.scheduledObjects) || 0));
+    const scheduledBytes = scheduledPaths.reduce((sum, path) => sum + (sizeByPath.get(path) || 0), 0);
     const remaining = await scanStorageCleanup();
-    return { ...remaining, deletedObjects, deletedBytes };
+    return { ...remaining, scheduledObjects: queued.scheduledObjects || 0, scheduledBytes, deletedObjects: 0, deletedBytes: 0 };
+  }
+  function readMediaGcQueue() {
+    try { const value = JSON.parse(localGet(MEDIA_GC_KEY) || '[]'); return Array.isArray(value) ? value : []; }
+    catch (_) { return []; }
+  }
+  function writeMediaGcQueue(queue) { return localSet(MEDIA_GC_KEY, JSON.stringify(queue)); }
+  async function persistLocalMediaGcQueue() {
+    if (!client || !user || status.mode !== 'linked') return 0;
+    const all = readMediaGcQueue();
+    const pending = all.filter(item => String(item.userId || '').toLowerCase() === String(user.id).toLowerCase());
+    if (!pending.length) return 0;
+    const existing = new Map();
+    for (let offset = 0; offset < pending.length; offset += 500) {
+      const batch = pending.slice(offset, offset + 500);
+      const paths = batch.map(item => item.path).filter(path => typeof path === 'string' && path.startsWith(String(user.id).toLowerCase() + '/'));
+      if (!paths.length) continue;
+      const { data, error } = await client.from('knowledge_media_gc_queue')
+        .select('object_path,scheduled_at,delete_after').eq('user_id', user.id).in('object_path', paths);
+      if (error) throw error;
+      (Array.isArray(data) ? data : []).forEach(row => existing.set(row.object_path, row));
+    }
+    const merged = pending.map(item => {
+      const row = existing.get(item.path);
+      if (!row) return item;
+      const dbDeleteAfter = Date.parse(row.delete_after || '');
+      if (Number.isFinite(dbDeleteAfter) && dbDeleteAfter > Number(item.deleteAfter)) {
+        return { ...item, scheduledAt: row.scheduled_at || item.scheduledAt, deleteAfter: dbDeleteAfter };
+      }
+      return item;
+    });
+    const toUpsert = merged.filter(item => {
+      const row = existing.get(item.path);
+      return !row || Number(item.deleteAfter) > Date.parse(row.delete_after || '') + 1000;
+    });
+    if (toUpsert.length) {
+      const rows = toUpsert.map(item => ({ user_id: user.id, object_path: item.path, scheduled_at: item.scheduledAt, delete_after: new Date(item.deleteAfter).toISOString() }));
+      const { error } = await client.from('knowledge_media_gc_queue').upsert(rows, { onConflict: 'user_id,object_path' });
+      if (error) throw error;
+    }
+    const mergedByKey = new Map(merged.map(item => [String(item.userId).toLowerCase() + ':' + item.path, item]));
+    const updated = all.map(item => mergedByKey.get(String(item.userId || '').toLowerCase() + ':' + item.path) || item);
+    if (!writeMediaGcQueue(updated)) throw new Error('无法更新本机附件回收队列。');
+    return merged.length;
+  }
+  async function processPendingMediaDeletion() {
+    if (mediaGcInFlight || !client || !user || status.mode !== 'linked') return { deletedObjects: 0, pendingObjects: readMediaGcQueue().length };
+    try { await persistLocalMediaGcQueue(); }
+    catch (error) { console.warn('[EmbeddedSync] Could not persist local delayed-deletion queue to Supabase; local fallback remains active.', error); }
+    const nowIso = new Date().toISOString();
+    const localQueue = readMediaGcQueue();
+    const localDue = localQueue.filter(item => item && String(item.userId || '').toLowerCase() === String(user.id).toLowerCase() && Number(item.deleteAfter) <= Date.now());
+    let dbDue = [];
+    try {
+      const { data, error } = await client.from('knowledge_media_gc_queue')
+        .select('object_path,scheduled_at,delete_after').eq('user_id', user.id).lte('delete_after', nowIso).limit(1000);
+      if (error) throw error;
+      dbDue = Array.isArray(data) ? data : [];
+    } catch (error) {
+      // The app remains safe on existing installations until the new SQL is applied;
+      // local fallback queue still gives this browser the 24-hour delay.
+      console.warn('[EmbeddedSync] Durable media GC queue is unavailable; using local fallback queue.', error);
+    }
+    if (!localDue.length && !dbDue.length) return { deletedObjects: 0, pendingObjects: localQueue.length };
+    mediaGcInFlight = true;
+    try {
+      const context = await getStorageCleanupContext();
+      const duePaths = new Set();
+      localDue.forEach(item => { const path = mediaReferenceToOwnedPath(item.reference); if (path) duePaths.add(path); });
+      dbDue.forEach(item => { if (typeof item.object_path === 'string' && item.object_path.startsWith(String(user.id).toLowerCase() + '/')) duePaths.add(item.object_path); });
+      const safePaths = Array.from(duePaths).filter(path => !context.referencedPaths.has(path));
+      const deletedObjects = safePaths.length ? await removeOwnedStoragePaths(safePaths) : 0;
+      const dueRefs = new Set(localDue.map(item => item.reference));
+      const remaining = localQueue.filter(item => !dueRefs.has(item.reference));
+      writeMediaGcQueue(remaining);
+      if (dbDue.length) {
+        const paths = dbDue.map(item => item.object_path).filter(path => typeof path === 'string' && path.startsWith(String(user.id).toLowerCase() + '/'));
+        if (paths.length) {
+          const { error } = await client.from('knowledge_media_gc_queue').delete().eq('user_id', user.id).in('object_path', paths);
+          if (error) throw error;
+        }
+      }
+      return { deletedObjects, protectedObjects: duePaths.size - safePaths.length, pendingObjects: remaining.length };
+    } finally { mediaGcInFlight = false; }
   }
   async function cleanupRemovedMedia(references) {
-    if (!Array.isArray(references) || !references.length) return { deletedObjects: 0 };
-    const candidates = Array.from(new Set(references.map(mediaReferenceToOwnedPath).filter(Boolean)));
-    if (!candidates.length) return { deletedObjects: 0 };
-    const { referencedPaths } = await getStorageCleanupContext();
-    const safePaths = candidates.filter(path => !referencedPaths.has(path));
-    const deletedObjects = await removeOwnedStoragePaths(safePaths);
-    return { deletedObjects, skippedReferenced: candidates.length - safePaths.length };
+    if (!Array.isArray(references) || !references.length) return { deletedObjects: 0, scheduledObjects: 0, skippedReferenced: 0 };
+    // Schedule locally even while signed out/offline. The owner UUID in a reference
+    // scopes the queue; actual Storage access still requires the same authenticated user.
+    const candidates = Array.from(new Map(references.map(parseMediaReference).filter(Boolean).map(item => [item.userId + ':' + item.path, item])).values());
+    if (!candidates.length) return { deletedObjects: 0, scheduledObjects: 0, skippedReferenced: 0 };
+    const now = Date.now();
+    const queue = readMediaGcQueue();
+    const additions = candidates.map(item => ({
+      userId: item.userId,
+      path: item.path,
+      reference: item.reference,
+      scheduledAt: new Date(now).toISOString(),
+      deleteAfter: now + MEDIA_GC_GRACE_MS
+    }));
+    const candidateKeys = new Set(additions.map(item => item.userId + ':' + item.path));
+    const updatedQueue = queue.filter(item => !candidateKeys.has(String(item.userId || '').toLowerCase() + ':' + item.path)).concat(additions);
+    const stored = writeMediaGcQueue(updatedQueue);
+    if (!stored) throw new Error('浏览器无法保存附件延迟回收队列；为避免误删，未安排清理。');
+    let durableObjects = 0;
+    // A queue may be recorded while signed out/offline. Once the same account is
+    // linked, processPendingMediaDeletion promotes it to the shared Supabase table.
+    if (user && status.mode === 'linked') {
+      try { durableObjects = await persistLocalMediaGcQueue(); }
+      catch (error) { console.warn('[EmbeddedSync] Durable media GC queue unavailable; local fallback remains active.', error); }
+    }
+    return {
+      deletedObjects: 0,
+      scheduledObjects: additions.length,
+      durableObjects,
+      localOnlyObjects: Math.max(0, additions.length - durableObjects),
+      pendingObjects: updatedQueue.length,
+      gracePeriodMs: MEDIA_GC_GRACE_MS
+    };
   }
 
+
   function containsInlineMedia(value) {
-    if (typeof value === 'string') return /(?:src|href)\s*=\s*["']data:[^"']+["']/i.test(value);
+    if (typeof value === 'string') return /(?:src|href)\s*=\s*["'](?:data:[^"']+|zhixing-media:\/\/[a-z0-9-]{8,80})["']/i.test(value);
     if (Array.isArray(value)) return value.some(containsInlineMedia);
     if (value && typeof value === 'object') return Object.keys(value).some(key => containsInlineMedia(value[key]));
     return false;
   }
   async function migrateInlineMediaString(value, cache) {
-    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+)\2/gi;
+    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+|zhixing-media:\/\/[a-z0-9-]{8,80})\2/gi;
     const matches = Array.from(value.matchAll(pattern));
     if (!matches.length) return { value, changed: false };
     let output = value;
     for (const match of matches) {
-      const dataUrl = match[3];
-      let reference = cache.get(dataUrl);
+      const sourceReference = match[3];
+      let reference = cache.get(sourceReference);
       if (!reference) {
-        const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(dataUrl);
-        if (!parts) throw new Error('发现无法识别的旧版 Base64 附件；为防止数据丢失，已停止本次云端写入。');
-        const response = await fetch(dataUrl);
-        if (!response.ok) throw new Error('读取旧版 Base64 附件失败，未修改云端工作区。');
-        const blob = await response.blob();
-        let legacyMime = parts[1].toLowerCase();
+        let blob, legacyMime, filename = 'legacy.bin';
+        if (sourceReference.startsWith('data:')) {
+          const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(sourceReference);
+          if (!parts) throw new Error('发现无法识别的旧版 Base64 附件；为防止数据丢失，已停止本次云端写入。');
+          const response = await fetch(sourceReference);
+          if (!response.ok) throw new Error('读取旧版 Base64 附件失败，未修改云端工作区。');
+          blob = await response.blob();
+          legacyMime = parts[1].toLowerCase();
+        } else {
+          const store = window.ZhixingMediaStore;
+          if (!store) throw new Error('本机附件数据库未加载，无法迁移离线附件。');
+          const record = await store.getByReference(sourceReference);
+          if (!record || !record.blob) throw new Error('找不到离线附件内容；云端同步已暂停，避免上传不完整工作区。');
+          blob = record.blob;
+          legacyMime = record.mime || blob.type || 'application/octet-stream';
+          filename = record.name || filename;
+        }
         if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
-        reference = await uploadBlobToStorage(blob, legacyMime, 'legacy.' + extensionForMime(legacyMime));
-        cache.set(dataUrl, reference);
+        reference = await uploadBlobToStorage(blob, legacyMime, filename);
+        if (sourceReference.startsWith('zhixing-media://')) {
+          const id = store.idFromReference(sourceReference);
+          await store.setRemoteReference(id, reference);
+        } else if (sourceReference.startsWith('data:')) {
+          // Legacy cloud workspaces may still contain Base64 HTML. After uploading
+          // those bytes to Storage, also cache the Blob locally so the migrated
+          // attachment remains available offline on this device.
+          const mediaStore = window.ZhixingMediaStore;
+          if (mediaStore) {
+            try { await mediaStore.put(blob, { name: filename, mime: legacyMime, remoteRef: reference }); }
+            catch (cacheError) { console.warn('[EmbeddedSync] Legacy cloud media uploaded, but the local offline cache could not be saved.', cacheError); }
+          }
+        }
+        cache.set(sourceReference, reference);
       }
       output = output.replace(match[0], match[1] + match[2] + reference + match[2]);
     }
     return { value: output, changed: true };
   }
+
   async function migrateStateInlineMedia(state) {
     const cache = new Map();
     let changed = false;
@@ -503,7 +677,9 @@
     writeMeta({ userId: user.id, revision: row.revision, fingerprint: acknowledgedFp, updatedAt: row.updated_at || new Date().toISOString() });
     setStatus('linked', hasNewerLocalChanges ? '云端已保存上一笔修改，正在继续同步最新变更…' : '已连接云端，修改将自动同步。');
     ensureRealtimeAndPolling();
+    ensureMediaGcPolling();
     if (hasNewerLocalChanges) schedulePush(150);
+    setTimeout(() => processPendingMediaDeletion().catch(error => console.warn('[EmbeddedSync] Delayed media cleanup deferred.', error)), 1200);
   }
   function applyRemote(row, message) {
     const a = app();
@@ -1026,6 +1202,13 @@
     getProjectUsage,
     uploadMediaFile,
     resolveMediaUrl,
+    downloadMediaBlob: async (reference) => {
+      const url = await resolveMediaUrl(reference, false, 'backup');
+      if (!url) throw new Error('无法获取云端附件的下载地址。');
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('下载云端附件失败（HTTP ' + response.status + '）。');
+      return response.blob();
+    },
     scanStorageCleanup,
     cleanupOrphanedStorage,
     cleanupRemovedMedia,
@@ -1034,5 +1217,9 @@
   };
 
   // If config is supplied in sync-config.js, it is picked up automatically on page load.
+  window.addEventListener('online', () => processPendingMediaDeletion().catch(error => console.warn('[EmbeddedSync] Delayed media cleanup deferred.', error)));
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) processPendingMediaDeletion().catch(error => console.warn('[EmbeddedSync] Delayed media cleanup deferred.', error));
+  });
   initialiseFromConfig();
 })();
