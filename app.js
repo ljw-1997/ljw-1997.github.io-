@@ -1163,6 +1163,32 @@ function cleanupExpiredStorageMedia(entry){
   if(result&&result.deletedObjects)showToast(`已释放 ${result.deletedObjects} 个不再使用的附件对象。`);
  }).catch(error=>console.warn('[ZhixingWorkspace] Storage orphan cleanup deferred; use Settings → Storage cleanup after sync.',error));
 }
+function cleanupRemovedKnowledgeMedia(previousContent,nextContent){
+ const previousReferences=collectWorkspaceStorageMediaReferences(previousContent);
+ const nextReferences=collectWorkspaceStorageMediaReferences(nextContent);
+ const removedReferences=Array.from(previousReferences).filter(reference=>!nextReferences.has(reference));
+ if(!removedReferences.length)return Promise.resolve({deletedObjects:0,skippedReferenced:0});
+ const api=window.EmbeddedSync;
+ if(!api||typeof api.cleanupRemovedMedia!=='function'){
+  console.warn('[ZhixingWorkspace] Removed attachment references were saved, but Storage cleanup is unavailable.');
+  return Promise.resolve({deletedObjects:0,skippedReferenced:removedReferences.length,unavailable:true});
+ }
+ // The caller switches the editor to read mode before invoking this function. The
+ // Storage cleanup API then pushes the new workspace, checks local/cloud/editor/
+ // undo references, and only removes objects that are no longer referenced.
+ return Promise.resolve().then(()=>api.cleanupRemovedMedia(removedReferences)).then(result=>{
+  const deleted=Math.max(0,Number(result&&result.deletedObjects)||0);
+  const retained=Math.max(0,Number(result&&result.skippedReferenced)||0);
+  if(deleted&&retained)showToast(`已释放 ${deleted} 个附件对象；另有 ${retained} 个仍被其他内容引用，已保留。`);
+  else if(deleted)showToast(`已释放 ${deleted} 个不再使用的附件对象。`);
+  else if(retained)showToast(`有 ${retained} 个移除的附件仍被其他内容引用，已安全保留。`);
+  return result||{deletedObjects:deleted,skippedReferenced:retained};
+ }).catch(error=>{
+  console.warn('[ZhixingWorkspace] Removed attachment cleanup deferred; use Settings → Storage cleanup after sync.',error);
+  showToast('知识卡片已保存，但云端附件清理暂未完成。请检查云同步后，在“设置与数据 → Storage 清理”中重试。');
+  return {deletedObjects:0,skippedReferenced:0,error};
+ });
+}
 function expireUndoEntry(id){
  const entry=pendingDeleteUndos.find(item=>item.id===id);
  if(!entry)return;
@@ -1605,7 +1631,7 @@ document.addEventListener('submit',function(e){
  if(type==='note-edit'){
   const note=state.notes.find(item=>item.id===form.dataset.id);if(!note){showToast('找不到这张知识卡片');return;}const title=val('title');if(!title){showToast('请填写知识卡片标题');return;}
   const editor=form.querySelector('[data-rich-editor]'),hidden=form.querySelector('textarea[name="content"]');const content=sanitizeKnowledgeHtml(editor?editor.innerHTML:(hidden?hidden.value:String(fd.get('content')||'')));if(!content.trim()){showToast('正文内容为空或格式无法识别，请检查编辑内容后重试。');editor?.focus();return;}
-  const previous={title:note.title,category:note.category,content:note.content,updatedAt:note.updatedAt};Object.assign(note,{title,category:val('category')||'未分类',content,updatedAt:new Date().toISOString()});if(!save()){Object.assign(note,previous);return;}ui.noteMode='view';ui.modal='knowledge-detail';renderApp();showToast('知识卡片已更新');return;
+  const previous={title:note.title,category:note.category,content:note.content,updatedAt:note.updatedAt};Object.assign(note,{title,category:val('category')||'未分类',content,updatedAt:new Date().toISOString()});if(!save()){Object.assign(note,previous);return;}ui.noteMode='view';ui.modal='knowledge-detail';renderApp();cleanupRemovedKnowledgeMedia(previous.content,note.content);showToast('知识卡片已更新');return;
  }
  if(type==='resource-edit'){
   const resource=state.resources.find(item=>item.id===form.dataset.id);if(!resource){showToast('找不到这条资源');return;}const url=safeUrl(val('url'));if(url==='#'){showToast('请输入以 http:// 或 https:// 开头的有效链接');return;}if(state.resources.some(item=>item.id!==resource.id&&safeUrl(item.url)===url)){showToast('另一条收藏已使用这个链接，请合并或更换链接');return;}

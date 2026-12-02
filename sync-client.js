@@ -240,11 +240,25 @@
     if (!match || !user || match[1].toLowerCase() !== String(user.id).toLowerCase()) return null;
     return match[1].toLowerCase() + '/' + match[2];
   }
+  async function waitForWorkspacePushSettlement(timeoutMs = 20000) {
+    const deadline = Date.now() + timeoutMs;
+    while (pushInFlight) {
+      if (Date.now() >= deadline) throw new Error('等待云同步完成超时；为避免误删，附件暂未清理。');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
   async function getStorageCleanupContext() {
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再清理 Storage。');
     if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API。');
     if (status.mode !== 'linked') throw new Error('请先完成云端首次迁移、恢复或冲突处理，并确保同步状态为“云端已连接”。');
-    if (dirty) await pushLocalNow();
+    // A local save can happen while an earlier revision is still uploading. Wait
+    // for that revision, then push the latest state before deciding an object is
+    // orphaned. Never delete against a stale cloud snapshot.
+    await waitForWorkspacePushSettlement();
+    if (dirty) {
+      await pushLocalNow();
+      await waitForWorkspacePushSettlement();
+    }
     if (status.mode !== 'linked' || dirty || pushInFlight) throw new Error('工作区尚未完成同步或存在冲突。为避免误删，请等待云同步完成后重新扫描。');
     const row = await fetchRow();
     if (!row) throw new Error('云端工作区不存在，已停止清理。');

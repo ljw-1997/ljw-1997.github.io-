@@ -11,6 +11,7 @@ node --test tests/*.test.cjs
 - v4 工作区 Schema、旧数据白名单归一化、学习地图遗留字段剔除和损坏数据恢复保护；
 - 资源收藏列表筛选、详情弹窗、编辑/保存/删除、外部链接和旧分类兼容；
 - 日常记录、资源收藏与知识卡片的创建、编辑、撤销和本地保存失败回滚；
+- 知识卡片保存后移除附件的引用差异检测、Supabase Storage 删除保护、同步中竞态等待与共享附件保留；
 - Supabase SQL、RLS、Realtime、账号隔离、revision compare-and-swap 与旧云端字段清理；
 - 私有 Storage Bucket、媒体上传/签名 URL、旧 Base64 媒体迁移、孤儿文件扫描和撤销期间附件引用保护；
 - 富文本格式白名单、下划线/删除线/高亮/字号/上下标组合、表格样式、缩进与列表对齐保存；
@@ -36,3 +37,11 @@ python3 tests/rich-editor-full-tool-matrix-chromium.py
 ```bash
 python3 tests/resource-library-chromium.py
 ```
+
+## 知识卡片附件清理 Chromium 测试
+
+```bash
+python3 tests/knowledge-note-attachment-cleanup-chromium.py
+```
+
+该测试验证：编辑知识卡片移除附件并保存后，清理调用发生在编辑器关闭之后；不再被工作区引用的对象进入删除候选，而另一张卡片仍在使用的共享附件会被保留。实际 Supabase Storage 删除还会由同步客户端复核本机、云端、撤销队列和活动编辑器引用。
