@@ -1,5 +1,4 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.4';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -38,48 +37,43 @@ function displayDate(value, opts={month:'short',day:'numeric'}){if(!value)return
 function stampDate(value){const d=new Date(value+'T12:00:00');return isNaN(d)?{day:'--',month:'--'}:{day:d.getDate(),month:`${d.getMonth()+1}月`}}
 function defaultState(){return {version:4,profileName:'朋友',records:[],resources:[],notes:[],resourceFilter:'全部'};}
 function isPlainObject(value){return Boolean(value&&typeof value==='object'&&!Array.isArray(value));}
-function canonicalRecordDomain(value){
- const domain=typeof value==='string'?value.trim():'';
- return ['工作','学习','生活'].includes(domain)?domain:'学习';
-}
-function migrateRecordDomains(candidate){
- if(!isPlainObject(candidate)||!Array.isArray(candidate.records))return candidate;
- // Always migrate on a detached copy before any strict validator can see legacy values.
- // This also tolerates values such as null, numbers, objects and whitespace-padded strings.
- return Object.assign(Object.create(Object.getPrototypeOf(candidate)),candidate,{records:candidate.records.map(record=>{
-  if(!isPlainObject(record))return record;
-  return Object.assign(Object.create(Object.getPrototypeOf(record)),record,{domain:canonicalRecordDomain(record.domain)});
- })});
-}
 function normalizeWorkspaceState(candidate,strict=false){
  if(!isPlainObject(candidate))throw new Error('工作区数据必须是 JSON 对象。');
- const migratedCandidate=migrateRecordDomains(candidate);
  if(strict&&window.EmbeddedWorkspaceSchema&&typeof window.EmbeddedWorkspaceSchema.validate==='function'){
-  const issues=window.EmbeddedWorkspaceSchema.validate(migratedCandidate);
+  // v4 migration rule: records created before the three-domain model (or with
+  // custom/unknown domain values) must be normalized before strict validation.
+  // The canonical fallback is 学习, matching the non-strict normalizer below.
+  // Validate a shallow copy so the caller's source object is never mutated.
+  const validationCandidate=Array.isArray(candidate.records)
+   ?Object.assign(Object.create(Object.getPrototypeOf(candidate)),candidate,{records:candidate.records.map(record=>{
+     if(!isPlainObject(record))return record;
+     return ['工作','学习','生活'].includes(record.domain)?record:Object.assign(Object.create(Object.getPrototypeOf(record)),record,{domain:'学习'});
+    })})
+   :candidate;
+  const issues=window.EmbeddedWorkspaceSchema.validate(validationCandidate);
   if(issues.length)throw new Error('工作区校验失败：'+issues.slice(0,5).join('；'));
  }
- const source=migratedCandidate;
  const base=defaultState();
- const cleanRecords=Array.isArray(source.records)?source.records.filter(isPlainObject).map(record=>({
+ const cleanRecords=Array.isArray(candidate.records)?candidate.records.filter(isPlainObject).map(record=>({
   id:String(record.id||uid('record')),title:String(record.title||'未命名记录'),date:/^\d{4}-\d{2}-\d{2}$/.test(String(record.date||''))?String(record.date):todayStr(),
-  minutes:Math.max(0,Math.min(1440,Number(record.minutes)||0)),domain:canonicalRecordDomain(record.domain),
+  minutes:Math.max(0,Math.min(1440,Number(record.minutes)||0)),domain:['工作','学习','生活'].includes(record.domain)?record.domain:'学习',
   category:String(record.category||''),content:String(record.content||''),next:String(record.next||''),
   ...(record.createdAt?{createdAt:String(record.createdAt)}:{}),...(record.updatedAt?{updatedAt:String(record.updatedAt)}:{})
  })) : [];
- const cleanResources=Array.isArray(source.resources)?source.resources.filter(isPlainObject).map(resource=>({
+ const cleanResources=Array.isArray(candidate.resources)?candidate.resources.filter(isPlainObject).map(resource=>({
   id:String(resource.id||uid('resource')),title:String(resource.title||'未命名资源'),url:String(resource.url||''),
   category:String(resource.category||'自定义'),tag:String(resource.tag||''),desc:String(resource.desc||''),
   ...(resource.createdAt?{createdAt:String(resource.createdAt)}:{}),...(resource.updatedAt?{updatedAt:String(resource.updatedAt)}:{}),
   ...(resource.custom?{custom:true}:{})
  })) : base.resources;
- const cleanNotes=Array.isArray(source.notes)?source.notes.filter(isPlainObject).map(note=>({
+ const cleanNotes=Array.isArray(candidate.notes)?candidate.notes.filter(isPlainObject).map(note=>({
   id:String(note.id||uid('note')),title:String(note.title||'未命名知识卡片'),category:String(note.category||'未分类'),content:String(note.content||''),
   ...(note.createdAt?{createdAt:String(note.createdAt)}:{}),...(note.updatedAt?{updatedAt:String(note.updatedAt)}:{}),
   ...(note.custom?{custom:true}:{})
  })) : [];
- return {version:4,profileName:typeof source.profileName==='string'?source.profileName.slice(0,60):base.profileName,
+ return {version:4,profileName:typeof candidate.profileName==='string'?candidate.profileName.slice(0,60):base.profileName,
   records:cleanRecords,resources:cleanResources,notes:cleanNotes,
-  resourceFilter:typeof source.resourceFilter==='string'?source.resourceFilter:'全部'};
+  resourceFilter:typeof candidate.resourceFilter==='string'?candidate.resourceFilter:'全部'};
 }
 let workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};
 function loadState(){
@@ -993,7 +987,7 @@ function renderSettings(){
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>可随时导出 JSON 备份；启用云同步后，也会保存到账号云端工作区。</p><div class="setting-actions"><button class="btn primary" data-action="export-data">${icon('download',15)} 导出工作区 JSON</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入备份 JSON</label><input id="import-file" type="file" accept="application/json,.json" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>导入数据会替换当前本机工作区。云端与本机同时修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}<details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.4</h3><p class="sub">当前运行版本：<strong>V21.0.4</strong>（领域字段自动迁移与缓存版本隔离）</p><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
+ <section class="setting-card" style="margin-top:17px"><h3>发布说明</h3><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];

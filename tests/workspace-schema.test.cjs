@@ -38,11 +38,11 @@ test('rejects calendar-invalid dates even when their format looks correct', () =
   assert.ok(issues.some(message => message.includes('records[0].date')));
 });
 
-test('allows legacy record domains through schema gate so app migration can canonicalize them', () => {
+test('restricts the record domain to work, study or life', () => {
   const issues = schema.validate(validWorkspace({
-    records: [{ id: 'r1', title: 'legacy domain', date: '2026-11-23', domain: '课程' }],
+    records: [{ id: 'r1', title: 'bad domain', date: '2026-11-23', domain: '课程' }],
   }));
-  assert.deepEqual(issues, []);
+  assert.ok(issues.some(message => message.includes('records[0].domain')));
 });
 
 test('rejects non-HTTP resource URLs', () => {
@@ -89,9 +89,9 @@ test('unwraps valid backup envelopes and rejects an invalid state payload', () =
 });
 
 
-test('schema permits legacy domain values while retaining strict validation for other record fields', () => {
+test('schema validation remains strict for unknown domains; app normalizer owns the migration fallback', () => {
   const issues = schema.validate(validWorkspace({
-    records: [{ id: 'r1', title: 'legacy', date: '2026-11-23', domain: { old: true } }],
+    records: [{ id: 'r1', title: 'legacy', date: '2026-11-23', domain: '个人' }],
   }));
-  assert.deepEqual(issues, []);
+  assert.ok(issues.some(message => message.includes('records[0].domain')));
 });
