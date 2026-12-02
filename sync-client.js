@@ -405,7 +405,8 @@
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   }
-  async function getStorageCleanupContext() {
+  async function getStorageCleanupContext(options) {
+    const protectQueued = !options || options.protectQueued !== false;
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再清理 Storage。');
     if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API。');
     if (status.mode !== 'linked') throw new Error('请先完成云端首次迁移、恢复或冲突处理，并确保同步状态为“云端已连接”。');
@@ -425,6 +426,23 @@
     const referencedPaths = collectStorageMediaReferences(localState);
     collectStorageMediaReferences(row.state, referencedPaths);
     const queuedPaths = new Set();
+    const queuedItemsByPath = new Map();
+    const now = Date.now();
+    const rememberQueuedItem = item => {
+      if (!item || typeof item.path !== 'string' || !item.path.startsWith(String(user.id).toLowerCase() + '/')) return;
+      const path = item.path;
+      const previous = queuedItemsByPath.get(path);
+      const currentDeleteAfter = Number(item.deleteAfter) || 0;
+      const previousDeleteAfter = previous ? Number(previous.deleteAfter) || 0 : 0;
+      const preferred = !previous || currentDeleteAfter >= previousDeleteAfter ? item : previous;
+      queuedItemsByPath.set(path, {
+        path,
+        scheduledAt: preferred.scheduledAt || item.scheduledAt || new Date().toISOString(),
+        deleteAfter: Math.max(currentDeleteAfter, previousDeleteAfter)
+      });
+      queuedPaths.add(path);
+      if (protectQueued && Math.max(currentDeleteAfter, previousDeleteAfter) > now) referencedPaths.add(path);
+    };
     // Attachments retained by active Undo snapshots are still live data; a manual
     // scan must not remove them while the user can still restore the deleted item.
     const appAdapter = app();
@@ -448,23 +466,23 @@
         });
       }
     }
-    // Quarantined objects are protected from the manual orphan-cleanup screen
-    // until their grace period expires. Once due, processPendingMediaDeletion
-    // performs a fresh reference check and may delete them.
-    readMediaGcQueue().filter(item => String(item.userId || '').toLowerCase() === String(user.id).toLowerCase() && Number(item.deleteAfter) > Date.now()).forEach(item => {
+    // Queue membership is tracked separately from live references. Unexpired
+    // items remain protected during the grace period; an explicit immediate
+    // delete call can opt out of that protection but never skips live-reference
+    // checks from the current local/cloud workspace, Undo snapshots or editor.
+    readMediaGcQueue().filter(item => String(item.userId || '').toLowerCase() === String(user.id).toLowerCase()).forEach(item => {
       const path = typeof item.path === 'string' && item.path.startsWith(String(user.id).toLowerCase() + '/') ? item.path : mediaReferenceToOwnedPath(item.reference);
-      if (path) { queuedPaths.add(path); referencedPaths.add(path); }
+      if (path) rememberQueuedItem({ path, scheduledAt: item.scheduledAt, deleteAfter: item.deleteAfter });
     });
     try {
-      const { data: queued } = await client.from('knowledge_media_gc_queue')
-        .select('object_path,delete_after').eq('user_id', user.id).gt('delete_after', new Date().toISOString()).limit(5000);
+      const { data: queued, error } = await client.from('knowledge_media_gc_queue')
+        .select('object_path,scheduled_at,delete_after').eq('user_id', user.id).limit(5000);
+      if (error) throw error;
       (Array.isArray(queued) ? queued : []).forEach(item => {
-        if (typeof item.object_path === 'string' && item.object_path.startsWith(String(user.id).toLowerCase() + '/')) {
-          queuedPaths.add(item.object_path); referencedPaths.add(item.object_path);
-        }
+        if (typeof item.object_path === 'string') rememberQueuedItem({ path: item.object_path, scheduledAt: item.scheduled_at, deleteAfter: Date.parse(item.delete_after || '') });
       });
     } catch (_) { /* Older projects can use the local fallback queue until SQL is applied. */ }
-    return { row, referencedPaths, queuedPaths };
+    return { row, referencedPaths, queuedPaths, queuedItems: Array.from(queuedItemsByPath.values()) };
   }
   async function listStorageObjectsRecursive(folderPath, output = [], depth = 0) {
     if (depth > 8) throw new Error('Storage 文件夹嵌套层级异常，已停止扫描。');
@@ -511,12 +529,13 @@
     return removed;
   }
   async function scanStorageCleanup() {
-    const { referencedPaths, queuedPaths } = await getStorageCleanupContext();
+    const { referencedPaths, queuedPaths, queuedItems } = await getStorageCleanupContext();
     const objects = await listStorageObjectsRecursive(String(user.id).toLowerCase());
     const byPath = new Map(objects.map(object => [object.path, object]));
     const queued = objects.filter(object => queuedPaths.has(object.path));
-    const orphaned = objects.filter(object => !referencedPaths.has(object.path));
+    const orphaned = objects.filter(object => !referencedPaths.has(object.path) && !queuedPaths.has(object.path));
     const referenced = objects.filter(object => referencedPaths.has(object.path) && !queuedPaths.has(object.path));
+    const queuedDetails = queuedItems.filter(item => byPath.has(item.path)).map(item => ({ ...item, size: byPath.get(item.path).size, name: item.path.split('/').pop() })).sort((a, b) => Number(a.deleteAfter || 0) - Number(b.deleteAfter || 0));
     return {
       userId: user.id,
       totalObjects: objects.length,
@@ -529,8 +548,71 @@
       orphanBytes: orphaned.reduce((sum, object) => sum + object.size, 0),
       orphanPaths: orphaned.map(object => object.path),
       queuedPaths: queued.map(object => object.path),
+      queuedItems: queuedDetails,
       scannedAt: new Date().toISOString()
     };
+  }
+  async function deleteQueuedMediaImmediately(paths) {
+    if (!Array.isArray(paths) || !paths.length) throw new Error('请选择回收队列中的附件。');
+    if (!client || !user || status.mode !== 'linked') throw new Error('请先登录并完成云端同步，再立即删除附件。');
+    const ownerPrefix = String(user.id).toLowerCase() + '/';
+    const requested = Array.from(new Set(paths.filter(path => typeof path === 'string' && path.startsWith(ownerPrefix) && !path.includes('..'))));
+    if (!requested.length) throw new Error('没有可处理的本账号附件路径。');
+    if (requested.length > 100) throw new Error('单次最多立即删除 100 个回收队列附件，请分批操作。');
+
+    // Prove every requested path is actually in this account's delayed queue.
+    const localQueued = new Set(readMediaGcQueue()
+      .filter(item => String(item.userId || '').toLowerCase() === String(user.id).toLowerCase())
+      .map(item => item.path));
+    let dbQueued = new Set();
+    let durableQueueAvailable = true;
+    try {
+      const { data, error } = await client.from('knowledge_media_gc_queue')
+        .select('object_path').eq('user_id', user.id).in('object_path', requested);
+      if (error) throw error;
+      dbQueued = new Set((Array.isArray(data) ? data : []).map(item => item.object_path));
+    } catch (error) {
+      const onlyLocalQueue = requested.every(path => localQueued.has(path));
+      if (!onlyLocalQueue || !isMediaGcQueueUnavailableError(error)) throw new Error('无法验证 Supabase 回收队列；请检查队列表、RLS 与 storage-media.sql 后重试。');
+      durableQueueAvailable = false;
+      console.warn('[EmbeddedSync] Immediate media deletion is using the local-only fallback queue because the durable queue table is not installed.', error);
+    }
+    const queuedRequested = requested.filter(path => localQueued.has(path) || dbQueued.has(path));
+    if (queuedRequested.length !== requested.length) throw new Error('部分附件已不在回收队列中，请重新扫描后再操作。');
+
+    // First fresh check, then a second full check immediately before Storage
+    // removal. This skips the 24-hour delay, not ownership/live-reference safety.
+    const firstContext = await getStorageCleanupContext({ protectQueued: false });
+    const firstEligible = queuedRequested.filter(path => firstContext.queuedPaths.has(path) && !firstContext.referencedPaths.has(path));
+    const finalContext = await getStorageCleanupContext({ protectQueued: false });
+    const safePaths = firstEligible.filter(path => finalContext.queuedPaths.has(path) && !finalContext.referencedPaths.has(path));
+    const protectedPaths = queuedRequested.filter(path => !safePaths.includes(path));
+    const objectList = await listStorageObjectsRecursive(ownerPrefix.slice(0, -1));
+    const sizeByPath = new Map(objectList.map(object => [object.path, object.size]));
+
+    // removeOwnedStoragePaths enforces owner-prefix checks and evicts signed URL caches.
+    const deletedObjects = safePaths.length ? await removeOwnedStoragePaths(safePaths) : 0;
+    const deletedBytes = safePaths.reduce((sum, path) => sum + (sizeByPath.get(path) || 0), 0);
+
+    // Once the user explicitly requests immediate action, referenced objects are
+    // unqueued rather than left to a future automatic delete. They are preserved.
+    if (durableQueueAvailable) {
+      try {
+        for (let offset = 0; offset < queuedRequested.length; offset += 100) {
+          const batch = queuedRequested.slice(offset, offset + 100);
+          const { error } = await client.from('knowledge_media_gc_queue').delete().eq('user_id', user.id).in('object_path', batch);
+          if (error) throw error;
+        }
+      } catch (error) {
+        if (!isMediaGcQueueUnavailableError(error)) throw new Error('Storage 对象已按安全检查处理，但无法移除 Supabase 回收队列记录；本机队列已保留，请稍后重试清理队列。' + String(error.message || error));
+        durableQueueAvailable = false;
+      }
+    }
+    const completed = new Set(queuedRequested);
+    const localQueue = readMediaGcQueue();
+    const remainingLocal = localQueue.filter(item => !(String(item.userId || '').toLowerCase() === String(user.id).toLowerCase() && completed.has(item.path)));
+    if (!writeMediaGcQueue(remainingLocal)) throw new Error('Storage 对象处理完成，但无法更新本机回收队列；刷新后会再次核对。');
+    return { deletedObjects, deletedBytes, protectedObjects: protectedPaths.length, protectedPaths, dequeuedObjects: queuedRequested.length };
   }
   async function cleanupOrphanedStorage() {
     const report = await scanStorageCleanup();
@@ -542,6 +624,11 @@
     const scheduledBytes = scheduledPaths.reduce((sum, path) => sum + (sizeByPath.get(path) || 0), 0);
     const remaining = await scanStorageCleanup();
     return { ...remaining, scheduledObjects: queued.scheduledObjects || 0, scheduledBytes, deletedObjects: 0, deletedBytes: 0 };
+  }
+  function isMediaGcQueueUnavailableError(error) {
+    const code = String(error && error.code || '').toUpperCase();
+    const message = String(error && error.message || error || '');
+    return ['42P01', 'PGRST204', 'PGRST205'].includes(code) || /could not find the table[^\n]*knowledge_media_gc_queue|knowledge_media_gc_queue[^\n]*(?:does not exist|not found|schema cache)/i.test(message);
   }
   function readMediaGcQueue() {
     try { const value = JSON.parse(localGet(MEDIA_GC_KEY) || '[]'); return Array.isArray(value) ? value : []; }
@@ -1344,6 +1431,7 @@
     },
     scanStorageCleanup,
     cleanupOrphanedStorage,
+    deleteQueuedMediaImmediately,
     cleanupRemovedMedia,
     onLocalSave,
     reinitialise: initialiseFromConfig
