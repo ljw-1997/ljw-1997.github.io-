@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.2.0';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.4';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -202,7 +202,6 @@ let modalClosing=false;
 let lastRenderedPage=null;
 let pageEnterTimer=null;
 function finishModalClose(root=document.getElementById('modal-root')){
- window.RichEditor?.destroyAll?.(root||document);
  if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}
  modalClosing=false;
  if(root){root.innerHTML='';root.classList.remove('is-closing');}
@@ -262,7 +261,7 @@ function normalizeModalChrome(root){
   if(footer.childElementCount)modal.append(footer);
   // Every modal that contains the shared rich-text editor uses the same
   // reference dimensions and ribbon layout, independent of its entry point.
-  const hasRichEditor=Boolean(modal.querySelector('.rich-editor-shell [data-tiptap-mount], [data-tiptap-mount]'));
+  const hasRichEditor=Boolean(modal.querySelector('.rich-editor-shell [data-rich-editor], [data-rich-editor]'));
   modal.classList.toggle('modal-rich-editor',hasRichEditor);
   if(hasRichEditor){
    modal.dataset.editorLayout='reference-v1';
@@ -297,7 +296,7 @@ function renderApp(){
   const date=document.getElementById('top-date');if(date)date.textContent='本地数据保护';
   const avatar=document.getElementById('avatar-initial');if(avatar)avatar.textContent='!';
   const modalRoot=document.getElementById('modal-root');if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}
-  modalClosing=false;modalReturnFocus=null;if(modalRoot){window.RichEditor?.destroyAll?.(modalRoot);modalRoot.innerHTML='';modalRoot.classList.remove('is-closing');}
+  modalClosing=false;modalReturnFocus=null;if(modalRoot){modalRoot.innerHTML='';modalRoot.classList.remove('is-closing');}
   document.body.classList.remove('modal-open');stopUsageMonitor();return;
  }
  const main=document.getElementById('main');const pageChanged=lastRenderedPage!==ui.page;lastRenderedPage=ui.page;
@@ -311,9 +310,9 @@ function renderApp(){
  if(pageChanged)pageEnterTimer=setTimeout(()=>{if(main&&main.classList.contains('is-page-entering'))main.classList.remove('is-page-entering');pageEnterTimer=null;},430);
  if(ui.page==='settings')startUsageMonitor();else stopUsageMonitor();
  const modalRoot=document.getElementById('modal-root');const hadModal=Boolean(modalRoot.querySelector('[role="dialog"]'));
- if(ui.modal){if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}modalClosing=false;modalRoot.classList.remove('is-closing');if(!hadModal)modalReturnFocus=document.activeElement;window.RichEditor?.destroyAll?.(modalRoot);modalRoot.innerHTML=renderModal();normalizeModalChrome(modalRoot);const pendingEditorHost=modalRoot.querySelector('[data-tiptap-mount]');if(pendingEditorHost){const pendingForm=pendingEditorHost.closest('form');Array.from(pendingForm?.elements||[]).filter(control=>control.matches?.('button[type="submit"],input[type="submit"]')).forEach(control=>{if(!window.RichEditor?.get?.(pendingEditorHost)){control.disabled=true;control.dataset.tiptapLoadingDisabled='1';}});}window.RichEditor?.mountAll?.(modalRoot);const dialog=modalRoot.querySelector('[role="dialog"]');if(dialog){document.body.classList.add('modal-open');dialog.setAttribute('tabindex','-1');const target=dialog.querySelector('input:not([type="hidden"]):not([data-avoid-modal-autofocus]),textarea,select,[contenteditable="true"]')||dialog.querySelector('button:not([disabled])')||dialog;requestAnimationFrame(()=>{if(dialog.isConnected&&!modalClosing)target.focus({preventScroll:true});});}else document.body.classList.remove('modal-open');}
+ if(ui.modal){if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}modalClosing=false;modalRoot.classList.remove('is-closing');if(!hadModal)modalReturnFocus=document.activeElement;modalRoot.innerHTML=renderModal();normalizeModalChrome(modalRoot);const dialog=modalRoot.querySelector('[role="dialog"]');if(dialog){document.body.classList.add('modal-open');dialog.setAttribute('tabindex','-1');const target=dialog.querySelector('input:not([type="hidden"]):not([data-avoid-modal-autofocus]),textarea,select,[contenteditable="true"]')||dialog.querySelector('button:not([disabled])')||dialog;requestAnimationFrame(()=>{if(dialog.isConnected&&!modalClosing)target.focus({preventScroll:true});});}else document.body.classList.remove('modal-open');}
  else if(hadModal){if(!modalClosing){modalClosing=true;modalRoot.classList.add('is-closing');const backdrop=modalRoot.querySelector('.modal-backdrop'),dialog=modalRoot.querySelector('[role="dialog"]');backdrop?.classList.add('is-closing');if(dialog){dialog.classList.add('is-closing');dialog.setAttribute('aria-hidden','true');if('inert' in dialog)dialog.inert=true;}const reducedMotion=Boolean(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);const closeDelay=reducedMotion?0:190;if(closeDelay===0)finishModalClose(modalRoot);else modalCloseTimer=setTimeout(()=>finishModalClose(modalRoot),closeDelay);}}
- else{if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}modalClosing=false;modalRoot.classList.remove('is-closing');window.RichEditor?.destroyAll?.(modalRoot);modalRoot.innerHTML='';document.body.classList.remove('modal-open');}
+ else{if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}modalClosing=false;modalRoot.classList.remove('is-closing');modalRoot.innerHTML='';document.body.classList.remove('modal-open');}
  setMobileNav(false,false);
 }
 function renderDashboard(){
@@ -435,7 +434,6 @@ function sanitizeKnowledgeHtml(source){
  const cleanStyle=(node,tag)=>{
   const result=[];const style=node.style;
   const align=(node.getAttribute('align')||style.textAlign||'').toLowerCase();if(['left','center','right','justify'].includes(align))result.push('text-align:'+align);
-  if(['P','H1','H2','H3','H4','H5','H6'].includes(tag)){const margin=style.marginLeft||'';if(/^\d{1,3}px$/.test(margin)&&parseInt(margin,10)<=144)result.push('margin-left:'+margin);}
   const fam=normalizeFamily(style.fontFamily);if(fam)result.push('font-family:'+fam);
   const size=style.fontSize||'';if(/^\d{1,2}(?:\.\d{1,3})?(?:px|pt|em|rem)$/.test(size)&&parseFloat(size)>=8&&parseFloat(size)<=48)result.push('font-size:'+size);
   const foreground=safeCssColor(style.color);if(foreground)result.push('color:'+foreground);
@@ -474,7 +472,6 @@ function sanitizeKnowledgeHtml(source){
    const padding=style.padding||'';if(/^\d{1,2}px$/.test(padding)&&parseInt(padding,10)<=24)result.push('padding:'+padding);
    const vertical=(style.verticalAlign||'').toLowerCase();if(['top','middle','bottom'].includes(vertical))result.push('vertical-align:'+vertical);
    const bg=safeCssColor(style.backgroundColor);if(bg)result.push('background-color:'+bg);
-   const width=style.width||'';if(/^(?:\d{1,4}(?:\.\d+)?px|\d{1,3}(?:\.\d+)?%)$/.test(width))result.push('width:'+width);
    const minWidth=style.minWidth||'';if(/^\d{1,3}px$/.test(minWidth)&&parseInt(minWidth,10)>=20&&parseInt(minWidth,10)<=400)result.push('min-width:'+minWidth);
    const borderColor=safeCssColor(style.borderColor);if(borderColor)result.push('border-color:'+borderColor);
    const borderWidth=style.borderWidth||'';if(/^\d{1,2}px$/.test(borderWidth)&&parseInt(borderWidth,10)<=4)result.push('border-width:'+borderWidth);
@@ -509,13 +506,6 @@ function sanitizeKnowledgeHtml(source){
    if(tag==='TABLE')attrs.class='rich-content-table';
    if(tag==='TH'||tag==='TD'){
     for(const key of ['colspan','rowspan']){const n=Number(child.getAttribute(key));if(Number.isInteger(n)&&n>=1&&n<=20)attrs[key]=String(n);}
-    // ProseMirror tables use data-colwidth plus inline width styles to persist
-    // resizable column widths. Preserve only bounded positive pixel values.
-    const rawColumnWidths=child.getAttribute('data-colwidth')||child.getAttribute('colwidth')||'';
-    if(rawColumnWidths){
-     const widths=rawColumnWidths.split(',').map(value=>Number(value.trim()));
-     if(widths.length>=1&&widths.length<=20&&widths.every(value=>Number.isInteger(value)&&value>=24&&value<=1600))attrs['data-colwidth']=widths.join(',');
-    }
     if(tag==='TH'){const scope=(child.getAttribute('scope')||'').toLowerCase();if(['row','col','rowgroup','colgroup'].includes(scope))attrs.scope=scope;}
    }
    if(tag==='SPAN'&&!child.classList.contains('rich-font-size-fixed')){
@@ -652,6 +642,43 @@ function sanitizeKnowledgeHtml(source){
  clean(doc.body);normalizeInlineMarkup(doc.body);normalizeScriptFontSizes(doc.body);return doc.body.innerHTML;
 }
 function knowledgeEditorHtml(content){const source=String(content||'');if(!source.trim())return '';if(isRichKnowledgeHtml(source))return sanitizeKnowledgeHtml(source);const rendered=renderPlainKnowledgeText(source);return rendered.replace(/^<div class="knowledge-plain-content">/,'').replace(/<\/div>$/,'');}
+function richHtmlPlainText(value){if(typeof DOMParser==='undefined')return String(value||'').replace(/<[^>]*>/g,' ').trim();const doc=new DOMParser().parseFromString(String(value||''),'text/html');return (doc.body.textContent||'').replace(/\u00a0/g,' ').replace(/\s+/g,' ').trim();}
+function replaceSelectionWithHtml(editor,html){restoreRichEditorSelection(editor);const before=editor.innerHTML;let inserted=false;try{document.execCommand('insertHTML',false,html);inserted=editor.innerHTML!==before;}catch(_){}if(!inserted){const sel=window.getSelection();if(sel&&sel.rangeCount&&editor.contains(sel.anchorNode)){const range=sel.getRangeAt(0);range.deleteContents();const holder=document.createElement('template');holder.innerHTML=html;const frag=holder.content;const last=frag.lastChild;range.insertNode(frag);if(last){range.setStartAfter(last);range.collapse(true);sel.removeAllRanges();sel.addRange(range);}}else editor.insertAdjacentHTML('beforeend',html);}updateRichEditorHidden(editor);editor.dispatchEvent(new Event('input',{bubbles:true}));}
+function replaceSelectionWithBlockHtml(editor,html){
+ restoreRichEditorSelection(editor);
+ const selection=window.getSelection();
+ if(!selection||!selection.rangeCount||!editor.contains(selection.anchorNode)){replaceSelectionWithHtml(editor,html);return;}
+ const range=selection.getRangeAt(0);
+ let node=range.commonAncestorContainer;node=node&&node.nodeType===1?node:node&&node.parentElement;
+ let container=null;
+ while(node&&node!==editor){
+  if(node.tagName==='LI'){container=node.parentElement&&['UL','OL'].includes(node.parentElement.tagName)?node.parentElement:node;break;}
+  if(['P','H1','H2','H3','H4','H5','H6','PRE','BLOCKQUOTE','TABLE'].includes(node.tagName)){container=node;break;}
+  node=node.parentElement;
+ }
+ if(!container||!container.contains(range.startContainer)||!container.contains(range.endContainer)){replaceSelectionWithHtml(editor,html);return;}
+ const beforeRange=document.createRange();beforeRange.selectNodeContents(container);beforeRange.setEnd(range.startContainer,range.startOffset);
+ const afterRange=document.createRange();afterRange.selectNodeContents(container);afterRange.setStart(range.endContainer,range.endOffset);
+ const beforeContent=beforeRange.cloneContents(),afterContent=afterRange.cloneContents();
+ const beforeWrapper=beforeContent.childNodes.length?container.cloneNode(false):null;
+ const afterWrapper=afterContent.childNodes.length?container.cloneNode(false):null;
+ if(beforeWrapper)beforeWrapper.append(beforeContent);
+ if(afterWrapper)afterWrapper.append(afterContent);
+ const template=document.createElement('template');template.innerHTML=html;
+ const insertedNodes=Array.from(template.content.childNodes);
+ if(!insertedNodes.length){replaceSelectionWithHtml(editor,html);return;}
+ const parent=container.parentNode;if(!parent){replaceSelectionWithHtml(editor,html);return;}
+ const replacement=document.createDocumentFragment();
+ if(beforeWrapper)replacement.appendChild(beforeWrapper);
+ replacement.appendChild(template.content);
+ if(afterWrapper)replacement.appendChild(afterWrapper);
+ parent.replaceChild(replacement,container);
+ const caret=document.createRange();
+ if(afterWrapper){caret.setStart(afterWrapper,0);caret.collapse(true);}
+ else if(insertedNodes.length){const last=insertedNodes[insertedNodes.length-1];caret.setStartAfter(last);caret.collapse(true);}
+ selection.removeAllRanges();selection.addRange(caret);
+ updateRichEditorHidden(editor);editor.dispatchEvent(new Event('input',{bubbles:true}));
+}
 function closeMediaLightbox(root=document.getElementById('rich-media-lightbox')){
  if(!root||!root.isConnected||root.classList.contains('is-closing'))return;
  root.classList.add('is-closing');root.setAttribute('aria-hidden','true');
@@ -704,10 +731,7 @@ function finishRichUploadProgress(wrap,phase,fileName,detail){
  if(wrap&&panel)wrap._richUploadHideTimer=setTimeout(()=>{if(panel.dataset.state===phase)panel.hidden=true;wrap._richUploadHideTimer=null;},phase==='error'?5200:2400);
 }
 function insertRichMediaFile(input,file){
- const wrap=input.closest('.rich-editor-shell');
- const host=wrap?.querySelector('[data-tiptap-mount]');
- const editorApi=window.RichEditor;
- if(!host||!editorApi?.get?.(host)||!file)return;
+ const wrap=input.closest('.rich-editor-shell');const editor=wrap?.querySelector('[data-rich-editor]');if(!editor||!file)return;
  const kind=input.dataset.richFileInput;input.value='';
  const detectedMime=String(file.type||'').toLowerCase().split(';')[0].trim();
  const mime=kind==='image'?detectedMime:richAttachmentMime(file);
@@ -716,69 +740,87 @@ function insertRichMediaFile(input,file){
  if(kind==='image'&&!rasterMimes.has(mime)){showToast('请选择 PNG、JPEG、GIF、WebP、AVIF 或 BMP 图片；SVG 等主动内容不作为图片内嵌。');return;}
  if(kind!=='image'&&!attachmentMimes.has(mime)){showToast('该文件类型不支持内嵌。支持 PDF、文本/CSV/Markdown、JSON、ZIP、Office 文档和常见位图；HTML、SVG 与脚本文件请勿作为附件插入。');return;}
  setRichUploadProgress(wrap,'uploading',0,file.name||'未命名文件','准备上传');
- const insertAttachment=(mediaRef,message)=>{
-  editorApi.insertAttachment(host,{href:mediaRef,download:file.name||'附件',title:`下载附件：${file.name||'附件'}`,label:file.name||'附件'});
-  finishRichUploadProgress(wrap,'success',file.name||'附件',message||'已插入正文');
-  showToast(mediaRef.startsWith('supabase-storage://')?'附件已上传并插入 Supabase Storage；数据库仅保存对象引用。':'附件已插入本机工作区；登录云同步后会自动迁移到 Supabase Storage。');
- };
- const insertImage=(mediaRef,previewUrl,releasePreview)=>{
+ const insertReference=(mediaRef,previewUrl,releasePreview)=>{
+  if(kind!=='image'){replaceSelectionWithHtml(editor,richAttachmentHtml(mediaRef,file));rememberRichEditorSelection();finishRichUploadProgress(wrap,'success',file.name||'附件','上传完成，已插入正文');showToast('附件已上传并插入 Supabase Storage；数据库仅保存对象引用。');return;}
   const preview=new Image();
-  preview.onerror=()=>{
-   if(releasePreview)URL.revokeObjectURL(previewUrl);
-   insertAttachment(mediaRef,'图片预览暂不可用，已作为附件插入');
-   showToast('当前浏览器无法直接预览该图片格式，已将文件作为附件插入，可下载后用本地应用打开。');
-  };
-  preview.onload=()=>{
-   const naturalW=preview.naturalWidth||480,naturalH=preview.naturalHeight||320;
-   const width=Math.max(100,Math.min(640,naturalW));
-   const height=Math.max(70,Math.round(width*naturalH/naturalW));
-   try{
-    editorApi.insertImage(host,{src:mediaRef,alt:file.name||'插入图片',title:file.name||'插入图片',width,height});
-    finishRichUploadProgress(wrap,'success',file.name||'图片','图片已上传并插入正文');
-    showToast(mediaRef.startsWith('supabase-storage://')?'图片已上传 Supabase Storage 并插入；可拖动右下角手柄调整尺寸，点击图片放大。':'图片已插入本机工作区；可拖动右下角手柄调整尺寸，点击图片放大。');
-   }catch(error){finishRichUploadProgress(wrap,'error',file.name||'图片','插入失败');showToast('图片已读取，但插入编辑器失败：'+String(error?.message||error));}
-   finally{if(releasePreview)URL.revokeObjectURL(previewUrl);}
-  };
+  preview.onerror=()=>{if(releasePreview)URL.revokeObjectURL(previewUrl);replaceSelectionWithHtml(editor,richAttachmentHtml(mediaRef,file));rememberRichEditorSelection();finishRichUploadProgress(wrap,'success',file.name||'图片','图片已上传，已作为附件插入');showToast('当前浏览器无法直接预览该图片格式，已将 Storage 文件作为附件插入，可下载后用本地应用打开。');};
+  preview.onload=()=>{const naturalW=preview.naturalWidth||480,naturalH=preview.naturalHeight||320;const width=Math.max(100,Math.min(640,naturalW));const height=Math.max(70,Math.round(width*naturalH/naturalW));const safeName=esc(file.name||'插入图片');const html=`<span class="rich-image-frame" contenteditable="false" style="display:inline-block;width:${width}px;height:${height}px;max-width:100%;resize:both;overflow:hidden;vertical-align:middle;box-sizing:border-box"><img src="${esc(mediaRef)}" alt="${safeName}" title="${safeName}" style="width:100%;height:100%;object-fit:contain;display:block;max-width:100%"></span>`;replaceSelectionWithHtml(editor,html);rememberRichEditorSelection();if(releasePreview)URL.revokeObjectURL(previewUrl);finishRichUploadProgress(wrap,'success',file.name||'图片','图片已上传并插入正文');showToast(mediaRef.startsWith('supabase-storage://')?'图片已上传 Supabase Storage 并插入；可拖动右下角手柄调整尺寸，点击图片放大。':'图片已插入；可拖动右下角手柄调整尺寸，点击图片放大。');};
   preview.src=previewUrl;
  };
  const syncApi=window.EmbeddedSync;const syncStatus=syncApi&&typeof syncApi.getStatus==='function'?syncApi.getStatus():null;
+ // When signed in, upload the binary directly to the private Storage bucket. Never
+ // fall back to a Base64 workspace write on a Storage failure.
  if(syncStatus&&syncStatus.user&&syncApi&&typeof syncApi.uploadMediaFile==='function'){
   input.disabled=true;
   syncApi.uploadMediaFile(file,mime,{onProgress:progress=>setRichUploadProgress(wrap,'uploading',progress,file.name||'附件','正在上传到云端')}).then(storageRef=>{
    setRichUploadProgress(wrap,'uploading',100,file.name||'附件','上传完成，正在插入正文');
-   if(kind==='image'){const previewUrl=URL.createObjectURL(file);insertImage(storageRef,previewUrl,true);}
-   else insertAttachment(storageRef,'上传完成，已插入正文');
+   if(kind==='image'){const previewUrl=URL.createObjectURL(file);insertReference(storageRef,previewUrl,true);}
+   else insertReference(storageRef,'',false);
   }).catch(error=>{finishRichUploadProgress(wrap,'error',file.name||'附件','上传失败，请检查网络或稍后重试');showToast('Supabase Storage 上传失败，附件未插入：'+String(error&&error.message||error||'请检查 Storage Bucket 与 RLS 策略。'));}).finally(()=>{input.disabled=false;});
   return;
  }
- const reader=new FileReader();
- reader.onerror=()=>{finishRichUploadProgress(wrap,'error',file.name||'文件','读取失败，请重新选择文件');showToast('读取文件失败，请重试。');};
- reader.onprogress=e=>{if(e.lengthComputable)setRichUploadProgress(wrap,'uploading',e.total?e.loaded/e.total*100:null,file.name||'文件','正在读取到本机');};
- reader.onload=()=>{
-  const rawDataUrl=String(reader.result||'');
-  if(!rawDataUrl.startsWith('data:')){finishRichUploadProgress(wrap,'error',file.name||'文件','文件读取失败');showToast('文件格式读取失败。');return;}
-  const dataUrl=kind==='image'?rawDataUrl:normalizeRichDataUrlMime(rawDataUrl,mime);
-  if(kind==='image')insertImage(dataUrl,dataUrl,false);
-  else insertAttachment(dataUrl,'已保存在当前浏览器');
- };
- reader.readAsDataURL(file);
+ // Offline/local-first mode remains available. These legacy Data URLs are migrated
+ // to Storage before any workspace state is written to Supabase.
+ const reader=new FileReader();reader.onerror=()=>{finishRichUploadProgress(wrap,'error',file.name||'文件','读取失败，请重新选择文件');showToast('读取文件失败，请重试。');};reader.onprogress=e=>{if(e.lengthComputable)setRichUploadProgress(wrap,'uploading',e.total?e.loaded/e.total*100:null,file.name||'文件','正在读取到本机');};reader.onload=()=>{const rawDataUrl=String(reader.result||'');if(!rawDataUrl.startsWith('data:')){finishRichUploadProgress(wrap,'error',file.name||'文件','文件读取失败');showToast('文件格式读取失败。');return;}const dataUrl=kind==='image'?rawDataUrl:normalizeRichDataUrlMime(rawDataUrl,mime);if(kind==='image')insertReference(dataUrl,dataUrl,false);else{replaceSelectionWithHtml(editor,richAttachmentHtml(dataUrl,file));rememberRichEditorSelection();finishRichUploadProgress(wrap,'success',file.name||'附件','已保存在当前浏览器');showToast('附件已插入本机工作区；登录云同步后会自动迁移到 Supabase Storage。');}};reader.readAsDataURL(file);
 }
 function renderRichNoteEditor(content='',config={}){
  const html=knowledgeEditorHtml(content);
  const label=config.label||'正文内容';
  const placeholder=config.placeholder||'在这里输入内容。可在任意光标位置插入图片或附件。';
  const fieldName=config.name||'content';
+ const select=(name,aria,options,extra='')=>`<select class="rich-tool-select ${extra}" data-rich-select="${name}" aria-label="${aria}" title="${aria}">${options}</select>`;
+ const tool=(labelText,command,svg,title=labelText)=>`<button type="button" class="rich-tool-button" data-rich-command="${command}" title="${title}" aria-label="${labelText}">${svg?icon(svg,15):''}</button>`;
+ const action=(labelText,actionName,svg,title=labelText)=>`<button type="button" class="rich-tool-button" data-rich-action="${actionName}" title="${title}" aria-label="${labelText}">${icon(svg,15)}</button>`;
  return `<div class="rich-editor-shell">
-  <div class="rich-editor-toolbar tiptap-toolbar-loading" data-tiptap-toolbar-placeholder role="status" aria-live="polite">正在加载富文本编辑器…</div>
+  <div class="rich-editor-toolbar is-compact" role="toolbar" aria-label="正文格式工具栏">
+   <div class="rich-toolbar-head"><div><strong>编辑工具</strong><small>让知识内容更清晰、更易阅读</small></div><span class="rich-toolbar-tip">先选中文字或定位光标，再使用下方工具</span></div>
+   <div class="rich-toolbar-groups">
+    <div class="rich-toolbar-row rich-toolbar-row-primary" role="group" aria-label="文字格式工具">
+    <section class="rich-tool-group rich-tool-group-style" aria-label="字体与段落样式"><span class="rich-tool-group-label">字体与段落样式</span><div class="rich-tool-controls rich-tool-controls-selects">
+     ${select('fontName','字体',`<option value="Arial" style="font-family:Arial,Helvetica,sans-serif">Arial · 无衬线</option><option value="Microsoft YaHei" style='font-family:"Microsoft YaHei","Noto Sans CJK SC",sans-serif'>微软雅黑 · 现代黑体</option><option value="SimHei" style='font-family:SimHei,"WenQuanYi Zen Hei","Noto Sans CJK JP",sans-serif'>黑体 · 粗笔画</option><option value="SimSun" style='font-family:SimSun,"Noto Serif CJK SC",serif'>宋体 · 衬线</option><option value="KaiTi" style='font-family:KaiTi,STKaiti,"AR PL KaitiM GB",cursive'>楷体 · 楷书笔形</option><option value="FangSong" style='font-family:FangSong,STFangsong,"AR PL SungtiL GB",serif'>仿宋 · 书本文风</option><option value="LiSu" style='font-family:LiSu,STLiti,"AR PL Mingti2L Big5",fantasy'>隶书 · 书法笔形</option><option value="YouYuan" style='font-family:YouYuan,STYuanti,"Noto Sans CJK HK",sans-serif'>幼圆 · 圆润字形</option><option value="Georgia" style='font-family:Georgia,"Noto Serif",serif'>Georgia · 衬线</option><option value="Consolas" style='font-family:Consolas,"Noto Sans Mono CJK SC",monospace'>Consolas · 等宽</option>`)}
+     ${select('fontSize','字号',`<option value="2">小号 · 13px</option><option value="3">标准 · 16px</option><option value="4">大号 · 18px</option><option value="5">较大 · 24px</option><option value="6">特大 · 32px</option><option value="7">超大 · 48px</option>`)}
+     ${select('formatBlock','段落样式',`<option value="P">正文</option><option value="H1">标题 1</option><option value="H2">标题 2</option><option value="H3">标题 3</option><option value="H4">标题 4</option><option value="BLOCKQUOTE">引用</option><option value="PRE">代码段</option>`,'rich-heading-select')}
+    </div></section>
+    <section class="rich-tool-group rich-tool-group-history" aria-label="编辑历史"><span class="rich-tool-group-label">编辑历史</span><div class="rich-tool-controls">${tool('撤销编辑','undo','undo')}${tool('重做编辑','redo','redo')}</div></section>
+    <section class="rich-tool-group rich-tool-group-format" aria-label="文字强调"><span class="rich-tool-group-label">文字强调</span><div class="rich-tool-controls">
+     <button type="button" class="rich-tool-button rich-letter-tool" data-rich-command="bold" aria-label="加粗" title="加粗（Ctrl/⌘ + B）"><strong>B</strong></button>
+     <button type="button" class="rich-tool-button rich-letter-tool" data-rich-command="italic" aria-label="斜体" title="斜体（Ctrl/⌘ + I）"><em>I</em></button>
+     <button type="button" class="rich-tool-button rich-letter-tool" data-rich-command="underline" aria-label="下划线" title="下划线（Ctrl/⌘ + U）"><u>U</u></button>
+     <button type="button" class="rich-tool-button rich-letter-tool" data-rich-command="strikeThrough" aria-label="删除线" title="删除线"><s>S</s></button>
+     <button type="button" class="rich-tool-button rich-text-symbol" data-rich-command="superscript" aria-label="上标" title="上标">x<sup>2</sup></button>
+     <button type="button" class="rich-tool-button rich-text-symbol" data-rich-command="subscript" aria-label="下标" title="下标">x<sub>2</sub></button>
+     ${tool('清除文字格式','removeFormat','eraser')}
+    </div></section>
+    <section class="rich-tool-group rich-tool-group-color" aria-label="文字颜色与高亮"><span class="rich-tool-group-label">颜色与高亮</span><div class="rich-tool-controls">
+     <label class="rich-color-control" title="文字颜色"><span class="rich-color-letter">A</span><select data-rich-select="foreColor" aria-label="文字颜色"><option value="#34463a">文字颜色</option><option value="#b42318">红色</option><option value="#d97706">橙色</option><option value="#15803d">绿色</option><option value="#1d4ed8">蓝色</option><option value="#7e22ce">紫色</option><option value="#64748b">灰色</option></select></label>
+     <label class="rich-color-control rich-highlight-control" title="文本高亮"><span class="rich-highlight-mark">▰</span><select data-rich-select="hiliteColor" aria-label="文本高亮"><option value="" selected>选择高亮</option><option value="#fff2a8">黄色高亮</option><option value="#d9f99d">浅绿</option><option value="#bfdbfe">浅蓝</option><option value="#fbcfe8">浅粉</option><option value="#e9d5ff">浅紫</option><option value="transparent">无底色</option></select></label>
+    </div></section>
+    </div>
+    <div class="rich-toolbar-row rich-toolbar-row-secondary" role="group" aria-label="段落与内容插入工具">
+    <section class="rich-tool-group rich-tool-group-paragraph" aria-label="段落排版"><span class="rich-tool-group-label">段落排版</span><div class="rich-tool-controls">
+     ${tool('左对齐','justifyLeft','align-left')}${tool('居中对齐','justifyCenter','align-center')}${tool('右对齐','justifyRight','align-right')}${tool('两端对齐','justifyFull','align-justify')}
+     ${tool('减少缩进','outdent','outdent')}${tool('增加缩进','indent','indent')}
+     ${tool('项目符号列表','insertUnorderedList','list')}${tool('编号列表','insertOrderedList','listOrdered')}
+    </div></section>
+    <section class="rich-tool-group rich-tool-group-insert" aria-label="内容结构与链接"><span class="rich-tool-group-label">结构与链接</span><div class="rich-tool-controls">
+     ${action('插入链接','link','link')}${action('插入表格','table','table')}${tool('插入分隔线','insertHorizontalRule','separator')}
+    </div></section>
+    <section class="rich-tool-group rich-tool-group-media" aria-label="图片与附件"><span class="rich-tool-group-label">图片与附件</span><div class="rich-tool-controls rich-tool-controls-media">
+     <button type="button" class="rich-tool-button rich-tool-media-button rich-media-primary" data-rich-insert="image" title="在光标位置插入图片">${icon('image',15)}<span>插入图片</span></button>
+     <button type="button" class="rich-tool-button rich-tool-media-button" data-rich-insert="file" title="在光标位置插入附件">${icon('paperclip',15)}<span>上传附件</span></button>
+    </div></section>
+    </div>
+   </div>
+  </div>
   <div class="rich-upload-progress" data-rich-upload-status hidden aria-live="polite">
    <div class="rich-upload-progress-head"><span class="rich-upload-status-mark" aria-hidden="true"></span><div class="rich-upload-progress-copy"><strong data-rich-upload-message>准备上传</strong><small data-rich-upload-file></small></div><span class="rich-upload-progress-value" data-rich-upload-percent>0%</span></div>
    <div class="rich-upload-progress-track" role="progressbar" aria-label="附件上传进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span data-rich-upload-bar></span></div>
   </div>
-  <input class="rich-file-input" data-rich-file-input="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp" tabindex="-1" aria-hidden="true">
-  <input class="rich-file-input" data-rich-file-input="file" type="file" accept=".pdf,.txt,.csv,.md,.json,.zip,.gz,.doc,.docx,.xls,.xlsx,.ppt,.pptx,application/pdf,text/plain,text/csv,text/markdown,application/json,application/zip,application/gzip,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation" tabindex="-1" aria-hidden="true">
-  <div class="rich-editor-surface tiptap-mount" data-tiptap-mount data-label="${esc(label)}" data-placeholder="${esc(placeholder)}" aria-label="${esc(label)}"></div>
-  <textarea class="rich-editor-content-hidden" name="${esc(fieldName)}" tabindex="-1" aria-hidden="true">${esc(html)}</textarea>
-  <div class="rich-editor-hint"><span><strong>编辑提示：</strong>支持撤销/重做、文字样式、段落排版、表格、链接、图片与附件；图片可拖动右下角手柄调整尺寸。</span><span>知识卡片仍以安全 HTML 保存；云端媒体保留 Storage 引用，离线媒体随工作区保存。</span></div>
+  <input class="rich-file-input" data-rich-file-input="image" type="file" accept="image/*" tabindex="-1" aria-hidden="true">
+  <input class="rich-file-input" data-rich-file-input="file" type="file" accept="*/*" tabindex="-1" aria-hidden="true">
+  <div class="rich-editor-surface" data-rich-editor contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(label)}" data-placeholder="${esc(placeholder)}">${html}</div>
+  <textarea class="rich-editor-content-hidden" name="${esc(fieldName)}" tabindex="-1" aria-hidden="true"></textarea>
+  <div class="rich-editor-hint"><span><strong>编辑提示：</strong>先定位光标再插入图片或附件；拖动图片右下角可调整尺寸，查看正文时点击图片可放大。</span><span>云端附件会上传到 Supabase Storage；未登录时暂存在当前浏览器，登录同步后自动迁移。</span></div>
  </div>`;
 }
 function renderKnowledgeBody(content){const source=String(content||'');if(isRichKnowledgeHtml(source))return `<div class="knowledge-rich-content">${sanitizeKnowledgeHtml(source)||'<p>暂无内容。</p>'}</div>`;return renderPlainKnowledgeText(source||'暂无内容');}
@@ -951,7 +993,7 @@ function renderSettings(){
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>可随时导出 JSON 备份；启用云同步后，也会保存到账号云端工作区。</p><div class="setting-actions"><button class="btn primary" data-action="export-data">${icon('download',15)} 导出工作区 JSON</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入备份 JSON</label><input id="import-file" type="file" accept="application/json,.json" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>导入数据会替换当前本机工作区。云端与本机同时修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}<details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.2.0</h3><p class="sub">当前运行版本：<strong>V21.2.0</strong>（Tiptap 3.35.1 本地自托管，支持离线编辑）</p><p>网站由 GitHub Actions 在发布时编译为同源静态资源；编辑器依赖和应用外壳由 Service Worker 缓存，Supabase 云同步仍需要网络。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>通过 GitHub Actions 构建发布</strong><div class="sub">将工程推送到 main 分支，在 Settings → Pages 将 Source 设置为 GitHub Actions。工作流会安装锁定版本的 Tiptap、生成 vendor/rich-editor.bundle.js，并发布 dist/。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
+ <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.4</h3><p class="sub">当前运行版本：<strong>V21.0.4</strong>（领域字段自动迁移与缓存版本隔离）</p><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1280,23 +1322,6 @@ function showToast(message){
   setTimeout(()=>node.remove(),180);
  },2600);
 }
-window.addEventListener('rich-editor-ready',()=>{
- const root=document.getElementById('modal-root')||document;
- window.RichEditor?.mountAll?.(root);
-});
-window.addEventListener('rich-editor-error',event=>{
- const message=String(event.detail?.message||'本地编辑器 bundle 加载失败');
- document.querySelectorAll('[data-tiptap-mount]').forEach(host=>{
-  const wrap=host.closest('.rich-editor-shell');
-  const placeholder=wrap?.querySelector('[data-tiptap-toolbar-placeholder]');
-  if(placeholder)placeholder.textContent='富文本编辑器资源未能加载；请重新部署完整构建产物，未修改的正文仍保留。';
-  host.textContent='编辑器暂时无法启动。原始内容仍保留在隐藏字段中，当前禁止保存以避免数据丢失。';
-  host.dataset.tiptapState='error';
-  const form=host.closest('form');Array.from(form?.elements||[]).filter(control=>control.matches?.('button[type="submit"],input[type="submit"]')).forEach(control=>{control.disabled=true;});
- });
- showToast('富文本编辑器资源未能加载：请检查部署产物后刷新页面。');
- console.error('[ZhixingWorkspace] Tiptap loader error:',message);
-});
 function navigate(page){if(!['dashboard','records','resources','knowledge','settings','search'].includes(page))page='dashboard';ui.page=page;ui.modal=null;renderApp();window.scrollTo({top:0,behavior:'smooth'});}
 function openRecord(id){if(!state.records.some(r=>r.id===id))return;ui.recordId=id;ui.recordModalMode='view';ui.modal='record';renderApp();}
 function collectWorkspaceStorageMediaReferences(value,result=new Set()){
@@ -1359,6 +1384,112 @@ function resetWorkspaceFromRecovery(){
  renderApp();showToast('已创建全新的初始工作区。');
 }
 
+let richEditorSavedRange=null;
+function richEditorFromNode(node){const el=node&&node.nodeType===1?node:node&&node.parentElement;return el&&el.closest?el.closest('[data-rich-editor]'):null;}
+function richSelectionNode(editor){const sel=window.getSelection();if(sel&&sel.rangeCount&&editor.contains(sel.anchorNode))return sel.anchorNode;const saved=editor._richSavedRange||richEditorSavedRange;return saved&&saved.commonAncestorContainer&&editor.contains(saved.commonAncestorContainer)?saved.startContainer:null;}
+function richClosestNode(node,editor,selector){let el=node&&node.nodeType===1?node:node&&node.parentElement;while(el&&el!==editor){if(el.matches&&el.matches(selector))return el;el=el.parentElement;}return null;}
+function richComputed(node){const el=node&&node.nodeType===1?node:node&&node.parentElement;try{return el?getComputedStyle(el):null;}catch(_){return null;}}
+function richCommandState(editor,command){
+ try{return !!document.queryCommandState(command);}catch(_){}
+ const node=richSelectionNode(editor);if(!node)return false;
+ const selectors={bold:'b,strong',italic:'i,em',underline:'u',strikeThrough:'s,strike,del',superscript:'sup',subscript:'sub'};
+ if(selectors[command]&&richClosestNode(node,editor,selectors[command]))return true;
+ if(command==='superscript'||command==='subscript'){const expected=command==='superscript'?'super':'sub';let el=node&&node.nodeType===1?node:node&&node.parentElement;while(el&&el!==editor){if((richComputed(el)?.verticalAlign||'').toLowerCase()===expected)return true;el=el.parentElement;}}
+ if(command==='bold'||command==='italic'||command==='underline'||command==='strikeThrough'){
+  const blocks=new Set(['P','DIV','H1','H2','H3','H4','H5','H6','BLOCKQUOTE','PRE','LI','UL','OL']);let el=node.nodeType===1?node:node.parentElement;
+  while(el&&el!==editor&&!blocks.has(el.tagName)){const computed=richComputed(el);if(command==='bold'&&((el.style.fontWeight&&Number.parseInt(el.style.fontWeight,10)>=600)||computed?.fontWeight==='bold'))return true;if(command==='italic'&&(el.style.fontStyle==='italic'||computed?.fontStyle==='italic'))return true;if((command==='underline'||command==='strikeThrough')){const decoration=el.style.textDecorationLine||el.style.textDecoration||computed?.textDecorationLine||'';if(command==='underline'&&decoration.includes('underline'))return true;if(command==='strikeThrough'&&decoration.includes('line-through'))return true;}el=el.parentElement;}
+ }
+ if(command==='insertUnorderedList')return !!richClosestNode(node,editor,'ul');
+ if(command==='insertOrderedList')return !!richClosestNode(node,editor,'ol');
+ if(command==='justifyLeft'||command==='justifyCenter'||command==='justifyRight'||command==='justifyFull'){
+  const block=richClosestNode(node,editor,'p,h1,h2,h3,h4,h5,h6,blockquote,pre,li,div');const align=block?(block.style.textAlign||richComputed(block)?.textAlign||'') :'';
+  return command==='justifyLeft'?(!align||align==='left'||align==='start'):command==='justifyCenter'?align==='center':command==='justifyRight'?(align==='right'||align==='end'):align==='justify';
+ }
+ return false;
+}
+function richNormalizeColor(value){const text=String(value||'').trim().toLowerCase();if(!text)return '';const hex=text.match(/^#([0-9a-f]{3,8})$/i);if(hex){let h=hex[1];if(h.length===3)h=h.split('').map(x=>x+x).join('');return h.length===6?'#'+h:'';}const rgb=text.match(/rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i);if(rgb)return '#'+rgb.slice(1,4).map(x=>Math.max(0,Math.min(255,Number(x))).toString(16).padStart(2,'0')).join('');return '';}
+function richReadCommandValue(command){try{return String(document.queryCommandValue(command)||'').trim();}catch(_){return '';}}
+function richReadBlock(editor){const node=richSelectionNode(editor);const block=richClosestNode(node,editor,'p,h1,h2,h3,h4,h5,h6,blockquote,pre,li,div');if(!block)return 'P';const tag=block.tagName.toUpperCase();return tag==='DIV'||tag==='LI'?'P':tag;}
+function richFontSizeBasePixels(node,editor){
+ const px=Number.parseFloat(richComputed(node)?.fontSize||'');if(!Number.isFinite(px))return NaN;
+ let depth=0,el=node&&node.nodeType===1?node:node&&node.parentElement;
+ while(el&&el!==editor){if(el.tagName==='SUP'||el.tagName==='SUB')depth++;el=el.parentElement;}
+ return px/Math.pow(5/6,depth);
+}
+function richFontSizeOptionFromPixels(value){
+ const px=Number.parseFloat(value);
+ if(!Number.isFinite(px))return '3';
+ // Inverse of the Chromium legacy FONT size table used by sanitizeKnowledgeHtml:
+ // 2=13px, 3=16px, 4=18px, 5=24px, 6=32px, 7=48px.
+ if(px<=14.5)return '2';
+ if(px<=17)return '3';
+ if(px<=21)return '4';
+ if(px<=28)return '5';
+ if(px<=40)return '6';
+ return '7';
+}
+function richActiveSelectionRange(editor){
+ const selection=window.getSelection();
+ if(selection&&selection.rangeCount&&editor.contains(selection.anchorNode)&&editor.contains(selection.focusNode))return selection.getRangeAt(0);
+ const saved=editor._richSavedRange||richEditorSavedRange;
+ return saved&&saved.commonAncestorContainer&&editor.contains(saved.commonAncestorContainer)?saved:null;
+}
+function richReadFontSize(editor){
+ const range=richActiveSelectionRange(editor);
+ if(range&&!range.collapsed){
+  const values=new Set();
+  const walker=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT);
+  let textNode;
+  while((textNode=walker.nextNode())){
+   if(!textNode.nodeValue||!textNode.nodeValue.trim())continue;
+   try{if(!range.intersectsNode(textNode))continue;}catch(_){continue;}
+   values.add(richFontSizeOptionFromPixels(richFontSizeBasePixels(textNode,editor)||15));
+   if(values.size>1)return '';
+  }
+  if(values.size===1){const only=values.values().next().value;if(only!=='__unknown__')return only;}
+ }
+ const node=range?range.startContainer:richSelectionNode(editor);
+ const px=richFontSizeBasePixels(node,editor)||Number.parseFloat(richComputed(editor)?.fontSize||'15px');
+ return richFontSizeOptionFromPixels(px);
+}
+function richFontFamilyOptionFromValue(value,options){
+ const primary=String(value||'').split(',')[0].replace(/["\']/g,'').trim().toLowerCase();
+ return options.find(option=>option.value.toLowerCase()===primary)?.value||'';
+}
+function richReadFontName(editor){
+ const options=Array.from(editor.closest('.rich-editor-shell')?.querySelector('[data-rich-select="fontName"]')?.options||[]);
+ const range=richActiveSelectionRange(editor);
+ if(range&&!range.collapsed){
+  const values=new Set();const walker=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT);let textNode;
+  while((textNode=walker.nextNode())){
+   if(!textNode.nodeValue||!textNode.nodeValue.trim())continue;
+   try{if(!range.intersectsNode(textNode))continue;}catch(_){continue;}
+   const family=richComputed(textNode)?.fontFamily||'';const option=richFontFamilyOptionFromValue(family,options);
+   values.add(option||'__unknown__');if(values.size>1)return '';
+  }
+  if(values.size===1)return values.values().next().value;
+ }
+ const node=range?range.startContainer:richSelectionNode(editor);
+ const computedFamily=richComputed(node)?.fontFamily||'';
+ const computedOption=richFontFamilyOptionFromValue(computedFamily,options);if(computedOption)return computedOption;
+ const commandOption=richFontFamilyOptionFromValue(richReadCommandValue('fontName'),options);
+ return commandOption||'Arial';
+}
+function richReadColor(editor,command,cssProp){let value=richNormalizeColor(richReadCommandValue(command));if(!value&&command==='hiliteColor')value=richNormalizeColor(richReadCommandValue('backColor'));if(command==='hiliteColor'&&value==='#ffffff')return '';if(value)return value;const node=richSelectionNode(editor);let el=node&&node.nodeType===1?node:node&&node.parentElement;while(el&&el!==editor){const raw=richComputed(el)?.[cssProp]||'';const color=richNormalizeColor(raw);if(color)return color;if(cssProp==='backgroundColor'&&raw&&raw!=='transparent'&&!raw.includes('0, 0, 0, 0'))return '';el=el.parentElement;}return '';}
+function richSetSelectState(select,value){if(!select)return;const option=Array.from(select.options).find(o=>o.value.toLowerCase()===String(value||'').toLowerCase());select.classList.toggle('is-mixed',!option);select.dataset.currentValue=String(value||'');if(option)select.value=option.value;else if(!select.matches(':focus'))select.selectedIndex=-1;if(select.dataset.richSelect==='fontName')select.style.fontFamily=option?(option.style.fontFamily||`"${option.value}",sans-serif`):'';}
+function syncRichEditorToolbar(editor){if(!editor||!editor.isConnected)return;const shell=editor.closest('.rich-editor-shell');if(!shell)return;
+ const states=['bold','italic','underline','strikeThrough','superscript','subscript','justifyLeft','justifyCenter','justifyRight','justifyFull','insertUnorderedList','insertOrderedList'];
+ shell.querySelectorAll('[data-rich-command]').forEach(button=>{const command=button.dataset.richCommand;if(!states.includes(command))return;const active=richCommandState(editor,command);button.classList.toggle('is-active',active);button.setAttribute('aria-pressed',String(active));});
+ richSetSelectState(shell.querySelector('[data-rich-select="fontName"]'),richReadFontName(editor));
+ richSetSelectState(shell.querySelector('[data-rich-select="fontSize"]'),richReadFontSize(editor));
+ richSetSelectState(shell.querySelector('[data-rich-select="formatBlock"]'),richReadBlock(editor));
+ richSetSelectState(shell.querySelector('[data-rich-select="foreColor"]'),richReadColor(editor,'foreColor','color'));
+ richSetSelectState(shell.querySelector('[data-rich-select="hiliteColor"]'),richReadColor(editor,'hiliteColor','backgroundColor'));
+}
+function rememberRichEditorSelection(){const sel=window.getSelection();if(!sel||!sel.rangeCount)return;const editor=richEditorFromNode(sel.anchorNode);if(editor){editor._richSavedRange=sel.getRangeAt(0).cloneRange();richEditorSavedRange=editor._richSavedRange;syncRichEditorToolbar(editor);}}
+function restoreRichEditorSelection(editor){editor.focus();const sel=window.getSelection();const saved=editor._richSavedRange||richEditorSavedRange;if(saved&&saved.commonAncestorContainer&&editor.contains(saved.commonAncestorContainer)){try{sel.removeAllRanges();sel.addRange(saved);return true;}catch(_){}}return false;}
+function updateRichEditorHidden(editor){const form=editor&&editor.closest('form');const hidden=form&&(form.querySelector('textarea[name="content"]'));if(hidden)hidden.value=sanitizeKnowledgeHtml(editor.innerHTML);}
+function syncRichEditorSoon(editor){if(!editor)return;requestAnimationFrame(()=>syncRichEditorToolbar(editor));}
 function resolveRichStorageReferences(rootNode=document){
  const api=window.EmbeddedSync;if(!api||typeof api.resolveMediaUrl!=='function'||!rootNode)return;
  const selector='img[src^="supabase-storage://"],a.rich-attachment[href^="supabase-storage://"],img[data-storage-ref],a.rich-attachment[data-storage-ref]';
@@ -1410,17 +1541,43 @@ document.addEventListener('error',function(e){
   if(image.isConnected&&(image.getAttribute('data-storage-ref')||'')===reference){image.setAttribute('src',url);image.addEventListener('load',()=>image.removeAttribute('data-storage-refresh-attempted'),{once:true});}
  }).catch(error=>console.warn('[ZhixingWorkspace] Expired image URL could not be refreshed.',error));
 },true);
-document.addEventListener('input',function(e){const width=e.target.closest('[data-knowledge-width]');if(width)scheduleKnowledgeDetailWidth(width.value);});
+document.addEventListener('selectionchange',rememberRichEditorSelection);
+document.addEventListener('focusin',e=>{const editor=richEditorFromNode(e.target);if(editor)syncRichEditorSoon(editor);});
+document.addEventListener('input',e=>{const editor=richEditorFromNode(e.target);if(editor){updateRichEditorHidden(editor);syncRichEditorSoon(editor);}});
+document.addEventListener('keyup',e=>{const editor=richEditorFromNode(e.target);if(editor)syncRichEditorSoon(editor);});
+document.addEventListener('mouseup',e=>{const editor=richEditorFromNode(e.target);if(editor)syncRichEditorSoon(editor);});
+document.addEventListener('mousedown',function(e){if(e.target.closest('[data-rich-command],[data-rich-insert],[data-rich-action]'))e.preventDefault();});
+document.addEventListener('click',function(e){const action=e.target.closest('[data-rich-action]');const btn=e.target.closest('[data-rich-command]');if(!action&&!btn)return;const target=action||btn;const wrap=target.closest('.rich-editor-shell');const editor=wrap&&wrap.querySelector('[data-rich-editor]');if(!editor)return;restoreRichEditorSelection(editor);editor.focus();if(action){if(action.dataset.richAction==='link'){const url=window.prompt('输入链接地址（https://…）');if(url&&/^https?:\/\//i.test(url.trim())){const label=window.prompt('链接显示文字（可留空使用选中文字）')||'';if(label){replaceSelectionWithHtml(editor,`<a href="${esc(url.trim())}">${esc(label)}</a>`);}else{restoreRichEditorSelection(editor);document.execCommand('createLink',false,url.trim());}}else if(url)showToast('链接必须以 http:// 或 https:// 开头。');}else if(action.dataset.richAction==='table'){const rows=Math.max(1,Math.min(12,Number(window.prompt('表格行数（1–12）','3'))||3));const cols=Math.max(1,Math.min(8,Number(window.prompt('表格列数（1–8）','3'))||3));let html='<table class="rich-content-table" style="width:100%;border-collapse:collapse;margin:12px 0"><tbody>';for(let r=0;r<rows;r++){html+='<tr>';for(let c=0;c<cols;c++)html+=`<${r===0?'th':'td'} style="border:1px solid #dbe5d9;padding:8px;min-width:50px">${r===0?'表头':'单元格'}</${r===0?'th':'td'}>`;html+='</tr>';}html+='</tbody></table><p><br></p>';replaceSelectionWithBlockHtml(editor,html);}}else{try{const markIndent=btn.dataset.richCommand==='indent';document.execCommand(btn.dataset.richCommand,false,btn.dataset.richValue||null);if(markIndent){editor.querySelectorAll('blockquote').forEach(block=>{const leftMargin=parseInt(block.style.marginLeft||'0',10);const nativeIndent=(block.style.borderStyle==='none'||block.style.border==='none')&&(!block.style.padding||block.style.padding==='0px')&&leftMargin>0;if(nativeIndent)block.classList.add('rich-plain-indent');});}}catch(_){}}updateRichEditorHidden(editor);rememberRichEditorSelection();syncRichEditorSoon(editor);});
 document.addEventListener('change',function(e){
- const width=e.target.closest('[data-knowledge-width]');if(width){setKnowledgeDetailWidth(width.value,true);return;}
- const input=e.target.closest('[data-rich-file-input]');if(input&&input.files&&input.files[0])insertRichMediaFile(input,input.files[0]);
+ const select=e.target.closest('[data-rich-select]');if(!select)return;
+ const wrap=select.closest('.rich-editor-shell');const editor=wrap&&wrap.querySelector('[data-rich-editor]');if(!editor)return;
+ const cmd=select.dataset.richSelect;const value=select.value;
+ if(cmd==='formatBlock'&&!value)return;if(cmd==='hiliteColor'&&!value)return;
+ restoreRichEditorSelection(editor);
+ if(cmd==='hiliteColor'){
+  try{
+   document.execCommand('styleWithCSS',false,true);
+   const applied=document.execCommand('hiliteColor',false,value);
+   if(!applied)document.execCommand('backColor',false,value);
+  }catch(_){}finally{
+   // Do not leave styleWithCSS enabled: that changes later bold/italic/strike
+   // commands into inline CSS spans, which older serializers may discard.
+   try{document.execCommand('styleWithCSS',false,false);}catch(_){}
+  }
+ }else{
+  try{document.execCommand(cmd,false,value);}catch(_){}
+ }
+ updateRichEditorHidden(editor);rememberRichEditorSelection();syncRichEditorSoon(editor);
 });
-document.addEventListener('click',function(e){
- const button=e.target.closest('[data-rich-insert]');
- if(button){e.preventDefault();const wrap=button.closest('.rich-editor-shell');const input=wrap?.querySelector(`[data-rich-file-input="${button.dataset.richInsert}"]`);if(input&&!input.disabled)input.click();return;}
- const image=e.target.closest('.rich-image-frame img,.knowledge-rich-content img,.knowledge-plain-content img');
- if(image&&!image.closest('[data-tiptap-mount]')){e.preventDefault();e.stopPropagation();openMediaLightbox(image.currentSrc||image.src,image.alt||image.title||'图片预览');}
-},true);
+document.addEventListener('input',function(e){const width=e.target.closest('[data-knowledge-width]');if(width){scheduleKnowledgeDetailWidth(width.value);return;}const editor=e.target.closest('[data-rich-editor]');if(editor)updateRichEditorHidden(editor);});
+document.addEventListener('change',function(e){const width=e.target.closest('[data-knowledge-width]');if(width){setKnowledgeDetailWidth(width.value,true);}});
+let richPointerResize=null;
+document.addEventListener('pointerdown',function(e){const frame=e.target.closest('.rich-editor-surface .rich-image-frame');if(!frame)return;const rect=frame.getBoundingClientRect();if(e.clientX<rect.right-26||e.clientY<rect.bottom-26)return;richPointerResize={frame,startX:e.clientX,startY:e.clientY,startW:rect.width,startH:rect.height,pointerId:e.pointerId,moved:false};window.__richResizeRecentFrame=null;try{frame.setPointerCapture(e.pointerId);}catch(_){}document.documentElement.style.userSelect='none';e.preventDefault();e.stopPropagation();},true);
+document.addEventListener('pointermove',function(e){const drag=richPointerResize;if(!drag||drag.pointerId!==e.pointerId)return;const editor=drag.frame.closest('[data-rich-editor]');const maxWidth=Math.max(100,Math.min(1800,(editor?.clientWidth||720)-20));const maxHeight=Math.max(80,Math.min(1400,(editor?.clientHeight||480)*2));const width=Math.max(90,Math.min(maxWidth,drag.startW+e.clientX-drag.startX));const height=Math.max(60,Math.min(maxHeight,drag.startH+e.clientY-drag.startY));drag.frame.style.width=Math.round(width)+'px';drag.frame.style.height=Math.round(height)+'px';if(Math.abs(e.clientX-drag.startX)+Math.abs(e.clientY-drag.startY)>4)drag.moved=true;e.preventDefault();},true);
+function finishRichPointerResize(e){const drag=richPointerResize;if(!drag||e.pointerId!==drag.pointerId)return;richPointerResize=null;document.documentElement.style.userSelect='';if(drag.moved){window.__richResizeRecentFrame=drag.frame;window.__richResizeRecentAt=Date.now();const editor=drag.frame.closest('[data-rich-editor]');if(editor)updateRichEditorHidden(editor);}}
+document.addEventListener('pointerup',finishRichPointerResize,true);document.addEventListener('pointercancel',finishRichPointerResize,true);
+document.addEventListener('click',function(e){const resized=window.__richResizeRecentFrame;if(resized&&Date.now()-(window.__richResizeRecentAt||0)<500&&e.target.closest('.rich-image-frame')===resized){e.preventDefault();e.stopPropagation();window.__richResizeRecentFrame=null;return;}const button=e.target.closest('[data-rich-insert]');if(button){e.preventDefault();const wrap=button.closest('.rich-editor-shell'),editor=wrap?.querySelector('[data-rich-editor]');if(editor){rememberRichEditorSelection();const input=wrap.querySelector(`[data-rich-file-input="${button.dataset.richInsert}"]`);if(input)input.click();}return;}const image=e.target.closest('.rich-image-frame img,.knowledge-rich-content img,.knowledge-plain-content img');if(image){e.preventDefault();e.stopPropagation();openMediaLightbox(image.currentSrc||image.src,image.alt||image.title||'图片预览');}},true);
+document.addEventListener('change',function(e){const input=e.target.closest('[data-rich-file-input]');if(input&&input.files&&input.files[0])insertRichMediaFile(input,input.files[0]);});
 window.addEventListener('keydown',function(e){if(e.key==='Escape'){const lightbox=document.getElementById('rich-media-lightbox');if(lightbox){closeMediaLightbox(lightbox);e.preventDefault();e.stopImmediatePropagation();}}},true);
 
 
@@ -1470,7 +1627,7 @@ document.addEventListener('submit',function(e){
  const form=e.target;if(hasPendingRichUpload(form)){e.preventDefault();showToast('图片或附件仍在读取/上传，请等待完成后再保存。');return;}
  if(form.id==='global-search'||form.id==='search-page-form'){e.preventDefault();ui.query=String(new FormData(form).get('q')||'');ui.page='search';renderApp();return;}
  const type=form.dataset.form;if(!type)return;e.preventDefault();
- if(['note','note-edit'].includes(type)){const host=form.querySelector('[data-tiptap-mount]'),hidden=form.querySelector('textarea[name="content"]'),editor=window.RichEditor;if(host){if(!editor?.get?.(host)||!editor.syncForm(form)){showToast('富文本编辑器尚未就绪或加载失败。为避免覆盖原有内容，本次未保存；请确认已部署最新完整构建产物后重新打开编辑窗口。');return;}const plain=editor.getText(host).replace(/\u200B/g,'').trim();if(!plain&&!editor.hasMedia(host)){showToast('请填写正文，或至少插入一张图片/一个附件');editor.get(host)?.commands.focus();return;}if(hidden)hidden.value=sanitizeKnowledgeHtml(hidden.value);if(!hidden?.value.trim()){showToast('正文格式无法保存，请重新输入后再试');editor.get(host)?.commands.focus();return;}}}
+ if(['note','note-edit'].includes(type)){const editor=form.querySelector('[data-rich-editor]'),hidden=form.querySelector('textarea[name="content"]');if(editor&&hidden){const plain=(editor.innerText||editor.textContent||'').replace(/\u200B/g,'').trim();if(!plain&&!editor.querySelector('img,.rich-attachment')){showToast('请填写正文，或至少插入一张图片/一个附件');editor.focus();return;}hidden.value=sanitizeKnowledgeHtml(editor.innerHTML);if(!hidden.value.trim()){showToast('正文格式无法保存，请重新输入后再试');editor.focus();return;}}}
  const fd=new FormData(form);const val=k=>String(fd.get(k)||'').trim();
  if(type==='cloud-config'){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}api.configure(val('url'),val('publishableKey')).then(()=>{renderApp();showToast('Supabase 连接配置已保存。');}).catch(err=>{renderApp();showToast('连接配置失败：'+(err.message||err));});return;}
  if(type==='cloud-auth'){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const intent=e.submitter&&e.submitter.value==='signup'?'signup':'signin';api.signIn(val('email'),String(fd.get('password')||''),intent).then(()=>{renderApp();showToast(intent==='signup'?'注册流程已提交；如需邮箱验证请先查收邮件。':'登录请求已完成，正在检查云端数据。');}).catch(err=>{renderApp();showToast('账号操作失败：'+(err.message||err));});return;}
@@ -1489,7 +1646,7 @@ document.addEventListener('submit',function(e){
  }
  if(type==='note-edit'){
   const note=state.notes.find(item=>item.id===form.dataset.id);if(!note){showToast('找不到这张知识卡片');return;}const title=val('title');if(!title){showToast('请填写知识卡片标题');return;}
-  const host=form.querySelector('[data-tiptap-mount]'),hidden=form.querySelector('textarea[name="content"]');if(host&&(!window.RichEditor?.get?.(host)||!window.RichEditor.syncForm(form))){showToast('富文本编辑器尚未就绪，未保存本次修改。');return;}const content=sanitizeKnowledgeHtml(hidden?hidden.value:String(fd.get('content')||''));if(!content.trim()){showToast('正文内容为空或格式无法识别，请检查编辑内容后重试。');window.RichEditor?.get?.(host)?.commands?.focus?.();return;}
+  const editor=form.querySelector('[data-rich-editor]'),hidden=form.querySelector('textarea[name="content"]');const content=sanitizeKnowledgeHtml(editor?editor.innerHTML:(hidden?hidden.value:String(fd.get('content')||'')));if(!content.trim()){showToast('正文内容为空或格式无法识别，请检查编辑内容后重试。');editor?.focus();return;}
   const previous={title:note.title,category:note.category,content:note.content,updatedAt:note.updatedAt};Object.assign(note,{title,category:val('category')||'未分类',content,updatedAt:new Date().toISOString()});if(!save()){Object.assign(note,previous);return;}ui.noteMode='view';ui.modal='knowledge-detail';renderApp();cleanupRemovedKnowledgeMedia(previous.content,note.content);showToast('知识卡片已更新');return;
  }
  if(type==='resource-edit'){
@@ -1501,23 +1658,19 @@ document.addEventListener('submit',function(e){
   const resource={id:uid('resource'),title,url,category:val('category')||'自定义',tag:val('tag')||'MY RESOURCE',desc:val('desc')||'个人收藏资源。',createdAt:new Date().toISOString(),custom:true};state.resources.push(resource);if(!save()){state.resources.pop();return;}ui.modal=null;ui.resourceFilter='全部';renderApp();showToast('资源已收藏');return;
  }
  if(type==='note'){
-  const title=val('title');if(!title){showToast('请填写知识卡片标题');return;}
-  const host=form.querySelector('[data-tiptap-mount]'),hidden=form.querySelector('textarea[name="content"]');
-  if(host&&(!window.RichEditor?.get?.(host)||!window.RichEditor.syncForm(form))){showToast('富文本编辑器尚未就绪，未保存本次修改。');return;}
-  const content=sanitizeKnowledgeHtml(hidden?hidden.value:val('content'));if(!content.trim()){showToast('请填写知识卡片正文');window.RichEditor?.get?.(host)?.commands?.focus?.();return;}
+  const title=val('title');if(!title){showToast('请填写知识卡片标题');return;}const content=sanitizeKnowledgeHtml(val('content'));if(!content.trim()){showToast('请填写知识卡片正文');return;}
   const note={id:uid('note'),title,category:val('category')||'未分类',content,createdAt:new Date().toISOString(),custom:true};state.notes.push(note);if(!save()){state.notes.pop();return;}ui.modal=null;renderApp();showToast('知识卡片已保存');return;
  }
 });
 document.addEventListener('change',function(e){if(e.target.id==='recovery-import-file'&&e.target.files&&e.target.files[0]){if(typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported){showToast('请先下载原始本地数据，再导入备份。');e.target.value='';return;}const file=e.target.files[0];file.text().then(importData).catch(()=>showToast('无法读取该备份文件'));e.target.value='';return;}if(e.target.id==='record-date-jump'&&/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)){ui.recordSelectedDate=e.target.value;ui.recordMonth=e.target.value.slice(0,7);renderApp();return;}if(e.target.id==='record-filter'){ui.recordFilter=e.target.value;renderApp();return;}if(e.target.id==='import-file'&&e.target.files&&e.target.files[0]){const file=e.target.files[0];file.text().then(importData).catch(()=>showToast('无法读取该文件'));e.target.value='';}});
-document.addEventListener('keydown',function(e){const editingTarget=e.target&&e.target.closest&&e.target.closest('input,textarea,select,[contenteditable="true"],[data-tiptap-mount]');if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='z'&&!e.shiftKey&&pendingDeleteUndos.length&&!editingTarget&&!ui.modal){e.preventDefault();undoLastDelete();return;}if(e.key==='Escape'&&ui.modal){if(hasPendingRichUpload(document.querySelector('#modal-root')||document)){e.preventDefault();showToast('图片或附件仍在读取/上传，请等待插入完成后再关闭编辑窗口。');return;}ui.modal=null;ui.recordId=null;renderApp();e.preventDefault();return;}if(e.key==='Escape'&&document.getElementById('sidebar')?.classList.contains('open')){setMobileNav(false);e.preventDefault();return;}if(e.key==='Tab'&&ui.modal){const dialog=document.querySelector('#modal-root [role="dialog"]');if(dialog){const items=Array.from(dialog.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(!items.length){e.preventDefault();dialog.focus();return;}const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();return;}if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();return;}}}if(e.key==='Tab'&&!ui.modal&&document.getElementById('sidebar')?.classList.contains('open')&&window.matchMedia('(max-width: 900px)').matches){const sidebar=document.getElementById('sidebar');const items=Array.from(sidebar.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(items.length){const first=items[0],last=items[items.length-1];if(e.shiftKey&&(document.activeElement===first||!sidebar.contains(document.activeElement))){e.preventDefault();last.focus();return;}if(!e.shiftKey&&(document.activeElement===last||!sidebar.contains(document.activeElement))){e.preventDefault();first.focus();return;}}}if(e.key!=='Enter'&&e.key!==' ')return;const el=e.target.closest('[role="button"][tabindex="0"][data-action]');if(el&&e.target===el&&!el.matches('button,a,input,textarea,select')){e.preventDefault();el.click();return;}const resourceCard=e.target.closest('.resource-card[data-resource-id]');if(resourceCard&&e.target===resourceCard){e.preventDefault();ui.resourceId=resourceCard.dataset.resourceId;ui.resourceMode='view';ui.modal='resource-detail';renderApp();}});
+document.addEventListener('keydown',function(e){const editingTarget=e.target&&e.target.closest&&e.target.closest('input,textarea,select,[contenteditable="true"],[data-rich-editor]');if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='z'&&!e.shiftKey&&pendingDeleteUndos.length&&!editingTarget&&!ui.modal){e.preventDefault();undoLastDelete();return;}if(e.key==='Escape'&&ui.modal){if(hasPendingRichUpload(document.querySelector('#modal-root')||document)){e.preventDefault();showToast('图片或附件仍在读取/上传，请等待插入完成后再关闭编辑窗口。');return;}ui.modal=null;ui.recordId=null;renderApp();e.preventDefault();return;}if(e.key==='Escape'&&document.getElementById('sidebar')?.classList.contains('open')){setMobileNav(false);e.preventDefault();return;}if(e.key==='Tab'&&ui.modal){const dialog=document.querySelector('#modal-root [role="dialog"]');if(dialog){const items=Array.from(dialog.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(!items.length){e.preventDefault();dialog.focus();return;}const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();return;}if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();return;}}}if(e.key==='Tab'&&!ui.modal&&document.getElementById('sidebar')?.classList.contains('open')&&window.matchMedia('(max-width: 900px)').matches){const sidebar=document.getElementById('sidebar');const items=Array.from(sidebar.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(items.length){const first=items[0],last=items[items.length-1];if(e.shiftKey&&(document.activeElement===first||!sidebar.contains(document.activeElement))){e.preventDefault();last.focus();return;}if(!e.shiftKey&&(document.activeElement===last||!sidebar.contains(document.activeElement))){e.preventDefault();first.focus();return;}}}if(e.key!=='Enter'&&e.key!==' ')return;const el=e.target.closest('[role="button"][tabindex="0"][data-action]');if(el&&e.target===el&&!el.matches('button,a,input,textarea,select')){e.preventDefault();el.click();return;}const resourceCard=e.target.closest('.resource-card[data-resource-id]');if(resourceCard&&e.target===resourceCard){e.preventDefault();ui.resourceId=resourceCard.dataset.resourceId;ui.resourceMode='view';ui.modal='resource-detail';renderApp();}});
 window.EmbeddedLearningApp={
  getState:()=>JSON.parse(JSON.stringify(state)),
  normalizeWorkspaceState:(incoming)=>normalizeWorkspaceState(incoming,true),
  getPendingUndoMediaReferences:()=>Array.from(new Set(pendingDeleteUndos.flatMap(entry=>Array.isArray(entry.mediaCandidates)?entry.mediaCandidates:[]))),
- getActiveEditorStorageMediaReferences:()=>{const refs=new Set();document.querySelectorAll('[data-tiptap-mount]').forEach(host=>collectWorkspaceStorageMediaReferences(window.RichEditor?.getHTML?.(host)||host.closest('.rich-editor-shell')?.querySelector('textarea[name="content"]')?.value||'',refs));return Array.from(refs);},
- resolveRichStorageReferences,
+ getActiveEditorStorageMediaReferences:()=>{const refs=new Set();document.querySelectorAll('[data-rich-editor]').forEach(editor=>collectWorkspaceStorageMediaReferences(editor.innerHTML,refs));return Array.from(refs);},
  isRecoveryMode:()=>workspaceRecovery.active,
- applyRemoteState:(incoming)=>{if(workspaceRecovery.active)throw new Error('本机工作区处于恢复保护模式，已拒绝云端覆盖。请先恢复本地数据。');if(!isPlainObject(incoming))throw new Error('云端数据结构不符合预期，已拒绝覆盖本机数据。');const normalized=normalizeWorkspaceState(incoming,true);const preservedUi={...ui};const scrollX=window.scrollX,scrollY=window.scrollY;const active=document.activeElement;const editing=Boolean(document.querySelector('#modal-root form')||(active&&(active.closest('form')||active.matches('input,textarea,select,[contenteditable="true"]')||active.closest('[data-tiptap-mount]'))));clearPendingDeleteUndo();localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));state=normalized;ui=preservedUi;if(!editing){renderApp();requestAnimationFrame(()=>window.scrollTo({left:scrollX,top:scrollY,behavior:'auto'}));}return true;},
+ applyRemoteState:(incoming)=>{if(workspaceRecovery.active)throw new Error('本机工作区处于恢复保护模式，已拒绝云端覆盖。请先恢复本地数据。');if(!isPlainObject(incoming))throw new Error('云端数据结构不符合预期，已拒绝覆盖本机数据。');const normalized=normalizeWorkspaceState(incoming,true);const preservedUi={...ui};const scrollX=window.scrollX,scrollY=window.scrollY;const active=document.activeElement;const editing=Boolean(document.querySelector('#modal-root form')||(active&&(active.closest('form')||active.matches('input,textarea,select,[contenteditable="true"]')||active.closest('[data-rich-editor]'))));clearPendingDeleteUndo();localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));state=normalized;ui=preservedUi;if(!editing){renderApp();requestAnimationFrame(()=>window.scrollTo({left:scrollX,top:scrollY,behavior:'auto'}));}return true;},
  notify:showToast,
  onSyncStatusChanged:(syncStatus)=>{if(syncStatus&&syncStatus.user)resolveRichStorageReferences(document);else clearResolvedRichStorageReferences();const line=document.querySelector('.cloud-sync-card .sync-status-panel strong');if(line)line.textContent=syncStatus.message||'同步状态已更新';const dot=document.querySelector('.cloud-sync-card .sync-status-dot');if(dot){dot.classList.toggle('is-online',syncStatus.mode==='linked');dot.classList.toggle('is-conflict',syncStatus.mode==='conflict');}const errorLine=document.querySelector('.cloud-sync-card .sync-status-panel .sync-error-text');if(errorLine&&syncStatus.error)errorLine.textContent=syncStatus.error;if(syncStatus.mode==='password-recovery'&&ui.page!=='settings'){ui.page='settings';renderApp();return;}const active=document.activeElement;const editing=active&&active.matches&&active.matches('input,textarea,select');if(ui.page==='settings'&&!editing)renderApp();}
 };

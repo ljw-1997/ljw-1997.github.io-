@@ -15,10 +15,10 @@ assert.notEqual(editStart, -1, 'note edit submit branch must exist');
 assert.notEqual(editEnd, -1, 'note edit branch must end before resource edit');
 const noteEdit = submitHandler.slice(editStart, editEnd);
 
-test('note edit synchronizes live Tiptap HTML before sanitizing and saving, not stale FormData', () => {
-  assert.match(noteEdit, /form\.querySelector\('\[data-tiptap-mount\]'\)/);
-  assert.match(noteEdit, /window\.RichEditor\.syncForm\(form\)/);
-  assert.match(noteEdit, /sanitizeKnowledgeHtml\(hidden\?hidden\.value/);
+test('note edit reads the current rich editor DOM instead of relying on a possibly stale FormData value', () => {
+  assert.match(noteEdit, /form\.querySelector\('\[data-rich-editor\]'\)/);
+  assert.match(noteEdit, /editor\?editor\.innerHTML/);
+  assert.match(noteEdit, /sanitizeKnowledgeHtml\(editor\?editor\.innerHTML/);
 });
 
 test('note edit does not close or announce success when local persistence fails', () => {
@@ -57,18 +57,16 @@ test('note edit rollback behavior is exercised with a simulated failed persisten
   const state = { notes: [note] };
   const ui = { noteMode: 'edit', modal: 'knowledge-detail' };
   let rendered = 0;
-  const hidden = { value: '<p>隐藏字段旧值</p>' };
   const form = {
     dataset: { id: 'note-1' },
     querySelector(selector) {
-      if (selector === '[data-tiptap-mount]') return {};
-      if (selector === 'textarea[name="content"]') return hidden;
+      if (selector === '[data-rich-editor]') return { innerHTML: '<p>新正文</p>', focus() {} };
+      if (selector === 'textarea[name="content"]') return { value: '<p>隐藏字段旧值</p>' };
       return null;
     }
   };
-  const richEditor={get:()=>({commands:{focus(){}}}),syncForm:()=>{hidden.value='<p>新正文</p>';return true;}};
-  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast','cleanupRemovedKnowledgeMedia','window', `${noteEdit};`);
-  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>false,value=>value,()=>{rendered++;},()=>{},()=>{}, {RichEditor:richEditor});
+  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast','cleanupRemovedKnowledgeMedia', `${noteEdit};`);
+  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>false,value=>value,()=>{rendered++;},()=>{},()=>{});
   assert.deepEqual(note,{id:'note-1',title:'旧标题',category:'旧分类',content:'<p>旧正文</p>',updatedAt:'old-time'});
   assert.equal(ui.noteMode,'edit');
   assert.equal(ui.modal,'knowledge-detail');
@@ -81,18 +79,16 @@ test('note edit commits current rich content when persistence succeeds', () => {
   const ui = { noteMode: 'edit', modal: 'knowledge-detail' };
   let rendered = 0;
   let successMessage = '';
-  const hidden = { value: '<p>过期隐藏值</p>' };
   const form = {
     dataset: { id: 'note-1' },
     querySelector(selector) {
-      if (selector === '[data-tiptap-mount]') return {};
-      if (selector === 'textarea[name="content"]') return hidden;
+      if (selector === '[data-rich-editor]') return { innerHTML: '<p>新正文</p>' };
+      if (selector === 'textarea[name="content"]') return { value: '<p>过期隐藏值</p>' };
       return null;
     }
   };
-  const richEditor={get:()=>({commands:{focus(){}}}),syncForm:()=>{hidden.value='<p>新正文</p>';return true;}};
-  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast','cleanupRemovedKnowledgeMedia','window', `${noteEdit};`);
-  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>true,value=>value,()=>{rendered++;},message=>{successMessage=message;},()=>{}, {RichEditor:richEditor});
+  const fn = new Function('type','form','state','ui','fd','val','save','sanitizeKnowledgeHtml','renderApp','showToast','cleanupRemovedKnowledgeMedia', `${noteEdit};`);
+  fn('note-edit',form,state,ui,{get:()=>''},key=>key==='title'?'新标题':key==='category'?'新分类':'',()=>true,value=>value,()=>{rendered++;},message=>{successMessage=message;},()=>{});
   assert.equal(note.title,'新标题');
   assert.equal(note.category,'新分类');
   assert.equal(note.content,'<p>新正文</p>');

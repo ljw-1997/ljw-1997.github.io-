@@ -139,12 +139,11 @@ test('public site branding and navigation use the Zhixing work-study-life concep
 });
 
 
-test('V21.2.0 versions local assets and loads the modular Tiptap editor after app initialization', () => {
+test('V21.0.4 versions local asset URLs to prevent mixed cached application and schema scripts', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(html, /workspace-schema\.js\?v=21\.2\.0/);
-  assert.match(html, /app\.js\?v=21\.2\.0/);
-  assert.match(html, /rich-editor-loader\.js\?v=21\.2\.0/);
-  assert.match(html, /sync-client\.js\?v=21\.2\.0/);
-  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.0'/);
-  assert.match(app, /发布说明 · V21\.2\.0/);
+  assert.match(html, /workspace-schema\.js\?v=21\.0\.4/);
+  assert.match(html, /app\.js\?v=21\.0\.4/);
+  assert.match(html, /sync-client\.js\?v=21\.0\.4/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.4'/);
+  assert.match(app, /发布说明 · V21\.0\.4/);
 });
