@@ -1,6 +1,8 @@
 -- Private Supabase Storage bucket for Zhixing knowledge-card media.
 -- Run once in Supabase Dashboard -> SQL Editor as a database owner.
--- New uploads are limited to 25 MiB per object; existing objects are not rewritten.
+-- New uploads are limited to 50 MB per object (the Supabase Free-plan maximum); existing objects are not rewritten.
+-- Files larger than 6 MiB use TUS resumable uploads with 6 MiB chunks.
+-- The project-wide Storage Settings limit must also be >= 50 MB.
 -- Safe to re-run. Each Auth user may manage only objects in their own UUID folder.
 
 begin;
@@ -10,7 +12,7 @@ values (
   'knowledge-media',
   'knowledge-media',
   false,
-  26214400,
+  52428800,
   array[
     'image/png',
     'image/jpeg',
@@ -38,7 +40,7 @@ on conflict (id) do update
 set
   name = excluded.name,
   public = false,
-  file_size_limit = 26214400,
+  file_size_limit = 52428800,
   allowed_mime_types = excluded.allowed_mime_types;
 
 drop policy if exists "knowledge_media_read_own" on storage.objects;

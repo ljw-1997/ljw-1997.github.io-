@@ -38,10 +38,10 @@ test('four-stage optimization roadmap exists in docs and is seeded as a searchab
   assert.match(app, /ensureRoadmapKnowledgeCard\/\*|ensureRoadmapKnowledgeCard\(/);
 });
 
-test('new local and cloud attachments are limited to 25 MiB', () => {
-  assert.match(app, /RICH_MEDIA_MAX_FILE_BYTES = 25 \* 1024 \* 1024/);
-  assert.match(sync, /const MAX_MEDIA_BYTES = 25 \* 1024 \* 1024/);
-  assert.match(sql, /file_size_limit = 26214400/);
+test('V21.0.6 uses the Supabase Free-compatible 50 MB attachment ceiling', () => {
+  assert.match(app, /RICH_MEDIA_MAX_FILE_BYTES = 50 \* 1024 \* 1024/);
+  assert.match(sync, /const MAX_MEDIA_BYTES = 50 \* 1024 \* 1024/);
+  assert.match(sql, /file_size_limit = 52428800/);
 });
 
 test('IndexedDB pruning protects active workspace, undo snapshots and open editor references', () => {
@@ -78,10 +78,10 @@ test('Supabase delayed cleanup queue has owner-scoped update RLS and monotonic g
   assert.match(sql, /greatest\(new\.delete_after, old\.delete_after\)/);
 });
 
-test('V21.0.5 remains workspace schema v4 and does not reintroduce Tiptap CDN/runtime', () => {
+test('V21.0.6 remains workspace schema v4 and does not reintroduce Tiptap CDN/runtime', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.5'/);
-  assert.match(html, /workspace-schema\.js\?v=21\.0\.5/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.6'/);
+  assert.match(html, /workspace-schema\.js\?v=21\.0\.6/);
   assert.doesNotMatch(html, /cdn\.jsdelivr\.net\/npm\/@tiptap|esm\.sh\/@tiptap/);
   assert.match(roadmap, /基线：V21\.0\.4/);
 });

@@ -73,7 +73,7 @@ test('Storage SQL creates a private bucket with per-user object policies', () =>
   assert.match(storageSql, /for delete to authenticated[\s\S]*knowledge_media_gc_queue/i);
   assert.match(storageSql, /grant select, insert, update, delete on table public\.knowledge_media_gc_queue to authenticated/i);
   assert.match(storageSql, /greatest\(new\.delete_after, old\.delete_after\)/i);
-  assert.match(storageSql, /file_size_limit = 26214400/i);
+  assert.match(storageSql, /file_size_limit = 52428800/i);
 });
 
 test('legacy cloud media is normalized before Base64 migration so retired content is not re-uploaded', () => {
@@ -128,7 +128,7 @@ test('V20.3 rich-media uploads expose live byte progress and accessible status U
   assert.match(sync, /client\.auth\.getSession\(\)/);
   assert.match(sync, /xhr\.upload\.addEventListener\('progress'/);
   assert.match(sync, /onProgress\(event\.lengthComputable/);
-  assert.match(sync, /Authorization', 'Bearer ' \+ session\.access_token/);
+  assert.match(sync, /Authorization: 'Bearer ' \+ session\.access_token/);
   assert.match(app, /data-rich-upload-status/);
   assert.match(app, /role="progressbar" aria-label="附件上传进度"/);
   assert.match(app, /onProgress:progress=>setRichUploadProgress/);
@@ -147,17 +147,17 @@ test('public site branding and navigation use the Zhixing work-study-life concep
 });
 
 
-test('V21.0.5 versions all local phase-one assets to prevent mixed cached scripts', () => {
+test('V21.0.6 versions all local phase-one assets to prevent mixed cached scripts', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   for (const file of ['workspace-schema.js','media-store.js','backup-archive.js','app.js','sync-config.js','sync-client.js']) {
-    assert.match(html, new RegExp(file.replace('.', '\\.') + '\\?v=21\\.0\\.5'));
+    assert.match(html, new RegExp(file.replace('.', '\\.') + '\\?v=21\\.0\\.6'));
   }
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.5'/);
-  assert.match(app, /发布说明 · V21\.0\.5/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.6'/);
+  assert.match(app, /发布说明 · V21\.0\.6/);
 });
 
 
-test('V21.0.5 blocks future cloud workspace versions before any normalization or overwrite', () => {
+test('V21.0.6 blocks future cloud workspace versions before any normalization or overwrite', () => {
   assert.match(sync, /云端工作区版本 v\$\{row\.state\.version\} 高于当前客户端 v4/);
   assert.match(sync, /if \(Number\.isInteger\(row\.state\.version\) && row\.state\.version > 4\)/);
   assert.match(sync, /function normaliseCloudRow\(row\)/);
@@ -183,4 +183,17 @@ test('full media ZIP backup includes workspace, manifest, MIME metadata and bina
   assert.match(app, /manifest\.json/);
   assert.match(app, /media\//);
   assert.match(app, /async function importFullBackup/);
+});
+
+
+test('large Supabase media uploads use TUS with direct Storage host and 6 MiB chunks', () => {
+  assert.match(sync, /RESUMABLE_UPLOAD_THRESHOLD = 6 \* 1024 \* 1024/);
+  assert.match(sync, /TUS_CHUNK_BYTES = 6 \* 1024 \* 1024/);
+  assert.match(sync, /storage\.supabase\.co/);
+  assert.match(sync, /Tus-Resumable': '1\.0\.0'/);
+  assert.match(sync, /'Upload-Length': String\(file\.size\)/);
+  assert.match(sync, /'Upload-Metadata': uploadMetadata/);
+  assert.match(sync, /'Content-Type': 'application\/offset\+octet-stream'/);
+  assert.match(sync, /readTusOffset\(uploadUrl, uploadHeaders\)/);
+  assert.match(sync, /onProgress\(Math\.min\(99, offset \/ file\.size \* 100\)\)/);
 });

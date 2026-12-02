@@ -7,7 +7,10 @@
   const MEDIA_GC_KEY = 'zhixing-storage-gc-queue-v1';
   const MEDIA_GC_GRACE_MS = 24 * 60 * 60 * 1000;
   const MEDIA_GC_POLL_MS = 5 * 60 * 1000;
-  const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+  // Safe cross-plan Supabase limit: Free projects support up to 50 MB per object.
+  const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
+  const RESUMABLE_UPLOAD_THRESHOLD = 6 * 1024 * 1024;
+  const TUS_CHUNK_BYTES = 6 * 1024 * 1024;
   let mediaGcInFlight = false;
   let mediaGcTimer = null;
   const SIGNED_URL_TTL = 900;
@@ -151,23 +154,148 @@
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
     return 'f' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 18);
   }
-    async function uploadBlobToStorage(blob, mime, filename) {
-    if (!blob || Number(blob.size) > MAX_MEDIA_BYTES) throw new Error('单个附件不能超过 25 MiB。');
-    if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
-    if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API，请检查 SDK 是否加载成功。');
-    const safeMime = String(mime || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
-    const path = String(user.id).toLowerCase() + '/' + makeMediaId() + '.' + extensionForMime(safeMime, filename);
-    const { data, error } = await client.storage.from(STORAGE_BUCKET).upload(path, blob, {
-      cacheControl: '3600',
-      contentType: safeMime,
-      upsert: false
-    });
-    if (error) throw error;
-    return 'supabase-storage://' + STORAGE_BUCKET + '/' + (data && data.path ? data.path : path);
+  function encodeTusMetadataValue(value) {
+    const bytes = new TextEncoder().encode(String(value == null ? '' : value));
+    let binary = '';
+    for (let index = 0; index < bytes.length; index++) binary += String.fromCharCode(bytes[index]);
+    return btoa(binary);
   }
-  async function uploadMediaFile(file, contentType, options = {}) {
-    if (!file || typeof file !== 'object') throw new Error('没有选择有效的附件文件。');
-    if (Number(file.size) > MAX_MEDIA_BYTES) throw new Error('单个附件不能超过 25 MiB。');
+  function getTusEndpoint(projectUrl) {
+    const parsed = new URL(projectUrl);
+    const host = parsed.hostname;
+    // Supabase recommends the direct Storage hostname for large uploads.
+    // Custom domains fall back to the configured project origin.
+    const directHost = host.match(/^([a-z0-9-]+)\.supabase\.co$/i);
+    const origin = directHost
+      ? parsed.protocol + '//' + directHost[1] + '.storage.supabase.co'
+      : parsed.origin;
+    return origin.replace(/\/+$/, '') + '/storage/v1/upload/resumable';
+  }
+  function xhrRequest(method, url, headers, body, onUploadProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(method, url, true);
+      Object.entries(headers || {}).forEach(([name, value]) => xhr.setRequestHeader(name, String(value)));
+      if (onUploadProgress && xhr.upload) {
+        xhr.upload.addEventListener('progress', event => onUploadProgress(event));
+      }
+      xhr.onload = () => resolve({
+        status: xhr.status,
+        responseText: xhr.responseText || '',
+        location: xhr.getResponseHeader('Location') || '',
+        uploadOffset: xhr.getResponseHeader('Upload-Offset'),
+        statusText: xhr.statusText || ''
+      });
+      xhr.onerror = () => reject(new Error('网络连接中断，Storage 上传未完成。'));
+      xhr.onabort = () => reject(new Error('上传已取消。'));
+      xhr.ontimeout = () => reject(new Error('Storage 上传超时。'));
+      xhr.send(body == null ? null : body);
+    });
+  }
+  function storageErrorMessage(result, fallback) {
+    let payload = null;
+    try { payload = result && result.responseText ? JSON.parse(result.responseText) : null; } catch (_) {}
+    return String(payload && (payload.message || payload.error_description || payload.error) || fallback || ('Storage 上传失败（HTTP ' + (result && result.status || '未知') + '）。'));
+  }
+  async function readTusOffset(uploadUrl, headers) {
+    let lastError = null;
+    for (let attempt = 0; attempt < TUS_RETRY_DELAYS.length; attempt++) {
+      try {
+        if (attempt > 0) await waitForTusRetry(attempt);
+        const result = await xhrRequest('HEAD', uploadUrl, { ...headers, 'Tus-Resumable': '1.0.0' }, null);
+        if (result.status < 200 || result.status >= 300) {
+          throw new Error(storageErrorMessage(result, '无法读取 TUS 上传进度（HTTP ' + result.status + '）。'));
+        }
+        if (result.uploadOffset == null || String(result.uploadOffset).trim() === '') throw new Error('Supabase TUS 服务未返回有效的 Upload-Offset。');
+        const offset = Number(result.uploadOffset);
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Supabase TUS 服务未返回有效的 Upload-Offset。')
+        return offset;
+      } catch (error) {
+        lastError = error;
+        if (!isRetryableTusError(error) || attempt === TUS_RETRY_DELAYS.length - 1) throw error;
+      }
+    }
+    throw lastError || new Error('无法恢复 Supabase TUS 上传。');
+  }
+  const TUS_RETRY_DELAYS = [0, 3000, 5000, 10000, 20000];
+  function waitForTusRetry(attempt) {
+    return new Promise(resolve => setTimeout(resolve, TUS_RETRY_DELAYS[Math.min(attempt, TUS_RETRY_DELAYS.length - 1)]));
+  }
+  function isRetryableTusError(error) {
+    const message = String(error && error.message || error || '');
+    const match = message.match(/HTTP\s+(\d{3})/i);
+    if (!match) return true; // Network loss / timeout: ask the server for its committed offset.
+    const statusCode = Number(match[1]);
+    return statusCode === 408 || statusCode === 409 || statusCode === 423 || statusCode === 429 || statusCode >= 500;
+  }
+  async function uploadTusResumable(file, endpoint, headers, metadata, onProgress) {
+    const uploadHeaders = { apikey: headers.apikey, Authorization: headers.Authorization };
+    const uploadMetadata = Object.entries(metadata)
+      .map(([key, value]) => key + ' ' + encodeTusMetadataValue(value))
+      .join(',');
+    const created = await xhrRequest('POST', endpoint, {
+      ...uploadHeaders,
+      'Tus-Resumable': '1.0.0',
+      'Upload-Length': String(file.size),
+      'Upload-Metadata': uploadMetadata,
+      'x-upsert': 'false'
+    }, null);
+    if (created.status !== 201 && created.status !== 200) {
+      throw new Error(storageErrorMessage(created, '无法创建 Supabase TUS 上传会话（HTTP ' + created.status + '）。'));
+    }
+    if (!created.location) throw new Error('Supabase TUS 服务没有返回上传地址 Location。');
+    const uploadUrl = new URL(created.location, endpoint).toString();
+    let offset = 0;
+    if (typeof onProgress === 'function') onProgress(0);
+
+    while (offset < file.size) {
+      const end = Math.min(offset + TUS_CHUNK_BYTES, file.size);
+      const chunk = file.slice(offset, end);
+      let retryAttempt = 0;
+      while (true) {
+        try {
+          const result = await xhrRequest('PATCH', uploadUrl, {
+            ...uploadHeaders,
+            'Tus-Resumable': '1.0.0',
+            'Upload-Offset': String(offset),
+            'Content-Type': 'application/offset+octet-stream'
+          }, chunk, event => {
+            if (typeof onProgress !== 'function') return;
+            const sent = offset + (event.lengthComputable ? event.loaded : 0);
+            onProgress(Math.min(99, sent / file.size * 100));
+          });
+          if (result.status !== 204) {
+            throw new Error(storageErrorMessage(result, 'Supabase TUS 分块上传失败（HTTP ' + result.status + '）。'));
+          }
+          const nextOffset = Number(result.uploadOffset);
+          if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset || nextOffset > file.size) {
+            throw new Error('Supabase TUS 返回了无效的上传偏移量。');
+          }
+          offset = nextOffset;
+          retryAttempt = 0;
+          if (typeof onProgress === 'function') onProgress(Math.min(99, offset / file.size * 100));
+          break;
+        } catch (error) {
+          if (!isRetryableTusError(error) || retryAttempt >= TUS_RETRY_DELAYS.length - 1) throw error;
+          await waitForTusRetry(retryAttempt++);
+          // A PATCH may have reached Storage even if its response was lost.
+          // HEAD determines the committed offset, preventing duplicate chunks.
+          const previousOffset = offset;
+          offset = await readTusOffset(uploadUrl, uploadHeaders);
+          if (offset < previousOffset) throw new Error('Supabase TUS 上传偏移量意外回退，已停止以保护附件完整性。');
+          if (offset > file.size) throw new Error('Supabase TUS 返回的上传偏移量超出文件大小。');
+          if (typeof onProgress === 'function') onProgress(Math.min(99, offset / file.size * 100));
+          // If the server committed all or part of the chunk, leave the inner
+          // retry loop so the next iteration slices exactly from the new offset.
+          if (offset > previousOffset || offset >= end) break;
+        }
+      }
+    }
+    if (typeof onProgress === 'function') onProgress(100);
+  }
+  async function uploadStorageObject(file, contentType, filename, onProgress) {
+    if (!file || typeof file.size !== 'number') throw new Error('没有选择有效的附件文件。');
+    if (Number(file.size) > MAX_MEDIA_BYTES) throw new Error('单个附件不能超过 50 MB（Supabase Free 套餐允许的最高单文件大小）。');
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     const config = readConfig();
     const { data: sessionData, error: sessionError } = await client.auth.getSession();
@@ -177,51 +305,56 @@
       throw new Error('登录状态已失效，请重新登录后上传附件。');
     }
     const safeMime = String(contentType || file.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
-    const path = String(user.id).toLowerCase() + '/' + makeMediaId() + '.' + extensionForMime(safeMime, file.name || 'attachment.bin');
+    const path = String(user.id).toLowerCase() + '/' + makeMediaId() + '.' + extensionForMime(safeMime, filename || file.name || 'attachment.bin');
     const encodedPath = path.split('/').map(segment => encodeURIComponent(segment)).join('/');
-    const endpoint = config.url.replace(/\/+$/, '') + '/storage/v1/object/' + encodeURIComponent(STORAGE_BUCKET) + '/' + encodedPath;
-    const onProgress = options && typeof options.onProgress === 'function' ? options.onProgress : null;
+    const projectOrigin = config.url.replace(/\/+$/, '');
+    const standardEndpoint = projectOrigin + '/storage/v1/object/' + encodeURIComponent(STORAGE_BUCKET) + '/' + encodedPath;
+    const authHeaders = { apikey: config.publishableKey, Authorization: 'Bearer ' + session.access_token };
 
-    // Supabase's standard SDK upload method does not expose byte-level progress.
-    // Use the same authenticated Storage REST upload endpoint through XHR so the
-    // browser can report actual transmitted bytes without exposing a privileged key.
+    if (Number(file.size) > RESUMABLE_UPLOAD_THRESHOLD) {
+      if (typeof XMLHttpRequest === 'undefined') throw new Error('当前环境不支持 TUS 分块上传；请在浏览器中打开知行台后重试。');
+      const tusEndpoint = getTusEndpoint(config.url);
+      await uploadTusResumable(file, tusEndpoint, authHeaders, {
+        bucketName: STORAGE_BUCKET,
+        objectName: path,
+        contentType: safeMime,
+        cacheControl: '3600'
+      }, onProgress);
+      return 'supabase-storage://' + STORAGE_BUCKET + '/' + path;
+    }
+
+    // Standard upload is optimal for small files (up to 6 MiB).
     if (typeof XMLHttpRequest === 'undefined') {
       const result = await client.storage.from(STORAGE_BUCKET).upload(path, file, {
         cacheControl: '3600', contentType: safeMime, upsert: false
       });
       if (result.error) throw result.error;
-      if (onProgress) onProgress(100);
+      if (typeof onProgress === 'function') onProgress(100);
       return 'supabase-storage://' + STORAGE_BUCKET + '/' + (result.data && result.data.path ? result.data.path : path);
     }
-
-    await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', endpoint, true);
-      xhr.setRequestHeader('apikey', config.publishableKey);
-      xhr.setRequestHeader('Authorization', 'Bearer ' + session.access_token);
-      xhr.setRequestHeader('Content-Type', safeMime);
-      xhr.setRequestHeader('cache-control', 'max-age=3600');
-      xhr.setRequestHeader('x-upsert', 'false');
-      xhr.upload.addEventListener('progress', event => {
-        if (!onProgress) return;
-        onProgress(event.lengthComputable && event.total > 0 ? Math.min(99, event.loaded / event.total * 100) : null);
-      });
-      xhr.onload = () => {
-        let payload = null;
-        try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (_) {}
-        if (xhr.status >= 200 && xhr.status < 300) {
-          if (onProgress) onProgress(100);
-          resolve();
-          return;
-        }
-        const message = payload && (payload.message || payload.error_description || payload.error) || ('Storage 上传失败（HTTP ' + xhr.status + '）。');
-        reject(new Error(String(message)));
-      };
-      xhr.onerror = () => reject(new Error('网络连接中断，Storage 上传未完成。'));
-      xhr.onabort = () => reject(new Error('上传已取消。'));
-      xhr.send(file);
+    const result = await xhrRequest('POST', standardEndpoint, {
+      ...authHeaders,
+      'Content-Type': safeMime,
+      'cache-control': 'max-age=3600',
+      'x-upsert': 'false'
+    }, file, event => {
+      if (typeof onProgress === 'function') onProgress(event.lengthComputable && event.total > 0 ? Math.min(99, event.loaded / event.total * 100) : null);
     });
+    if (result.status < 200 || result.status >= 300) {
+      throw new Error(storageErrorMessage(result, 'Storage 上传失败（HTTP ' + result.status + '）。'));
+    }
+    if (typeof onProgress === 'function') onProgress(100);
     return 'supabase-storage://' + STORAGE_BUCKET + '/' + path;
+  }
+  async function uploadBlobToStorage(blob, mime, filename) {
+    if (!blob || Number(blob.size) > MAX_MEDIA_BYTES) throw new Error('单个附件不能超过 50 MB。');
+    return uploadStorageObject(blob, mime || blob.type, filename || 'attachment.bin', null);
+  }
+  async function uploadMediaFile(file, contentType, options = {}) {
+    if (!file || typeof file !== 'object') throw new Error('没有选择有效的附件文件。');
+    if (Number(file.size) > MAX_MEDIA_BYTES) throw new Error('单个附件不能超过 50 MB（Supabase Free 套餐允许的最高单文件大小）。');
+    const onProgress = options && typeof options.onProgress === 'function' ? options.onProgress : null;
+    return uploadStorageObject(file, contentType, file.name || 'attachment.bin', onProgress);
   }
   async function resolveMediaUrl(reference, forceDownload, downloadName, forceRefresh) {
     if (!client || !user) throw new Error('请登录 Supabase 账号后查看私有附件。');

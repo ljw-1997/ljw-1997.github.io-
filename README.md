@@ -1,6 +1,6 @@
 # 知行台 · 工作学习生活
 
-**当前版本：V21.0.5（第一阶段：数据安全与可靠性）**
+**当前版本：V21.0.6（第一阶段：数据安全与可靠性；50 MB 附件与 TUS 分块上传）**
 
 知行台是一个无需构建步骤的个人工作台，用于统一记录工作进展、学习收获与生活事项，并沉淀可复用的知识和外部资源。工程采用原生 HTML、CSS 与 JavaScript，可直接部署到 GitHub Pages；数据默认保存在当前浏览器，也可选接入 Supabase 实现跨设备同步。
 
@@ -68,7 +68,7 @@ python -m http.server 8000
 
 云同步为可选功能。不配置 Supabase 时，知行台仍可在当前浏览器本地使用。配置并登录后，工作区数据可在同一账号的多台设备间同步。
 
-1. 首次接入 Supabase 的新项目，在 Dashboard → SQL Editor 中运行 `supabase/sql/workspace-schema.sql` 和 `supabase/sql/storage-media.sql`。如果你已经在使用 V21.0.4 的 Supabase 项目，工作区表已经存在，本次只需重新运行 `supabase/sql/storage-media.sql`，以设置 25 MiB 上传限制并创建延迟回收队列、RLS 与保护等待期的触发器；不要重建或删除工作区表。
+1. 在 Supabase Dashboard → Storage → Settings 中先把 **Global file size limit** 设置为 `50 MB`（Free 套餐最高 50 MB）。再在 SQL Editor 运行 `supabase/sql/storage-media.sql`，把私有 Bucket 限制同步到 50 MiB 并创建延迟回收队列、RLS 与保护等待期的触发器。已有 V21.0.4/V21.0.5 项目不需要重建工作区表，也不要重跑 `workspace-schema.sql`。
 2. 在 Supabase Project Connect / API Keys 页面获取 Project URL 和 **publishable key**（旧项目 anon key 也可使用）。
 3. 在知行台 **设置与数据 → 云端同步 → Supabase 连接配置** 中填写 URL 和 key，保存并登录。
 4. 首次迁移本机数据、恢复云端或处理冲突时，按页面提示明确选择操作。覆盖数据前建议先导出当前工作区 JSON。
@@ -96,11 +96,11 @@ python -m http.server 8000
 - 完整 ZIP 导出上限为 512 MiB；完整备份可用于更换浏览器/设备或迁移 Supabase 项目。导入后附件先恢复到本地 IndexedDB，之后登录目标 Supabase 账号时再上传到该项目。
 - 应用检测到本地 JSON 损坏或无法读取时会进入恢复保护模式，不会用临时空数据覆盖原始内容；恢复页提供原始数据下载、有效备份导入和明确的空工作区初始化入口。
 
-## 第一阶段升级说明（V21.0.5 · 已实施）
+## 第一阶段升级说明（V21.0.5 · 已实施；上传容量增强 V21.0.6）
 
 - 工作区 Schema 维持 v4，不执行破坏性版本升级。任何高于 v4 的本地备份、嵌套备份或云端工作区都会被旧客户端拒绝，避免白名单归一化静默裁剪未来字段。
 - 新附件二进制统一存于 IndexedDB，正文保存稳定引用；在线上传成功后也保留本机 Blob 缓存，供离线查看、编辑和完整备份使用。旧 Data URL 会在首次正常启动时迁移。启动迁移会先写入媒体仓库，再保存替换后的正文；若本地保存失败，会删除本轮新建的媒体 Blob 并恢复原正文。
-- 新附件单文件上限为 25 MiB，Supabase `knowledge-media` Bucket 由 SQL 服务端同步执行该限制；已存在的更大附件不会被删除，但需压缩到限制以内才能重新上传。SQL 同时创建 RLS 保护的延迟回收队列表，并用触发器保证删除等待期只延长、不缩短。
+- 新附件单文件上限提高至 50 MB，以兼容 Supabase Free 项目当前最高单文件限制；Supabase `knowledge-media` Bucket 由 SQL 同步设置为 50 MiB（52,428,800 bytes）。超过 6 MiB 的文件自动使用 TUS 可恢复分块上传，固定 6 MiB 分块，并在短暂网络中断后查询服务端偏移继续；小文件仍使用标准上传。
 - 10 秒删除撤销窗口会保护其媒体引用；只有撤销窗口结束后，云端附件才进入 24 小时延迟回收。应用启动时先恢复未过期撤销项，再清理 IndexedDB 孤儿媒体。
 - 知识库中自动写入“知行台四阶段优化路线图”规划卡片；项目文档副本位于 `docs/optimization-roadmap.md`。
 
@@ -129,3 +129,13 @@ Node 测试和浏览器脚本不能替代真实 Supabase 项目中的账号 RLS 
 - GitHub Pages 是静态托管，公开仓库中的 HTML、CSS、JavaScript 和配置文件均可被访问。
 - Supabase 工作区表启用 RLS，客户端只访问当前 Auth 用户自己的记录；Storage 对象也按用户 UUID 目录隔离。
 - 退出云同步账号不会自动清除当前浏览器本地缓存；共享设备使用后请主动管理站点数据。
+
+
+## Supabase 附件上传容量（V21.0.6）
+
+- 应用单文件上限提高为 **50 MB**，兼容 Supabase Free 项目当前最高单文件限制。
+- 小于或等于 6 MiB 的文件继续使用标准 Storage 上传；超过 6 MiB 的文件自动使用 Supabase TUS Resumable Upload，分块大小固定为 6 MiB，并在网络错误后通过 HEAD 查询已提交偏移量后继续。
+- `supabase/sql/storage-media.sql` 将 `knowledge-media` 私有桶 `file_size_limit` 设置为 50 MiB（52,428,800 bytes）。
+- 还必须在 Supabase Dashboard → Storage → Settings 中把 **Global file size limit** 设置为至少 50 MB；全局限制优先于 Bucket 限制。Free 项目无法设置超过 50 MB。
+- Pro/Team 允许更高全局值，但本工程默认仍设为 50 MB，以确保在未知套餐和 Free 项目上可以正常工作。TUS/S3 传输本身文档上限为 50 GB；要提升本应用上限，必须同时确认项目套餐、全局设置、Bucket 限制、浏览器 IndexedDB 可用空间和应用常量，不可只调前端。
+- 单文件上限不等于总存储配额。Supabase Storage 总容量及下载流量仍按项目套餐和计费规则执行。
