@@ -2689,3 +2689,41 @@ button:disabled{cursor:not-allowed}
 @media(max-width:1000px){.domain-grid{gap:10px}.domain-card{padding:14px}}
 @media(max-width:740px){.domain-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.domain-card{padding:12px 10px;border-radius:13px}.domain-card h3{font-size:14px;margin-top:10px}.domain-card p{font-size:10px;min-height:52px}.domain-count{font-size:9px}.domain-icon{width:31px;height:31px}}
 @media(max-width:520px){.domain-grid{grid-template-columns:minmax(0,1fr);gap:9px}.domain-card{padding:14px}.domain-card p{min-height:0;margin-bottom:8px}.domain-card h3{margin:9px 0 3px}.overview-prompt{margin-top:13px}}
+
+
+/* V21.2.0 — self-hosted Tiptap editor integration */
+.rich-editor-toolbar.tiptap-toolbar{display:block;min-width:0}
+.rich-editor-toolbar.tiptap-toolbar .rich-tool-select-wrap{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%;color:#687b6c;font-size:10px;font-weight:700;white-space:nowrap}
+.rich-editor-toolbar.tiptap-toolbar .rich-tool-select{min-width:0;max-width:100%;height:38px;padding:0 8px}
+.rich-editor-toolbar.tiptap-toolbar .tiptap-select-label{flex:none}
+.rich-editor-toolbar.tiptap-toolbar .rich-tool-button:disabled{opacity:.38;cursor:not-allowed;transform:none}
+.rich-editor-toolbar.tiptap-toolbar .rich-tool-group-paragraph .rich-tool-controls,
+.rich-editor-toolbar.tiptap-toolbar .rich-tool-group-insert .rich-tool-controls{flex-wrap:wrap}
+.rich-editor-toolbar.tiptap-toolbar .rich-tool-group-paragraph .rich-tool-button,
+.rich-editor-toolbar.tiptap-toolbar .rich-tool-group-insert .rich-tool-button{flex:0 0 auto}
+.rich-editor-toolbar.tiptap-toolbar .rich-tool-group-color .rich-tool-select-wrap{width:100%;min-width:0}
+.rich-editor-toolbar.tiptap-toolbar .rich-tool-group-color .rich-tool-select{flex:1 1 auto;width:0}
+.rich-editor-surface.tiptap{white-space:normal;cursor:text;overflow-wrap:anywhere}
+.rich-editor-surface.tiptap:focus{outline:none}
+.rich-editor-surface.tiptap p.is-editor-empty:first-child::before{content:attr(data-placeholder);float:left;height:0;color:#9aa79b;pointer-events:none}
+.rich-editor-surface.tiptap .rich-image-frame{margin:6px 8px 6px 0;border:1px dashed #9fb8a0;border-radius:8px;background:#f9fbf8;cursor:default}
+.rich-editor-surface.tiptap .rich-image-frame.ProseMirror-selectednode{outline:2px solid #82a985;outline-offset:2px}
+.rich-editor-surface.tiptap .rich-image-resize-handle{position:absolute;right:0;bottom:0;width:20px;height:20px;border:2px solid #fff;border-radius:7px 0 7px 0;background:#294a35;box-shadow:0 1px 5px #19332255;cursor:nwse-resize;touch-action:none}
+.rich-editor-surface.tiptap .rich-image-resize-handle::after{content:"";position:absolute;inset:5px;border-right:2px solid #fff;border-bottom:2px solid #fff;opacity:.95}
+.rich-editor-surface.tiptap .rich-attachment{cursor:grab}
+.rich-editor-surface.tiptap .tableWrapper{max-width:100%;overflow-x:auto}
+.rich-editor-surface.tiptap table{table-layout:fixed}
+.rich-editor-surface.tiptap th.selectedCell,.rich-editor-surface.tiptap td.selectedCell{background:#edf5e9;outline:2px solid #92b58c;outline-offset:-2px}
+.tiptap-toolbar-loading{min-height:70px;display:flex;align-items:center;padding:14px 18px;color:#718475;font-size:12px;background:#f6faf4}
+.rich-editor-content-hidden{position:absolute!important;width:1px!important;height:1px!important;min-height:0!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important;opacity:0!important;pointer-events:none!important}
+@media(max-width:740px){
+ .rich-editor-toolbar.tiptap-toolbar .rich-toolbar-row-primary,
+ .rich-editor-toolbar.tiptap-toolbar .rich-toolbar-row-secondary{display:flex!important;flex-direction:column;gap:7px}
+ .rich-editor-toolbar.tiptap-toolbar .rich-tool-group{width:100%;min-width:0}
+ .rich-editor-toolbar.tiptap-toolbar .rich-tool-group-style .rich-tool-controls-selects{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+ .rich-editor-toolbar.tiptap-toolbar .rich-tool-group-style .rich-heading-select{grid-column:1/-1}
+ .rich-editor-toolbar.tiptap-toolbar .rich-tool-group-color .rich-tool-controls{display:grid;grid-template-columns:1fr 1fr}
+ .rich-editor-toolbar.tiptap-toolbar .rich-tool-group-paragraph .rich-tool-controls{flex-wrap:wrap}
+ .rich-editor-toolbar.tiptap-toolbar .rich-tool-group-insert .rich-tool-controls{flex-wrap:wrap}
+ .rich-editor-surface.tiptap{min-height:240px;padding:15px 13px}
+}

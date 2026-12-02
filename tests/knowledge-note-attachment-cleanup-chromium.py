@@ -1,11 +1,12 @@
 from pathlib import Path
+import re
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 html = (ROOT / 'index.html').read_text(encoding='utf-8')
-html = html.replace('<link rel="stylesheet" href="./styles.css" />', '')
-for src in ['./workspace-schema.js', './app.js', './sync-config.js', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js']:
-    html = html.replace(f'<script src="{src}"></script>', '')
+html = re.sub(r'<link[^>]+href=["\']\./styles\.css(?:\?[^"\']*)?["\'][^>]*>', '', html)
+html = re.sub(r'<script[^>]+src=["\'](?:\./)?(?:workspace-schema|app|rich-editor-loader|sync-config|sync-client)\.js(?:\?[^"\']*)?["\'][^>]*></script>', '', html)
+html = re.sub(r'<script[^>]+src=["\']https://cdn\.jsdelivr\.net/[^"\']+["\'][^>]*></script>', '', html)
 
 ref_removed = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/removed.pdf'
 ref_shared = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.png'
@@ -32,6 +33,47 @@ with sync_playwright() as p:
         getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {}
       }});
       window.confirm = () => true;
+      // This integration test isolates the app's attachment lifecycle from the
+      // the production Tiptap bundle. The editor API mock mirrors its contract while the
+      // actual Tiptap module is covered by source-contract tests.
+      const editorInstances = new Map();
+      const findHost = target => target?.matches?.('[data-tiptap-mount]') ? target : target?.querySelector?.('[data-tiptap-mount]');
+      window.RichEditor = {
+        mountAll(root = document) {
+          const hosts = [];
+          if (root.matches?.('[data-tiptap-mount]')) hosts.push(root);
+          hosts.push(...(root.querySelectorAll?.('[data-tiptap-mount]') || []));
+          hosts.forEach(host => {
+            const hidden = host.closest('.rich-editor-shell')?.querySelector('textarea[name="content"]');
+            host.innerHTML = hidden?.value || '';
+            host.contentEditable = 'true';
+            editorInstances.set(host, { commands: { focus() {} } });
+            const form = host.closest('form');
+            Array.from(form?.elements || []).forEach(control => {
+              if (control.dataset?.tiptapLoadingDisabled === '1') {
+                control.disabled = false;
+                delete control.dataset.tiptapLoadingDisabled;
+              }
+            });
+          });
+        },
+        get(target) { const host = findHost(target); return host && editorInstances.get(host) || null; },
+        getHTML(target) { const host = findHost(target); return host?.innerHTML || ''; },
+        getText(target) { const host = findHost(target); return host?.textContent || ''; },
+        hasMedia(target) { const host = findHost(target); return Boolean(host?.querySelector('img,a.rich-attachment')); },
+        syncForm(form) {
+          const host = findHost(form);
+          const hidden = form?.querySelector('textarea[name="content"]');
+          if (!host || !hidden || !editorInstances.has(host)) return false;
+          hidden.value = host.innerHTML;
+          return true;
+        },
+        destroyAll(root = document) {
+          for (const host of [...editorInstances.keys()]) {
+            if (host === root || root.contains?.(host)) editorInstances.delete(host);
+          }
+        }
+      };
       window.__cleanupCalls = [];
       window.EmbeddedSync = {
         onLocalSave() {},
@@ -40,7 +82,7 @@ with sync_playwright() as p:
           const serialized = JSON.stringify(currentState);
           const deleted = references.filter(reference => !serialized.includes(reference));
           const skippedReferenced = references.filter(reference => serialized.includes(reference));
-          window.__cleanupCalls.push({ references, deleted, skippedReferenced, activeEditors: document.querySelectorAll('[data-rich-editor]').length });
+          window.__cleanupCalls.push({ references, deleted, skippedReferenced, activeEditors: document.querySelectorAll('[data-tiptap-mount]').length });
           return { deletedObjects: deleted.length, skippedReferenced: skippedReferenced.length };
         }
       };
@@ -50,7 +92,7 @@ with sync_playwright() as p:
 
     page.locator('.nav-item[data-action="navigate"][data-page="knowledge"]').click()
     page.locator('[data-action="edit-note"][data-id="note-remove"]').click()
-    editor = page.locator('#modal-root [data-rich-editor]')
+    editor = page.locator('#modal-root [data-tiptap-mount]')
     assert editor.count() == 1
     editor.locator('a.rich-attachment').filter(has_text='孤立附件').evaluate('(node) => node.remove()')
     # Remove the shared reference from this card as well; the other card must keep it alive.
