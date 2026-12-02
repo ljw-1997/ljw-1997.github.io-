@@ -66,7 +66,10 @@
       requiredString(item, 'title', path, 1000);
       if (!isString(item.date) || !validDate(item.date)) issue(`${path}.date`, '必须是 YYYY-MM-DD 格式的有效日期。');
       if (item.minutes !== undefined && (!isFiniteNumber(item.minutes) || item.minutes < 0 || item.minutes > 1440)) issue(`${path}.minutes`, '必须是 0 到 1440 之间的有限数字。');
-      if (item.domain !== undefined && !['工作', '学习', '生活'].includes(item.domain)) issue(`${path}.domain`, '只能是工作、学习或生活。');
+      // `domain` is a migratable field: old workspaces may contain legacy/custom
+      // labels or non-string values. The app normalizer canonicalizes it to one of
+      // 工作 / 学习 / 生活 before strict validation and persistence. Do not reject
+      // an otherwise recoverable workspace here, including during mixed-cache deploys.
       for (const key of ['category', 'content', 'next', 'createdAt', 'updatedAt']) optionalString(item, key, path);
     });
 

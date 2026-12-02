@@ -66,6 +66,25 @@ test('schema-invalid JSON is preserved and enters recovery mode', () => {
   assert.match(result.recovery.reason, /records\[0\]\.date/);
 });
 
+
+test('three records with legacy, whitespace-padded and non-string domains load and persist without recovery', () => {
+  const raw = JSON.stringify({
+    version: 4,
+    records: [
+      { id: 'r1', title: '事项一', date: '2026-12-01', domain: '项目' },
+      { id: 'r2', title: '事项二', date: '2026-12-01', domain: ' 工作 ' },
+      { id: 'r3', title: '事项三', date: '2026-12-01', domain: null },
+    ],
+    resources: [],
+    notes: [],
+  });
+  const result = runLoadState(raw);
+  assert.equal(result.recovery.active, false);
+  assert.deepEqual(result.state.records.map(record => record.domain), ['学习', '工作', '学习']);
+  assert.ok(result.persisted);
+  assert.deepEqual(JSON.parse(result.persisted.value).records.map(record => record.domain), ['学习', '工作', '学习']);
+});
+
 test('storage read failures enter recovery mode without inventing a source backup', () => {
   const result = runLoadState(null, true);
   assert.equal(result.recovery.active, true);

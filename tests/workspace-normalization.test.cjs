@@ -107,6 +107,23 @@ test('strict normalization migrates legacy, custom and missing record domains be
   assert.deepEqual(input.records.map(record => record.domain), ['项目', '个人', undefined, '工作', '生活'], 'migration must not mutate the source backup');
 });
 
+
+test('strict normalization canonicalizes whitespace, non-string and arbitrary legacy domains before schema validation', () => {
+  const normalize = createNormalizer();
+  const clean = normalize({
+    version: 4,
+    records: [
+      { id: 'r1', title: '空格领域', date: '2026-12-01', domain: ' 工作 ' },
+      { id: 'r2', title: '空值领域', date: '2026-12-01', domain: null },
+      { id: 'r3', title: '对象领域', date: '2026-12-01', domain: { legacy: true } },
+      { id: 'r4', title: '数字领域', date: '2026-12-01', domain: 42 },
+    ],
+    resources: [],
+    notes: [],
+  }, true);
+  assert.deepEqual(clean.records.map(record => record.domain), ['工作', '学习', '学习', '学习']);
+});
+
 test('strict normalization still rejects unrelated structural errors after domain migration', () => {
   const normalize = createNormalizer();
   assert.throws(() => normalize({

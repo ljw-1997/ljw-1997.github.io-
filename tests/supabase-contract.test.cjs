@@ -137,3 +137,13 @@ test('public site branding and navigation use the Zhixing work-study-life concep
   assert.match(html, /data-page="dashboard"[^>]*>[\s\S]*?总览/);
   assert.doesNotMatch(html, /学习地图|学习总览|data-page="learning"|我的学习站/);
 });
+
+
+test('V21.0.4 versions local asset URLs to prevent mixed cached application and schema scripts', () => {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.match(html, /workspace-schema\.js\?v=21\.0\.4/);
+  assert.match(html, /app\.js\?v=21\.0\.4/);
+  assert.match(html, /sync-client\.js\?v=21\.0\.4/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.4'/);
+  assert.match(app, /发布说明 · V21\.0\.4/);
+});
