@@ -1,0 +1,87 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const schema = require('../workspace-schema.js');
+
+const app = fs.readFileSync(require.resolve('../app.js'), 'utf8');
+const start = app.indexOf('function defaultState()');
+const end = app.indexOf('\nlet workspaceRecovery', start);
+assert.ok(start >= 0 && end > start, 'workspace normalizer source must remain discoverable');
+const source = app.slice(start, end);
+
+function createNormalizer() {
+  const context = {
+    window: { EmbeddedWorkspaceSchema: schema },
+    uid: prefix => `${prefix}-generated`,
+    todayStr: () => '2026-12-02',
+  };
+  vm.createContext(context);
+  vm.runInContext(source, context);
+  return (value, strict = false) => JSON.parse(JSON.stringify(context.normalizeWorkspaceState(value, strict)));
+}
+
+test('v4 normalizer keeps only the supported workspace collections and preferences', () => {
+  const normalize = createNormalizer();
+  const clean = normalize({
+    version: 3,
+    profileName: '知行者',
+    resourceFilter: '全部',
+    records: [{ id: 'r1', title: '旧记录', date: '2026-11-30', minutes: 25, notes: 'legacy', lessonId: 'l1' }],
+    resources: [{ id: 'u1', title: '工具', url: 'https://example.com', legacyCourseId: 'c1' }],
+    notes: [{ id: 'n1', title: '经验', content: '<p>保留正文</p>', lessonBody: 'retired' }],
+    learningMap: [{ id: 'map-1' }],
+    courses: [{ id: 'course-1' }],
+    stages: [{ id: 'stage-1' }],
+    completedLessons: ['lesson-1'],
+    readingPosition: { lessonId: 'lesson-1', offset: 100 },
+    undo: [{ type: 'lesson-delete' }],
+  });
+
+  assert.deepEqual(Object.keys(clean).sort(), ['notes', 'profileName', 'records', 'resourceFilter', 'resources', 'version']);
+  assert.equal(clean.version, 4);
+  assert.equal(clean.profileName, '知行者');
+  assert.equal(clean.records[0].domain, '学习', 'older records without a domain remain classified as study');
+  assert.equal(Object.hasOwn(clean.records[0], 'lessonId'), false);
+  assert.equal(Object.hasOwn(clean.resources[0], 'legacyCourseId'), false);
+  assert.equal(Object.hasOwn(clean.notes[0], 'lessonBody'), false);
+  assert.equal(clean.notes[0].content, '<p>保留正文</p>');
+  assert.equal(Object.hasOwn(clean, 'learningMap'), false);
+  assert.equal(Object.hasOwn(clean, 'completedLessons'), false);
+  assert.equal(Object.hasOwn(clean, 'readingPosition'), false);
+});
+
+test('strict current-backup import strips retired fields while preserving valid work, study and life records', () => {
+  const normalize = createNormalizer();
+  const input = {
+    version: 4,
+    profileName: '朋友',
+    records: [
+      { id: 'w', title: '工作事项', date: '2026-12-01', domain: '工作', minutes: 30 },
+      { id: 's', title: '学习笔记', date: '2026-12-01', domain: '学习', minutes: 40 },
+      { id: 'l', title: '生活安排', date: '2026-12-01', domain: '生活', minutes: 20 },
+    ],
+    resources: [],
+    notes: [{ id: 'n', title: '图片知识卡片', content: '<p><img src="supabase-storage://knowledge-media/00000000-0000-0000-0000-000000000001/image.png"></p>' }],
+    courseEdits: [{ id: 'obsolete' }],
+    lessonEdits: { old: true },
+  };
+  const clean = normalize(input, true);
+  assert.deepEqual(clean.records.map(record => record.domain), ['工作', '学习', '生活']);
+  assert.match(clean.notes[0].content, /supabase-storage:\/\/knowledge-media/);
+  assert.equal(Object.hasOwn(clean, 'courseEdits'), false);
+  assert.equal(Object.hasOwn(clean, 'lessonEdits'), false);
+});
+
+test('unknown record domains safely fall back to study and removed properties are not copied', () => {
+  const normalize = createNormalizer();
+  const clean = normalize({
+    records: [{ id: 'r1', title: '事项', date: '2026-12-02', domain: '课程', minutes: 15, courseId: 'legacy' }],
+    resources: [],
+    notes: [],
+    activeCourse: 'legacy-course',
+  });
+  assert.equal(clean.records[0].domain, '学习');
+  assert.equal(Object.hasOwn(clean.records[0], 'courseId'), false);
+  assert.equal(Object.hasOwn(clean, 'activeCourse'), false);
+});

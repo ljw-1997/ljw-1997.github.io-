@@ -438,11 +438,18 @@
   }
   async function migrateCloudRowMedia(rawRow) {
     const row = normaliseCloudRow(rawRow);
-    if (!row || !containsInlineMedia(row.state)) return row;
+    if (!row) return row;
+    // Normalize to the current allow-listed workspace before traversing inline media.
+    // This prevents retired module-only Base64 payloads from being uploaded again.
+    const adapter = app();
+    const sourceState = adapter && typeof adapter.normalizeWorkspaceState === 'function'
+      ? adapter.normalizeWorkspaceState(row.state)
+      : row.state;
+    if (!containsInlineMedia(sourceState)) return row;
     const key = String(user && user.id || '') + ':' + row.revision;
     if (mediaMigrationInFlight.has(key)) return mediaMigrationInFlight.get(key);
     const task = (async () => {
-      const result = await migrateStateInlineMedia(row.state);
+      const result = await migrateStateInlineMedia(sourceState);
       if (!result.changed) return row;
       const { data, error } = await client.from(TABLE)
         .update({ state: result.state, revision: row.revision + 1, updated_at: new Date().toISOString() })
@@ -451,7 +458,7 @@
       if (error) throw error;
       if (data) return normaliseCloudRow(data);
       const latest = await fetchRow();
-      if (latest && !containsInlineMedia(latest.state)) return latest;
+      if (latest && !containsInlineMedia(adapter && typeof adapter.normalizeWorkspaceState === 'function' ? adapter.normalizeWorkspaceState(latest.state) : latest.state)) return latest;
       throw new Error('云端附件迁移期间检测到并发修改；原始数据库内容未被覆盖，请重新同步。');
     })();
     mediaMigrationInFlight.set(key, task);
@@ -494,11 +501,11 @@
     } finally {
       applyingRemote = false;
     }
-    // The application may normalise/migrate the incoming workspace before saving it.
-    // Treat that normalised local snapshot as the acknowledged remote state so that
-    // applying a remote update never immediately echoes the same data back to cloud.
-    const appliedSnapshot = getAppStateOrThrow();
-    setLinked(row, appliedSnapshot);
+    // The application normalises incoming data to its current allow-listed schema.
+    // If retired fields or an older schema version were removed, acknowledge the
+    // raw remote payload as the base so the cleaned local snapshot is pushed back
+    // with revision compare-and-swap. This physically retires obsolete cloud data.
+    setLinked(row, row.state);
     if (message && lastRemoteNoticeKey !== noticeKey) {
       lastRemoteNoticeKey = noticeKey;
       toast(message);
@@ -513,7 +520,7 @@
     if (pushTimer) clearTimeout(pushTimer);
     pushTimer = null;
     setStatus('conflict', message || '另一台设备已更新云端数据。自动上传已暂停，请选择保留哪个版本。');
-    toast('检测到同步冲突：请打开「偏好与数据 → 云端同步」选择保留云端或本机版本。');
+    toast('检测到同步冲突：请打开「设置与数据 → 云端同步」选择保留云端或本机版本。');
   }
   async function handleRemoteRow(rawRow) {
     if (!user || status.mode === 'needs-upload' || status.mode === 'needs-restore' || status.mode === 'conflict') return;
@@ -639,9 +646,15 @@
         return;
       }
       const matchesLastSynced = localFp === meta.fingerprint;
+      const adapter = app();
+      let matchesAfterNormalisation = false;
+      if (adapter && typeof adapter.normalizeWorkspaceState === 'function') {
+        try { matchesAfterNormalisation = fingerprint(adapter.normalizeWorkspaceState(row.state)) === localFp; }
+        catch (_) { matchesAfterNormalisation = false; }
+      }
       if (row.revision > Number(meta.revision || 0)) {
-        if (matchesLastSynced) {
-          applyRemote(row, '已同步其他设备上的最新数据。');
+        if (matchesLastSynced || matchesAfterNormalisation) {
+          applyRemote(row, matchesAfterNormalisation && !matchesLastSynced ? '已清理云端旧版字段并同步当前工作区。' : '已同步其他设备上的最新数据。');
         } else {
           showConflict(row, '本机与云端在上次同步后都发生了修改。为避免丢失数据，请选择保留哪个版本。');
         }
@@ -820,15 +833,15 @@
     }
     const row = normaliseCloudRow(data);
     setLinked(row, snapshot);
-    toast('本机学习数据已迁移到云端。');
+    toast('本机工作区数据已迁移到云端。');
   }
   async function restoreCloud() {
     if (!user) throw new Error('请先登录。');
     let row = await fetchRow();
     if (!row) { setStatus('needs-upload', '云端没有数据，可以将此设备数据迁移到云端。'); return; }
     row = await migrateCloudRowMedia(row);
-    if (!window.confirm('从云端恢复会覆盖此浏览器当前的学习数据。建议先导出本机 JSON 备份。确定继续吗？')) return;
-    applyRemote(row, '已从云端恢复学习数据。');
+    if (!window.confirm('从云端恢复会覆盖此浏览器当前的工作区数据。建议先导出本机 JSON 备份。确定继续吗？')) return;
+    applyRemote(row, '已从云端恢复工作区数据。');
   }
   async function overwriteCloudWithLocal(expectedRow) {
     if (!user) throw new Error('请先登录。');

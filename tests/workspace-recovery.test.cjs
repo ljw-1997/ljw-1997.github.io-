@@ -18,7 +18,7 @@ function runLoadState(raw, shouldThrowOnRead = false) {
     JSON,
     String,
     isPlainObject: schema.isPlainObject,
-    defaultState: () => ({ version: 3, records: [], resources: [], notes: [] }),
+    defaultState: () => ({ version: 4, profileName: '朋友', records: [], resources: [], notes: [], resourceFilter: '全部' }),
     normalizeWorkspaceState(candidate, strict) {
       const copy = JSON.parse(JSON.stringify(candidate));
       if (strict) {
@@ -40,7 +40,7 @@ function runLoadState(raw, shouldThrowOnRead = false) {
 }
 
 test('valid local workspace loads without entering recovery mode', () => {
-  const raw = JSON.stringify({ version: 3, records: [], resources: [], notes: [] });
+  const raw = JSON.stringify({ version: 4, profileName: '朋友', records: [], resources: [], notes: [], resourceFilter: '全部' });
   const result = runLoadState(raw);
   assert.equal(result.recovery.active, false);
   assert.deepEqual(result.state.records, []);
@@ -55,7 +55,7 @@ test('malformed JSON is preserved verbatim and enters recovery mode', () => {
 });
 
 test('schema-invalid JSON is preserved and enters recovery mode', () => {
-  const raw = JSON.stringify({ version: 3, records: [{ id: 'r1', title: 'bad', date: 'not-a-date' }] });
+  const raw = JSON.stringify({ version: 4, records: [{ id: 'r1', title: 'bad', date: 'not-a-date' }] });
   const result = runLoadState(raw);
   assert.equal(result.recovery.active, true);
   assert.equal(result.recovery.raw, raw);

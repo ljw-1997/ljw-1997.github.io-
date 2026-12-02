@@ -38,8 +38,8 @@ test('font-size toolbar reads the selected script run as its chosen base size', 
 
 test('superscript and subscript use the same explicit 5/6 glyph scale in editing and reading views', () => {
   for (const selector of [
-    '.rich-editor-surface sup,.knowledge-rich-content sup,.editable-lesson-body sup',
-    '.rich-editor-surface sub,.knowledge-rich-content sub,.editable-lesson-body sub',
+    '.rich-editor-surface sup,.knowledge-rich-content sup',
+    '.rich-editor-surface sub,.knowledge-rich-content sub',
   ]) {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const match = css.match(new RegExp(`${escaped}\\{([^}]*)\\}`));

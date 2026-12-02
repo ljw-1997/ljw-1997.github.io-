@@ -44,7 +44,7 @@ test('global motion honors reduced-motion preferences', () => {
 test('page entrances only run after an actual page change', () => {
   assert.match(app, /let lastRenderedPage=null;/);
   assert.match(app, /const pageChanged=lastRenderedPage!==ui\.page;/);
-  assert.match(app, /if\(pageChanged\)\{/);
+  assert.match(app, /if\(pageChanged\)main\.classList\.add\(/);
   assert.match(app, /main\.classList\.remove\('is-page-entering'\)/);
   assert.match(css, /\.main\.is-page-entering>\.page-head/);
   assert.match(css, /\.main\.is-page-entering \.knowledge-grid>\.note-card/);

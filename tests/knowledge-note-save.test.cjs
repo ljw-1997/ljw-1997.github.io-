@@ -10,26 +10,26 @@ assert.notEqual(submitStart, -1, 'form submit listener must exist');
 assert.notEqual(submitEnd, -1, 'form submit listener must have a boundary');
 const submitHandler = app.slice(submitStart, submitEnd);
 const editStart = submitHandler.indexOf("if(type==='note-edit')");
-const editEnd = submitHandler.indexOf("if(type==='lesson-create')", editStart);
+const editEnd = submitHandler.indexOf("if(type==='resource-edit')", editStart);
 assert.notEqual(editStart, -1, 'note edit submit branch must exist');
-assert.notEqual(editEnd, -1, 'note edit branch must end before lesson creation');
+assert.notEqual(editEnd, -1, 'note edit branch must end before resource edit');
 const noteEdit = submitHandler.slice(editStart, editEnd);
 
 test('note edit reads the current rich editor DOM instead of relying on a possibly stale FormData value', () => {
   assert.match(noteEdit, /form\.querySelector\('\[data-rich-editor\]'\)/);
   assert.match(noteEdit, /editor\?editor\.innerHTML/);
-  assert.match(noteEdit, /sanitizeKnowledgeHtml\(rawContent\)/);
+  assert.match(noteEdit, /sanitizeKnowledgeHtml\(editor\?editor\.innerHTML/);
 });
 
 test('note edit does not close or announce success when local persistence fails', () => {
-  assert.match(noteEdit, /if\(!save\(\)\)\{Object\.assign\(n,previous\);return;\}/);
+  assert.match(noteEdit, /if\(!save\(\)\)\{Object\.assign\(note,previous\);return;\}/);
   assert.ok(noteEdit.indexOf('if(!save())') < noteEdit.indexOf("ui.noteMode='view'"));
   assert.ok(noteEdit.indexOf('if(!save())') < noteEdit.indexOf("showToast('知识卡片已更新')"));
 });
 
 test('note edit restores the in-memory card when localStorage rejects the write', () => {
-  assert.match(noteEdit, /const previous=\{title:n\.title,category:n\.category,content:n\.content,updatedAt:n\.updatedAt\}/);
-  assert.match(noteEdit, /Object\.assign\(n,previous\)/);
+  assert.match(noteEdit, /const previous=\{title:note\.title,category:note\.category,content:note\.content,updatedAt:note\.updatedAt\}/);
+  assert.match(noteEdit, /Object\.assign\(note,previous\)/);
 });
 
 test('successful note edits only show completion after save returns true', () => {
@@ -38,9 +38,6 @@ test('successful note edits only show completion after save returns true', () =>
 
 test('other edit forms also preserve the editor when persistence fails', () => {
   const branches = [
-    ["if(type==='course-edit')", "if(type==='lesson-edit')"],
-    ["if(type==='lesson-edit')", "if(type==='stage-edit')"],
-    ["if(type==='stage-edit')", "if(type==='record-edit')"],
     ["if(type==='record-edit')", "if(type==='record')"],
     ["if(type==='resource-edit')", "if(type==='resource')"]
   ];

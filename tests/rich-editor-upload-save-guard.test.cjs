@@ -26,7 +26,6 @@ test('upload progress includes submit buttons associated from outside the form v
 });
 
 test('form submission is blocked while image or attachment insertion is pending', () => {
-  assert.match(submit, /pendingRichUpload/);
   assert.match(submit, /hasPendingRichUpload\(form\)/);
   assert.match(app, /panel\.dataset\.state==='uploading'/);
   assert.match(submit, /请等待完成后再保存/);

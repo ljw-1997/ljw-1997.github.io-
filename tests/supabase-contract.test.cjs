@@ -40,13 +40,22 @@ test('sync client retains revision compare-and-swap and per-user filtering', () 
 
 test('recovery mode blocks save, cloud read-apply, and exposes original-data export', () => {
   assert.match(app, /if\(workspaceRecovery\.active\)\{showToast\('本地数据处于恢复保护模式/);
-  assert.match(app, /normalizeWorkspaceState\(saved,true\)/);
+  assert.match(app, /normalizeWorkspaceState\(incoming,true\)/);
   assert.match(app, /workspaceRecovery\.active&&typeof workspaceRecovery\.raw==='string'&&!workspaceRecovery\.originalExported/);
   assert.match(app, /recovery-export-original/);
   assert.match(app, /if\(workspaceRecovery\.active\)throw new Error\('本机工作区处于恢复保护模式/);
   assert.match(sync, /isRecoveryMode\(\)/);
 });
 
+
+
+test('legacy cloud workspaces are normalized locally and written back without retired fields', () => {
+  assert.match(sync, /function applyRemote\(row, message\)/);
+  assert.match(sync, /setLinked\(row, row\.state\)/);
+  assert.match(sync, /matchesAfterNormalisation/);
+  assert.match(sync, /adapter\.normalizeWorkspaceState\(row\.state\)/);
+  assert.match(app, /normalizeWorkspaceState:\(incoming\)=>normalizeWorkspaceState\(incoming,true\)/);
+});
 
 test('Storage SQL creates a private bucket with per-user object policies', () => {
   const storageSql = fs.readFileSync(path.join(root, 'supabase/sql/storage-media.sql'), 'utf8');
@@ -57,6 +66,14 @@ test('Storage SQL creates a private bucket with per-user object policies', () =>
   assert.match(storageSql, /for update\s+to authenticated\s+using[\s\S]*with check/i);
   assert.match(storageSql, /for delete\s+to authenticated\s+using/i);
   assert.doesNotMatch(storageSql, /public\s*=\s*true/i);
+});
+
+test('legacy cloud media is normalized before Base64 migration so retired content is not re-uploaded', () => {
+  const start = sync.indexOf('async function migrateCloudRowMedia(rawRow)');
+  const end = sync.indexOf('  async function fetchRow()', start);
+  const migration = sync.slice(start, end);
+  assert.match(migration, /adapter\.normalizeWorkspaceState\(row\.state\)/);
+  assert.match(migration, /migrateStateInlineMedia\(sourceState\)/);
 });
 
 test('browser sync uploads and signs private Storage media, then migrates legacy Base64 HTML', () => {
@@ -88,7 +105,7 @@ test('Storage cleanup scans only the authenticated user tree and deletes through
 });
 
 test('module deletion keeps attachments during undo and reclaims only after undo expiry', () => {
-  assert.match(app, /const mediaBefore=collectWorkspaceStorageMediaReferences\(undoBefore\)/);
+  assert.match(app, /const mediaBefore=collectWorkspaceStorageMediaReferences\(before\)/);
   assert.match(app, /const mediaAfter=collectWorkspaceStorageMediaReferences\(state\)/);
   assert.match(app, /mediaCandidates=Array\.from\(mediaBefore\)\.filter\(reference=>!mediaAfter\.has\(reference\)\)/);
   assert.match(app, /cleanupExpiredStorageMedia\(entry\)/);
@@ -111,11 +128,12 @@ test('V20.3 rich-media uploads expose live byte progress and accessible status U
   assert.match(app, /正在读取到本机/);
 });
 
-test('V20.3 public site branding is renamed to 我的学习站', () => {
+test('public site branding and navigation use the Zhixing work-study-life concept', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(html, /<title>我的学习站 · 学习工作台<\/title>/);
-  assert.match(html, /aria-label="我的学习站"/);
-  assert.match(html, /<div class="brand-title">我的学习站<\/div>/);
-  assert.match(html, /<span>我的学习站<\/span>/);
-  assert.doesNotMatch(html, /嵌入式学习站|EMBEDDED LEARNING STATION/);
+  assert.match(html, /<title>知行台 · 工作学习生活<\/title>/);
+  assert.match(html, /aria-label="知行台"/);
+  assert.match(html, /<div class="brand-title">知行台<\/div>/);
+  assert.match(html, /<span>知行台<\/span>/);
+  assert.match(html, /data-page="dashboard"[^>]*>[\s\S]*?总览/);
+  assert.doesNotMatch(html, /学习地图|学习总览|data-page="learning"|我的学习站/);
 });
