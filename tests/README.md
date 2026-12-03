@@ -22,6 +22,15 @@ node --test tests/*.test.cjs
 
 ## Chromium 富文本测试
 
+混合字号切换标题回归：
+
+```bash
+python3 tests/rich-editor-block-format-chromium.py
+```
+
+该测试将六段文字分别设为 13/16/18/24/32/48px，切换 H1/H2/H3/H4/正文，并验证保存净化及重复净化后每段字号保持不变。
+
+
 需要 Python Playwright 和 Chromium：
 
 ```bash
@@ -39,6 +48,14 @@ python3 tests/rich-editor-full-tool-matrix-chromium.py
 python3 tests/resource-library-chromium.py
 ```
 
+## Storage 回收队列批量立即删除 Chromium 测试
+
+```bash
+python3 tests/storage-gc-delete-all-chromium.py
+```
+
+该测试使用 205 个队列附件验证“全部立即永久删除”会按 100/100/5 分批处理，并在完成后刷新队列。
+
 ## 知识卡片附件清理 Chromium 测试
 
 ```bash
@@ -46,3 +63,6 @@ python3 tests/knowledge-note-attachment-cleanup-chromium.py
 ```
 
 该测试验证：编辑知识卡片移除附件并保存后，清理调用发生在编辑器关闭之后；不再被工作区引用的对象进入删除候选，而另一张卡片仍在使用的共享附件会被保留。实际 Supabase Storage 删除还会由同步客户端复核本机、云端、撤销队列和活动编辑器引用。
+
+
+回收队列数据访问使用带精确总数的分页读取，避免 PostgREST 单页最大返回数导致“全部删除”漏项。该契约由 `storage-gc-delete-all.test.cjs` 检查。

@@ -475,13 +475,28 @@
       if (path) rememberQueuedItem({ path, scheduledAt: item.scheduledAt, deleteAfter: item.deleteAfter });
     });
     try {
-      const { data: queued, error } = await client.from('knowledge_media_gc_queue')
-        .select('object_path,scheduled_at,delete_after').eq('user_id', user.id).limit(5000);
-      if (error) throw error;
-      (Array.isArray(queued) ? queued : []).forEach(item => {
-        if (typeof item.object_path === 'string') rememberQueuedItem({ path: item.object_path, scheduledAt: item.scheduled_at, deleteAfter: Date.parse(item.delete_after || '') });
-      });
-    } catch (_) { /* Older projects can use the local fallback queue until SQL is applied. */ }
+      // Read the entire durable queue in bounded pages. A single fixed-size query
+      // can silently omit later rows on projects whose PostgREST max_rows is
+      // lower, which made the bulk "delete all" action incomplete.
+      const pageSize = 500;
+      let offset = 0;
+      while (true) {
+        const { data: queued, error, count } = await client.from('knowledge_media_gc_queue')
+          .select('object_path,scheduled_at,delete_after', { count: 'exact' }).eq('user_id', user.id)
+          .range(offset, offset + pageSize - 1);
+        if (error) throw error;
+        const rows = Array.isArray(queued) ? queued : [];
+        rows.forEach(item => {
+          if (typeof item.object_path === 'string') rememberQueuedItem({ path: item.object_path, scheduledAt: item.scheduled_at, deleteAfter: Date.parse(item.delete_after || '') });
+        });
+        if (!rows.length || (count !== null && count !== undefined && Number.isFinite(Number(count)) && offset + rows.length >= Number(count))) break;
+        offset += rows.length;
+        if (offset > 200000) throw new Error('回收队列项目过多，已停止扫描；请分批处理或联系管理员。');
+      }
+    } catch (error) {
+      // Older projects can use the local fallback queue until the SQL is applied.
+      if (!isMediaGcQueueUnavailableError(error)) throw error;
+    }
     return { row, referencedPaths, queuedPaths, queuedItems: Array.from(queuedItemsByPath.values()) };
   }
   async function listStorageObjectsRecursive(folderPath, output = [], depth = 0) {

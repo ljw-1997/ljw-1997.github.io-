@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.7';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.8';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -443,7 +443,7 @@ function sanitizeKnowledgeHtml(source){
   const result=[];const style=node.style;
   const align=(node.getAttribute('align')||style.textAlign||'').toLowerCase();if(['left','center','right','justify'].includes(align))result.push('text-align:'+align);
   const fam=normalizeFamily(style.fontFamily);if(fam)result.push('font-family:'+fam);
-  const size=style.fontSize||'';if(/^\d{1,2}(?:\.\d{1,3})?(?:px|pt|em|rem)$/.test(size)&&parseFloat(size)>=8&&parseFloat(size)<=48)result.push('font-size:'+size);
+  const rawSize=(style.fontSize||'').trim().toLowerCase();const keywordSizes={'xx-small':'9px','x-small':'10px','small':'13px','medium':'16px','large':'18px','x-large':'24px','xx-large':'32px','xxx-large':'48px'};const size=keywordSizes[rawSize]||rawSize;if(/^\d{1,2}(?:\.\d{1,3})?(?:px|pt|em|rem)$/.test(size)&&parseFloat(size)>=8&&parseFloat(size)<=48)result.push('font-size:'+size);
   const foreground=safeCssColor(style.color);if(foreground)result.push('color:'+foreground);
   const background=safeCssColor(style.backgroundColor);if(background)result.push('background-color:'+background);
   // Preserve CSS-based rich formatting as well as semantic tags. Chromium can
@@ -517,13 +517,18 @@ function sanitizeKnowledgeHtml(source){
     if(tag==='TH'){const scope=(child.getAttribute('scope')||'').toLowerCase();if(['row','col','rowgroup','colgroup'].includes(scope))attrs.scope=scope;}
    }
    if(tag==='SPAN'&&!child.classList.contains('rich-font-size-fixed')){
+    // CSS absolute-size keywords from styleWithCSS are normalized below to
+    // fixed px values. Mark them before the legacy px migration so a later
+    // sanitizer pass never mistakes a fresh 16px/18px run for old data.
+    const absoluteSizeKeywords=new Set(['xx-small','x-small','small','medium','large','x-large','xx-large','xxx-large']);
+    if(absoluteSizeKeywords.has((child.style.fontSize||'').trim().toLowerCase()))child.classList.add('rich-font-size-fixed');
     // One-time compatibility repair for V20.19 and earlier stored spans. Their
     // sanitizer converted FONT sizes with the wrong px table, so the saved text
     // was already one visual size smaller. Mark converted spans to prevent a
     // second pass from upgrading them again.
     const legacyFontSizes={'12px':'13px','14px':'16px','16px':'18px','18px':'24px','24px':'32px','32px':'48px'};
     const oldSize=child.style.fontSize||'';
-    if(legacyFontSizes[oldSize]){child.style.fontSize=legacyFontSizes[oldSize];child.classList.add('rich-font-size-fixed');}
+    if(!child.classList.contains('rich-font-size-fixed')&&legacyFontSizes[oldSize]){child.style.fontSize=legacyFontSizes[oldSize];child.classList.add('rich-font-size-fixed');}
    }
    let classValue=child.getAttribute('class');
    // Chromium's execCommand('indent') creates a BLOCKQUOTE with explicit
@@ -918,9 +923,10 @@ function renderStorageCleanupPanel(ss){
  const report=storageCleanupReport&&user&&storageCleanupReport.userId===user.id?storageCleanupReport:null;
  const ready=Boolean(user&&ss.mode==='linked');
  const queuedItems=report&&Array.isArray(report.queuedItems)?report.queuedItems:[];
- const queuedList=queuedItems.length?`<div class="storage-gc-queue"><div class="storage-gc-queue-head"><strong>待回收附件</strong><span>${queuedItems.length} 个 · 可等待自动回收，也可提前永久删除</span></div>${queuedItems.slice(0,100).map(item=>{const due=Number(item.deleteAfter)||0;const dueLabel=due<=Date.now()?'已到期，等待安全复核':`预计 ${new Date(due).toLocaleString('zh-CN')} 自动删除`;return `<div class="storage-gc-item"><div class="storage-gc-item-meta"><strong title="${esc(item.path)}">${esc(item.name||item.path.split('/').pop())}</strong><span>${usageFormatBytes(item.size||0)} · ${esc(dueLabel)}</span></div><button class="btn danger small" type="button" data-action="delete-queued-storage-now" data-path="${esc(item.path)}" ${!ready||storageCleanupBusy?'disabled':''}>立即永久删除</button></div>`;}).join('')}${queuedItems.length>100?`<p class="usage-monitor-note">当前显示前 100 个附件；其余附件仍按原定回收时间处理。</p>`:''}</div>`:'<div class="usage-monitor-empty">当前没有等待回收的 Storage 附件。</div>';
+ const queuedBytes=queuedItems.reduce((sum,item)=>sum+Math.max(0,Number(item.size)||0),0);
+ const queuedList=queuedItems.length?`<div class="storage-gc-queue"><div class="storage-gc-queue-head"><div class="storage-gc-queue-head-copy"><strong>待回收附件</strong><span>${queuedItems.length} 个 · ${usageFormatBytes(queuedBytes)} · 可等待自动回收，也可提前永久删除</span></div><button class="btn danger small" type="button" data-action="delete-all-queued-storage-now" ${!ready||storageCleanupBusy?'disabled':''}>${storageCleanupBusy?'处理中…':`全部立即永久删除（${queuedItems.length}）`}</button></div>${queuedItems.slice(0,100).map(item=>{const due=Number(item.deleteAfter)||0;const dueLabel=due<=Date.now()?'已到期，等待安全复核':`预计 ${new Date(due).toLocaleString('zh-CN')} 自动删除`;return `<div class="storage-gc-item"><div class="storage-gc-item-meta"><strong title="${esc(item.path)}">${esc(item.name||item.path.split('/').pop())}</strong><span>${usageFormatBytes(item.size||0)} · ${esc(dueLabel)}</span></div><button class="btn danger small" type="button" data-action="delete-queued-storage-now" data-path="${esc(item.path)}" ${!ready||storageCleanupBusy?'disabled':''}>立即永久删除</button></div>`;}).join('')}${queuedItems.length>100?`<p class="usage-monitor-note">列表仅展示前 100 个附件；“全部立即永久删除”会处理当前扫描到的 ${queuedItems.length} 个队列项目。</p>`:''}</div>`:'<div class="usage-monitor-empty">当前没有等待回收的 Storage 附件。</div>';
  const summary=report?`<div class="setting-row"><div><strong>Storage 文件对象</strong><span>${report.totalObjects} 个 · ${usageFormatBytes(report.totalBytes)}</span></div><span class="pill">全部</span></div><div class="setting-row"><div><strong>仍被内容引用</strong><span>${report.referencedObjects} 个 · ${usageFormatBytes(report.referencedBytes)}</span></div><span class="pill green">保留</span></div><div class="setting-row"><div><strong>24 小时回收队列</strong><span>${report.queuedObjects||0} 个 · ${usageFormatBytes(report.queuedBytes||0)}</span></div><span class="pill amber">等待复核</span></div><div class="setting-row"><div><strong>未被引用（待加入队列）</strong><span>${report.orphanObjects} 个 · ${usageFormatBytes(report.orphanBytes)} </span></div><span class="pill ${report.orphanObjects?'amber':'green'}">${report.orphanObjects?'可排队':'已干净'}</span></div>`:'';
- return `<section class="setting-card storage-cleanup-panel" id="storage-cleanup-panel"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">STORAGE MAINTENANCE</div><h3>Supabase Storage 清理</h3><p>扫描当前账号目录，识别本机与云端工作区都不再引用的孤儿文件。仍被知识卡片、当前编辑内容或撤销队列引用的附件会被保留。</p></div></div>${!user?'<div class="usage-monitor-empty">请先登录 Supabase 账号。</div>':!ready?'<div class="usage-monitor-empty">请先完成云端同步并解决冲突，确保状态为“云端已连接”后再清理。</div>':''}${summary}<div class="sync-auth-actions"><button class="btn ${storageCleanupBusy?'soft':'primary'}" data-action="scan-storage" ${!ready||storageCleanupBusy?'disabled':''}>${storageCleanupBusy?'扫描中…':'扫描未引用文件'}</button>${report&&report.orphanObjects?`<button class="btn danger" data-action="cleanup-storage" ${!ready||storageCleanupBusy?'disabled':''}>加入 24 小时回收队列：${report.orphanObjects} 个（${usageFormatBytes(report.orphanBytes)}）</button>`:''}</div>${report?queuedList:''}${storageCleanupError?`<p class="usage-monitor-error">${esc(storageCleanupError)}</p>`:''}<p class="usage-monitor-note">附件上传上限为 50 MB；请同时在 Supabase Dashboard → Storage → Settings 将 Global file size limit 设为 50 MB，再运行 supabase/sql/storage-media.sql 设置 Bucket 上限。超过 6 MiB 的附件使用 TUS 6 MiB 分块上传。Supabase 全局限制优先于 Bucket 限制。</p><p class="usage-monitor-note">默认等待 24 小时并在到期后复核引用。也可以对队列中的单个附件执行“立即永久删除”；系统仍会检查本机、云端、撤销记录和当前编辑器引用，但立即删除会跳过等待期，其他尚未同步的离线设备引用无法被检测。</p>${report?`<p class="usage-monitor-foot">最近扫描：${esc(new Date(report.scannedAt).toLocaleString('zh-CN'))}</p>`:''}</section>`;
+ return `<section class="setting-card storage-cleanup-panel" id="storage-cleanup-panel"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">STORAGE MAINTENANCE</div><h3>Supabase Storage 清理</h3><p>扫描当前账号目录，识别本机与云端工作区都不再引用的孤儿文件。仍被知识卡片、当前编辑内容或撤销队列引用的附件会被保留。</p></div></div>${!user?'<div class="usage-monitor-empty">请先登录 Supabase 账号。</div>':!ready?'<div class="usage-monitor-empty">请先完成云端同步并解决冲突，确保状态为“云端已连接”后再清理。</div>':''}${summary}<div class="sync-auth-actions"><button class="btn ${storageCleanupBusy?'soft':'primary'}" data-action="scan-storage" ${!ready||storageCleanupBusy?'disabled':''}>${storageCleanupBusy?'扫描中…':'扫描未引用文件'}</button>${report&&report.orphanObjects?`<button class="btn danger" data-action="cleanup-storage" ${!ready||storageCleanupBusy?'disabled':''}>加入 24 小时回收队列：${report.orphanObjects} 个（${usageFormatBytes(report.orphanBytes)}）</button>`:''}</div>${report?queuedList:''}${storageCleanupError?`<p class="usage-monitor-error">${esc(storageCleanupError)}</p>`:''}<p class="usage-monitor-note">附件上传上限为 50 MB；请同时在 Supabase Dashboard → Storage → Settings 将 Global file size limit 设为 50 MB，再运行 supabase/sql/storage-media.sql 设置 Bucket 上限。超过 6 MiB 的附件使用 TUS 6 MiB 分块上传。Supabase 全局限制优先于 Bucket 限制。</p><p class="usage-monitor-note">默认等待 24 小时并在到期后复核引用。也可以对单个附件或整个回收队列执行“立即永久删除”；批量删除会分批处理，系统仍会检查本机、云端、撤销记录和当前编辑器引用，但立即删除会跳过等待期，其他尚未同步的离线设备引用无法被检测。</p>${report?`<p class="usage-monitor-foot">最近扫描：${esc(new Date(report.scannedAt).toLocaleString('zh-CN'))}</p>`:''}</section>`;
 }
 function updateStorageCleanupDom(){
  const panel=document.getElementById('storage-cleanup-panel');
@@ -966,6 +972,34 @@ async function deleteQueuedStorageImmediately(path){
   else showToast(`已立即永久删除附件：${result.deletedObjects||0} 个，释放 ${usageFormatBytes(result.deletedBytes||0)}。`);
  }catch(error){storageCleanupError=String(error&&error.message||error||'立即删除失败。');}
  finally{storageCleanupBusy=false;updateStorageCleanupDom();}
+}
+async function deleteAllQueuedStorageImmediately(){
+ const api=window.EmbeddedSync;
+ if(!api||typeof api.deleteQueuedMediaImmediately!=='function'){storageCleanupError='立即删除功能尚未加载，请刷新页面。';updateStorageCleanupDom();return;}
+ const items=storageCleanupReport&&Array.isArray(storageCleanupReport.queuedItems)?storageCleanupReport.queuedItems:[];
+ const paths=Array.from(new Set(items.map(item=>item&&item.path).filter(path=>typeof path==='string'&&path)));
+ if(!paths.length){storageCleanupError='当前回收队列为空，请重新扫描。';updateStorageCleanupDom();return;}
+ const totalBytes=items.reduce((sum,item)=>sum+Math.max(0,Number(item&&item.size)||0),0);
+ const warning=`确定立即永久删除回收队列中的全部 ${paths.length} 个附件（约 ${usageFormatBytes(totalBytes)}）吗？\n\n系统将每次处理最多 100 个，并对每批附件重新检查账号归属、本机与云端工作区、撤销记录和当前编辑器引用。仍被引用的文件会被保护，不会删除。\n\n此操作会跳过 24 小时等待期，已删除的 Storage 对象无法恢复。其他尚未同步的离线设备引用无法被检测；请确认队列中所有附件都可以永久删除。`;
+ if(!confirm(warning))return;
+ storageCleanupBusy=true;storageCleanupError='';updateStorageCleanupDom();
+ let deletedObjects=0,deletedBytes=0,protectedObjects=0,processed=0,failure=null;
+ try{
+  for(let offset=0;offset<paths.length;offset+=100){
+   const batch=paths.slice(offset,offset+100);
+   const result=await api.deleteQueuedMediaImmediately(batch);
+   deletedObjects+=Math.max(0,Number(result&&result.deletedObjects)||0);
+   deletedBytes+=Math.max(0,Number(result&&result.deletedBytes)||0);
+   protectedObjects+=Math.max(0,Number(result&&result.protectedObjects)||0);
+   processed+=batch.length;
+  }
+ }catch(error){failure=String(error&&error.message||error||'批量立即删除失败。');}
+ try{storageCleanupReport=await api.scanStorageCleanup();}
+ catch(error){if(!failure)failure='重新扫描剩余附件失败：'+String(error&&error.message||error||'未知错误');}
+ if(failure){storageCleanupError=`批量操作已处理 ${processed}/${paths.length} 个队列项目；已永久删除 ${deletedObjects} 个，保护 ${protectedObjects} 个，释放 ${usageFormatBytes(deletedBytes)}。${failure} 请重新扫描后继续。`;}
+ else if(protectedObjects){showToast(`批量处理完成：永久删除 ${deletedObjects} 个，保护 ${protectedObjects} 个仍被引用的附件，释放 ${usageFormatBytes(deletedBytes)}。`);}
+ else{showToast(`已全部立即永久删除：${deletedObjects} 个附件，释放 ${usageFormatBytes(deletedBytes)}。`);}
+ storageCleanupBusy=false;updateStorageCleanupDom();
 }
 
 function updateUsageMonitorDom() {
@@ -1030,7 +1064,7 @@ function renderSettings(){
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>JSON 备份保存工作区索引；完整 ZIP 备份额外包含图片和附件二进制，适合跨设备、跨 Supabase 项目迁移。</p><div class="setting-actions"><button class="btn" data-action="export-data">${icon('download',15)} 导出工作区 JSON</button><button class="btn primary" data-action="export-full-backup">${icon('download',15)} 导出完整 ZIP 备份</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入 JSON / ZIP</label><input id="import-file" type="file" accept="application/json,.json,.zip,application/zip" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>导入会替换当前本机工作区；完整 ZIP 会先校验清单、路径、CRC 和附件大小，再写入 IndexedDB。完整备份上限 512 MiB；JSON 不包含附件二进制。新附件单文件上限 50 MB（适配 Supabase Free 套餐最高限制）；超过 6 MiB 自动使用 TUS 分块上传。既有更大附件仍保留在原位置；若需重新上传，须确认套餐并同步提高 Supabase 全局/桶限制及应用上限。云端与本机同时修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}<details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.7</h3><p class="sub">当前运行版本：<strong>V21.0.7</strong>（回收队列新增单个附件立即永久删除；保留引用复核和二次检查）</p><p>知行台继续采用无构建步骤的 HTML/CSS/JavaScript 页面；媒体二进制统一缓存在本机 IndexedDB，已登录时同步上传 Supabase Storage，完整 ZIP 备份包含媒体二进制。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；已有 Supabase 项目只需重新运行 storage-media.sql；无需重建工作区表或重跑 workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次正常启动自动迁移旧 Data URL 附件到 IndexedDB；首次登录后将本机媒体迁移至 Supabase；在线上传与旧云端 Base64 迁移也会保留本机缓存，其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
+ <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.8</h3><p class="sub">当前运行版本：<strong>V21.0.8</strong>（回收队列支持分页批量全部立即永久删除；标题切换保留混合字号）</p><p>知行台继续采用无构建步骤的 HTML/CSS/JavaScript 页面；媒体二进制统一缓存在本机 IndexedDB，已登录时同步上传 Supabase Storage，完整 ZIP 备份包含媒体二进制。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；已有 Supabase 项目只需重新运行 storage-media.sql；无需重建工作区表或重跑 workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次正常启动自动迁移旧 Data URL 附件到 IndexedDB；首次登录后将本机媒体迁移至 Supabase；在线上传与旧云端 Base64 迁移也会保留本机缓存，其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1725,6 +1759,54 @@ function rememberRichEditorSelection(){const sel=window.getSelection();if(!sel||
 function restoreRichEditorSelection(editor){editor.focus();const sel=window.getSelection();const saved=editor._richSavedRange||richEditorSavedRange;if(saved&&saved.commonAncestorContainer&&editor.contains(saved.commonAncestorContainer)){try{sel.removeAllRanges();sel.addRange(saved);return true;}catch(_){}}return false;}
 function updateRichEditorHidden(editor){const form=editor&&editor.closest('form');const hidden=form&&(form.querySelector('textarea[name="content"]'));if(hidden)hidden.value=sanitizeKnowledgeHtml(editor.innerHTML);}
 function syncRichEditorSoon(editor){if(!editor)return;requestAnimationFrame(()=>syncRichEditorToolbar(editor));}
+function richApplyBlockFormat(editor,requestedTag){
+ const tag=String(requestedTag||'P').replace(/[<>]/g,'').toUpperCase();
+ if(!editor||!['P','H1','H2','H3','H4','BLOCKQUOTE','PRE'].includes(tag))return false;
+ const selection=window.getSelection();
+ let range=selection&&selection.rangeCount&&editor.contains(selection.anchorNode)&&editor.contains(selection.focusNode)?selection.getRangeAt(0).cloneRange():null;
+ if(!range){const saved=editor._richSavedRange||richEditorSavedRange;if(saved&&saved.commonAncestorContainer&&editor.contains(saved.commonAncestorContainer))range=saved.cloneRange();}
+ if(!range)return false;
+ const selector='p,h1,h2,h3,h4,h5,h6,blockquote,pre,div';
+ let blocks=[];
+ if(range.collapsed){let node=range.startContainer;node=node&&node.nodeType===1?node:node&&node.parentElement;const block=node&&node.closest?node.closest(selector):null;if(block&&block!==editor&&editor.contains(block))blocks=[block];}
+ else{
+  const candidates=Array.from(editor.querySelectorAll(selector)).filter(block=>{try{return range.intersectsNode(block);}catch(_){return false;}});
+  blocks=candidates.filter(block=>!candidates.some(other=>other!==block&&block.contains(other)));
+ }
+ if(!blocks.length)return false;
+ const replacements=new Map();let changed=false;
+ for(const block of blocks){
+  if(!block.isConnected)continue;
+  if(tag==='BLOCKQUOTE'){
+   if(block.tagName==='BLOCKQUOTE'||block.closest('blockquote'))continue;
+   const quote=document.createElement('blockquote');
+   if(block.hasAttribute('style'))quote.setAttribute('style',block.getAttribute('style'));
+   block.replaceWith(quote);quote.appendChild(block);changed=true;
+   continue;
+  }
+  if(block.tagName===tag)continue;
+  const replacement=document.createElement(tag.toLowerCase());
+  for(const attribute of Array.from(block.attributes))replacement.setAttribute(attribute.name,attribute.value);
+  const parent=block.parentNode;if(!parent)continue;
+  parent.replaceChild(replacement,block);
+  while(block.firstChild)replacement.appendChild(block.firstChild);
+  replacements.set(block,replacement);changed=true;
+ }
+ if(!changed)return true;
+ // A collapsed caret may be anchored on an empty block element rather than a
+ // text node. Remap that boundary to the replacement so focus/selection survive.
+ const remap=(container,offset)=>{
+  const replacement=replacements.get(container);
+  return replacement?{container:replacement,offset:Math.min(offset,replacement.childNodes.length)}:{container,offset};
+ };
+ try{
+  const start=remap(range.startContainer,range.startOffset),end=remap(range.endContainer,range.endOffset);
+  range.setStart(start.container,start.offset);range.setEnd(end.container,end.offset);
+  if(selection){selection.removeAllRanges();selection.addRange(range);}
+  editor._richSavedRange=range.cloneRange();richEditorSavedRange=editor._richSavedRange;
+ }catch(_){editor._richSavedRange=null;richEditorSavedRange=null;}
+ return true;
+}
 async function resolveRichStorageReferences(rootNode=document){
  const api=window.EmbeddedSync,store=window.ZhixingMediaStore;if(!rootNode)return;
  const selector='img[src^="supabase-storage://"],a.rich-attachment[href^="supabase-storage://"],img[data-storage-ref],a.rich-attachment[data-storage-ref]';
@@ -1824,6 +1906,10 @@ document.addEventListener('change',function(e){
    // commands into inline CSS spans, which older serializers may discard.
    try{document.execCommand('styleWithCSS',false,false);}catch(_){}
   }
+ }else if(cmd==='formatBlock'){
+  // Replace only the block wrapper; keep every inline run (including mixed
+  // font sizes) byte-for-byte intact instead of letting execCommand rebuild it.
+  if(!richApplyBlockFormat(editor,value)){try{document.execCommand(cmd,false,value);}catch(_){}}
  }else{
   try{document.execCommand(cmd,false,value);}catch(_){}
  }
@@ -1863,6 +1949,7 @@ document.addEventListener('click',function(e){
  if(a==='scan-storage'){scanStorageForCleanup();return;}
  if(a==='cleanup-storage'){cleanupStorageNow();return;}
  if(a==='delete-queued-storage-now'){deleteQueuedStorageImmediately(el.dataset.path||'');return;}
+ if(a==='delete-all-queued-storage-now'){deleteAllQueuedStorageImmediately();return;}
  if(a&&a.startsWith('sync-')){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const calls={'sync-sign-out':()=>api.signOut(),'sync-upload-local':()=>api.uploadLocal(),'sync-restore-cloud':()=>api.restoreCloud(),'sync-force-upload':()=>api.forceUploadLocal(),'sync-conflict-remote':()=>api.resolveConflict('remote'),'sync-conflict-local':()=>api.resolveConflict('local'),'sync-now':()=>api.syncNow(),'sync-reconnect':()=>api.reinitialise(),'sync-reset-password':()=>api.resetPassword(document.getElementById('sync-email')?.value||'')};const call=calls[a];if(call)Promise.resolve().then(call).then(()=>{if(ui.page==='settings')renderApp();}).catch(err=>{if(ui.page==='settings')renderApp();showToast('云同步操作失败：'+(err.message||err));});return;}
  if(a==='close-modal'){ui.modal=null;ui.recordId=null;ui.resourceMode='view';renderApp();return;}
  if(a==='view-record'){const record=state.records.find(r=>r.id===el.dataset.id);if(record?.date){ui.recordSelectedDate=record.date;ui.recordMonth=record.date.slice(0,7);}openRecord(el.dataset.id);return;}

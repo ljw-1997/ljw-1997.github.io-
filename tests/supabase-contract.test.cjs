@@ -147,17 +147,17 @@ test('public site branding and navigation use the Zhixing work-study-life concep
 });
 
 
-test('V21.0.7 versions all local phase-one assets to prevent mixed cached scripts', () => {
+test('V21.0.8 versions all local phase-one assets to prevent mixed cached scripts', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   for (const file of ['workspace-schema.js','media-store.js','backup-archive.js','app.js','sync-config.js','sync-client.js']) {
-    assert.match(html, new RegExp(file.replace('.', '\\.') + '\\?v=21\\.0\\.7'));
+    assert.match(html, new RegExp(file.replace('.', '\\.') + '\\?v=21\\.0\\.8'));
   }
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.7'/);
-  assert.match(app, /发布说明 · V21\.0\.7/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.8'/);
+  assert.match(app, /发布说明 · V21\.0\.8/);
 });
 
 
-test('V21.0.7 blocks future cloud workspace versions before any normalization or overwrite', () => {
+test('V21.0.8 blocks future cloud workspace versions before any normalization or overwrite', () => {
   assert.match(sync, /云端工作区版本 v\$\{row\.state\.version\} 高于当前客户端 v4/);
   assert.match(sync, /if \(Number\.isInteger\(row\.state\.version\) && row\.state\.version > 4\)/);
   assert.match(sync, /function normaliseCloudRow\(row\)/);

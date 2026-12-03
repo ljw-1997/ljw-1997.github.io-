@@ -86,11 +86,11 @@ test('immediate deletion is wired through the delegated settings action and publ
   assert.match(sync, /deleteQueuedMediaImmediately,/);
 });
 
-test('V21.0.7 cache-busts local scripts after adding the Storage GC action', () => {
+test('V21.0.8 cache-busts local scripts after adding the Storage GC action', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.7'/);
-  assert.match(html, /sync-client\.js\?v=21\.0\.7/);
-  assert.match(app, /发布说明 · V21\.0\.7/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.8'/);
+  assert.match(html, /sync-client\.js\?v=21\.0\.8/);
+  assert.match(app, /发布说明 · V21\.0\.8/);
 });
 
 test('immediate deletion removes an unreferenced queued object and its local queue entry', async () => {
