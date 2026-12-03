@@ -95,7 +95,10 @@ create table if not exists public.knowledge_media_gc_queue (
   object_path text not null,
   scheduled_at timestamptz not null default pg_catalog.now(),
   delete_after timestamptz not null,
+  status text not null default 'scheduled',
+  restored_at timestamptz,
   constraint knowledge_media_gc_queue_user_path_pk primary key (user_id, object_path),
+  constraint knowledge_media_gc_queue_status_check check (status in ('scheduled', 'restored')),
   constraint knowledge_media_gc_queue_owned_path check (
     object_path !~ '(^|/)\.\.(/|$)'
     and pg_catalog.split_part(object_path, '/', 1) = user_id::text
@@ -103,6 +106,30 @@ create table if not exists public.knowledge_media_gc_queue (
     and delete_after > scheduled_at
   )
 );
+
+-- Upgrade an existing V21 queue in place. Restored rows are durable tombstones:
+-- stale offline clients may still hold the old local queue item, but a new client
+-- will remove it instead of re-scheduling the object for deletion.
+alter table public.knowledge_media_gc_queue
+  add column if not exists status text not null default 'scheduled';
+alter table public.knowledge_media_gc_queue
+  add column if not exists restored_at timestamptz;
+do $$
+begin
+  if not exists (
+    select 1 from pg_catalog.pg_constraint
+    where conname = 'knowledge_media_gc_queue_status_check'
+      and conrelid = 'public.knowledge_media_gc_queue'::pg_catalog.regclass
+  ) then
+    alter table public.knowledge_media_gc_queue
+      add constraint knowledge_media_gc_queue_status_check
+      check (status in ('scheduled', 'restored'));
+  end if;
+end;
+$$;
+create index if not exists knowledge_media_gc_queue_due_idx
+  on public.knowledge_media_gc_queue (user_id, delete_after)
+  where status = 'scheduled';
 
 alter table public.knowledge_media_gc_queue enable row level security;
 drop policy if exists "knowledge_media_gc_select_own" on public.knowledge_media_gc_queue;
@@ -132,7 +159,7 @@ security invoker
 set search_path = ''
 as $$
 begin
-  if tg_op = 'UPDATE' then
+  if tg_op = 'UPDATE' and old.status = 'scheduled' and new.status = 'scheduled' then
     new.delete_after := greatest(new.delete_after, old.delete_after);
   end if;
   return new;
@@ -146,6 +173,6 @@ create trigger knowledge_media_gc_grace_monotonic
 revoke all on table public.knowledge_media_gc_queue from public, anon, authenticated, service_role;
 grant select, insert, update, delete on table public.knowledge_media_gc_queue to authenticated;
 comment on table public.knowledge_media_gc_queue is
-  'Per-user delayed queue for Storage object deletion; rows are rechecked against workspace references after the grace period.';
+  'Per-user delayed queue for Storage object deletion; restored rows are durable tombstones so stale offline clients cannot re-schedule a recovered object.';
 
 commit;

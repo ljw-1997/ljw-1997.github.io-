@@ -66,3 +66,26 @@ python3 tests/knowledge-note-attachment-cleanup-chromium.py
 
 
 回收队列数据访问使用带精确总数的分页读取，避免 PostgREST 单页最大返回数导致“全部删除”漏项。该契约由 `storage-gc-delete-all.test.cjs` 检查。
+
+## V21.0.9 撤销立即确认与 Storage 回收恢复
+
+Node.js 专项测试：
+
+```bash
+node --test tests/storage-gc-restore-and-undo-finalize.test.cjs
+```
+
+覆盖撤销 Toast 的“撤销 / 立即删除”动作、立即结束 10 秒撤销窗口、远端附件仍走 24 小时延迟回收、回收队列恢复的云端持久化标记、所有权与路径校验、恢复失败保护、旧设备陈旧队列防回灌、恢复后再次删除的重新排队、GC 与恢复互斥，以及 100 条一批的批量恢复边界。
+
+Chromium 浏览器交互测试：
+
+```bash
+python3 tests/delete-undo-immediate-finalize-chromium.py
+python3 tests/storage-gc-restore-chromium.py
+```
+
+前者验证普通“撤销”仍可恢复内容，而“立即删除”会立即结束撤销期，并让远端附件进入延迟 GC；后者验证单条恢复，以及 205 个附件按 100/100/5 分批恢复。
+
+V21.0.9 的回收队列使用 `status='restored'` 作为云端持久化恢复标记。已有 Supabase 项目需要在 SQL Editor 中重新执行 `supabase/sql/storage-media.sql`，为旧表补齐 `status`、`restored_at` 列及相关约束/索引；所有参与同步的设备都应升级到 V21.0.9 或更高版本，才能共同尊重恢复标记。恢复附件只会取消 Storage 对象的自动回收，不会恢复已经删除的知识卡片、资源或记录。
+
+以上 Node.js 与 Chromium 测试使用测试替身/浏览器测试环境，不替代真实 Supabase 项目中的 RLS、Storage 权限及多设备离线/并发验收。

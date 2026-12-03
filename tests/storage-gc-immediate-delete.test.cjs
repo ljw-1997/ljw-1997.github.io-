@@ -86,11 +86,11 @@ test('immediate deletion is wired through the delegated settings action and publ
   assert.match(sync, /deleteQueuedMediaImmediately,/);
 });
 
-test('V21.0.8 cache-busts local scripts after adding the Storage GC action', () => {
+test('V21.0.9 cache-busts local scripts after adding the Storage GC action', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.8'/);
-  assert.match(html, /sync-client\.js\?v=21\.0\.8/);
-  assert.match(app, /发布说明 · V21\.0\.8/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.9'/);
+  assert.match(html, /sync-client\.js\?v=21\.0\.9/);
+  assert.match(app, /发布说明 · V21\.0\.9/);
 });
 
 test('immediate deletion removes an unreferenced queued object and its local queue entry', async () => {
@@ -115,13 +115,14 @@ test('immediate deletion removes an unreferenced queued object and its local que
     return query;
   }};
   const factory = new Function(
-    'client','user','status','readMediaGcQueue','getStorageCleanupContext','listStorageObjectsRecursive','removeOwnedStoragePaths','writeMediaGcQueue','console',
+    'client','user','status','mediaGcInFlight','readMediaGcQueue','getStorageCleanupContext','listStorageObjectsRecursive','removeOwnedStoragePaths','writeMediaGcQueue','console',
     `${source}; return deleteQueuedMediaImmediately;`
   );
   const run = factory(
     client,
     { id: '11111111-1111-4111-8111-111111111111' },
     { mode: 'linked' },
+    false,
     () => localQueue,
     async () => { contexts++; return { queuedPaths: new Set([path]), referencedPaths: new Set() }; },
     async () => [{ path, size: 4096 }],
@@ -149,11 +150,12 @@ test('immediate deletion preserves a queued object still referenced by the works
   const client = { from() {
     return { select(){return this;}, delete(){return this;}, eq(){return this;}, in(){dbQuery++;return Promise.resolve(dbQuery===1?{data:[{object_path:path}],error:null}:{error:null});} };
   }};
-  const factory = new Function('client','user','status','readMediaGcQueue','getStorageCleanupContext','listStorageObjectsRecursive','removeOwnedStoragePaths','writeMediaGcQueue','console', `${source}; return deleteQueuedMediaImmediately;`);
+  const factory = new Function('client','user','status','mediaGcInFlight','readMediaGcQueue','getStorageCleanupContext','listStorageObjectsRecursive','removeOwnedStoragePaths','writeMediaGcQueue','console', `${source}; return deleteQueuedMediaImmediately;`);
   const run = factory(
     client,
     { id: '22222222-2222-4222-8222-222222222222' },
     { mode: 'linked' },
+    false,
     () => localQueue,
     async () => ({ queuedPaths: new Set([path]), referencedPaths: new Set([path]) }),
     async () => [{ path, size: 2048 }],
@@ -173,8 +175,8 @@ test('immediate deletion rejects arbitrary paths outside the signed-in user fold
   const removeStart = sync.indexOf('async function deleteQueuedMediaImmediately(');
   const removeEnd = sync.indexOf('async function cleanupOrphanedStorage(', removeStart);
   const source = sync.slice(removeStart, removeEnd);
-  const factory = new Function('client','user','status', `${source}; return deleteQueuedMediaImmediately;`);
-  const run = factory({}, { id: '33333333-3333-4333-8333-333333333333' }, { mode: 'linked' });
+  const factory = new Function('client','user','status','mediaGcInFlight', `${source}; return deleteQueuedMediaImmediately;`);
+  const run = factory({}, { id: '33333333-3333-4333-8333-333333333333' }, { mode: 'linked' }, false);
   await assert.rejects(run(['44444444-4444-4444-8444-444444444444/other.pdf']), /本账号附件路径/);
 });
 
@@ -186,17 +188,20 @@ test('immediate deletion still works with the local-only fallback when the durab
   let removed = false;
   let localQueue = [{ userId: '55555555-5555-4555-8555-555555555555', path }];
   const client = { from() { return { select(){return this;}, eq(){return this;}, in(){return Promise.resolve({ data: null, error: { code: 'PGRST205', message: "Could not find the table 'public.knowledge_media_gc_queue' in the schema cache" } });} }; } };
-  const factory = new Function('client','user','status','readMediaGcQueue','getStorageCleanupContext','listStorageObjectsRecursive','removeOwnedStoragePaths','writeMediaGcQueue','isMediaGcQueueUnavailableError','console', `${source}; return deleteQueuedMediaImmediately;`);
+  const factory = new Function('client','user','status','mediaGcInFlight','readMediaGcQueue','getStorageCleanupContext','listStorageObjectsRecursive','removeOwnedStoragePaths','writeMediaGcQueue','isMediaGcQueueUnavailableError','isMediaGcQueueSchemaOutdatedError','mediaGcQueueUpgradeError','console', `${source}; return deleteQueuedMediaImmediately;`);
   const run = factory(
     client,
     { id: '55555555-5555-4555-8555-555555555555' },
     { mode: 'linked' },
+    false,
     () => localQueue,
     async () => ({ queuedPaths: new Set([path]), referencedPaths: new Set() }),
     async () => [{ path, size: 1024 }],
     async () => { removed = true; return 1; },
     queue => { localQueue = queue; return true; },
     error => ['42P01','PGRST204','PGRST205'].includes(String(error && error.code || '').toUpperCase()) || /knowledge_media_gc_queue.*schema cache/i.test(String(error && error.message || error || '')),
+    () => false,
+    () => new Error('upgrade'),
     { warn() {} }
   );
   const result = await run([path]);

@@ -5,8 +5,8 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 html = (ROOT / 'index.html').read_text(encoding='utf-8')
-html = html.replace('<link rel="stylesheet" href="./styles.css?v=21.0.8" />', '')
-for src in ['./workspace-schema.js?v=21.0.8', './media-store.js?v=21.0.8', './backup-archive.js?v=21.0.8', './app.js?v=21.0.8', './sync-config.js?v=21.0.8', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js?v=21.0.8']:
+html = html.replace('<link rel="stylesheet" href="./styles.css?v=21.0.9" />', '')
+for src in ['./workspace-schema.js?v=21.0.9', './media-store.js?v=21.0.9', './backup-archive.js?v=21.0.9', './app.js?v=21.0.9', './sync-config.js?v=21.0.9', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js?v=21.0.9']:
     html = html.replace(f'<script src="{src}"></script>', '')
 
 with sync_playwright() as p:

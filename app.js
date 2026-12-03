@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.8';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.9';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -924,8 +924,8 @@ function renderStorageCleanupPanel(ss){
  const ready=Boolean(user&&ss.mode==='linked');
  const queuedItems=report&&Array.isArray(report.queuedItems)?report.queuedItems:[];
  const queuedBytes=queuedItems.reduce((sum,item)=>sum+Math.max(0,Number(item.size)||0),0);
- const queuedList=queuedItems.length?`<div class="storage-gc-queue"><div class="storage-gc-queue-head"><div class="storage-gc-queue-head-copy"><strong>待回收附件</strong><span>${queuedItems.length} 个 · ${usageFormatBytes(queuedBytes)} · 可等待自动回收，也可提前永久删除</span></div><button class="btn danger small" type="button" data-action="delete-all-queued-storage-now" ${!ready||storageCleanupBusy?'disabled':''}>${storageCleanupBusy?'处理中…':`全部立即永久删除（${queuedItems.length}）`}</button></div>${queuedItems.slice(0,100).map(item=>{const due=Number(item.deleteAfter)||0;const dueLabel=due<=Date.now()?'已到期，等待安全复核':`预计 ${new Date(due).toLocaleString('zh-CN')} 自动删除`;return `<div class="storage-gc-item"><div class="storage-gc-item-meta"><strong title="${esc(item.path)}">${esc(item.name||item.path.split('/').pop())}</strong><span>${usageFormatBytes(item.size||0)} · ${esc(dueLabel)}</span></div><button class="btn danger small" type="button" data-action="delete-queued-storage-now" data-path="${esc(item.path)}" ${!ready||storageCleanupBusy?'disabled':''}>立即永久删除</button></div>`;}).join('')}${queuedItems.length>100?`<p class="usage-monitor-note">列表仅展示前 100 个附件；“全部立即永久删除”会处理当前扫描到的 ${queuedItems.length} 个队列项目。</p>`:''}</div>`:'<div class="usage-monitor-empty">当前没有等待回收的 Storage 附件。</div>';
- const summary=report?`<div class="setting-row"><div><strong>Storage 文件对象</strong><span>${report.totalObjects} 个 · ${usageFormatBytes(report.totalBytes)}</span></div><span class="pill">全部</span></div><div class="setting-row"><div><strong>仍被内容引用</strong><span>${report.referencedObjects} 个 · ${usageFormatBytes(report.referencedBytes)}</span></div><span class="pill green">保留</span></div><div class="setting-row"><div><strong>24 小时回收队列</strong><span>${report.queuedObjects||0} 个 · ${usageFormatBytes(report.queuedBytes||0)}</span></div><span class="pill amber">等待复核</span></div><div class="setting-row"><div><strong>未被引用（待加入队列）</strong><span>${report.orphanObjects} 个 · ${usageFormatBytes(report.orphanBytes)} </span></div><span class="pill ${report.orphanObjects?'amber':'green'}">${report.orphanObjects?'可排队':'已干净'}</span></div>`:'';
+ const queuedList=queuedItems.length?`<div class="storage-gc-queue"><div class="storage-gc-queue-head"><div class="storage-gc-queue-head-copy"><strong>待回收附件</strong><span>${queuedItems.length} 个 · ${usageFormatBytes(queuedBytes)} · 可恢复并取消自动删除，也可提前永久删除</span></div><div class="storage-gc-queue-head-actions"><button class="btn soft small" type="button" data-action="restore-all-queued-storage" ${!ready||storageCleanupBusy?'disabled':''}>${storageCleanupBusy?'处理中…':`全部恢复（${queuedItems.length}）`}</button><button class="btn danger small" type="button" data-action="delete-all-queued-storage-now" ${!ready||storageCleanupBusy?'disabled':''}>${storageCleanupBusy?'处理中…':`全部立即永久删除（${queuedItems.length}）`}</button></div></div>${queuedItems.slice(0,100).map(item=>{const due=Number(item.deleteAfter)||0;const dueLabel=due<=Date.now()?'已到期，等待安全复核':`预计 ${new Date(due).toLocaleString('zh-CN')} 自动删除`;return `<div class="storage-gc-item"><div class="storage-gc-item-meta"><strong title="${esc(item.path)}">${esc(item.name||item.path.split('/').pop())}</strong><span>${usageFormatBytes(item.size||0)} · ${esc(dueLabel)}</span></div><div class="storage-gc-item-actions"><button class="btn soft small" type="button" data-action="restore-queued-storage" data-path="${esc(item.path)}" ${!ready||storageCleanupBusy?'disabled':''}>恢复附件</button><button class="btn danger small" type="button" data-action="delete-queued-storage-now" data-path="${esc(item.path)}" ${!ready||storageCleanupBusy?'disabled':''}>立即永久删除</button></div></div>`;}).join('')}${queuedItems.length>100?`<p class="usage-monitor-note">列表仅展示前 100 个附件；“全部恢复”和“全部立即永久删除”会处理当前扫描到的 ${queuedItems.length} 个队列项目。</p>`:''}</div>`:'<div class="usage-monitor-empty">当前没有等待回收的 Storage 附件。</div>';
+ const summary=report?`<div class="setting-row"><div><strong>Storage 文件对象</strong><span>${report.totalObjects} 个 · ${usageFormatBytes(report.totalBytes)}</span></div><span class="pill">全部</span></div><div class="setting-row"><div><strong>仍被内容引用</strong><span>${report.referencedObjects} 个 · ${usageFormatBytes(report.referencedBytes)}</span></div><span class="pill green">保留</span></div>${report.restoredObjects?`<div class="setting-row"><div><strong>已恢复保留</strong><span>${report.restoredObjects} 个 · ${usageFormatBytes(report.restoredBytes||0)}</span></div><span class="pill green">已取消回收</span></div>`:''}<div class="setting-row"><div><strong>24 小时回收队列</strong><span>${report.queuedObjects||0} 个 · ${usageFormatBytes(report.queuedBytes||0)}</span></div><span class="pill amber">等待复核</span></div><div class="setting-row"><div><strong>未被引用（待加入队列）</strong><span>${report.orphanObjects} 个 · ${usageFormatBytes(report.orphanBytes)} </span></div><span class="pill ${report.orphanObjects?'amber':'green'}">${report.orphanObjects?'可排队':'已干净'}</span></div>`:'';
  return `<section class="setting-card storage-cleanup-panel" id="storage-cleanup-panel"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">STORAGE MAINTENANCE</div><h3>Supabase Storage 清理</h3><p>扫描当前账号目录，识别本机与云端工作区都不再引用的孤儿文件。仍被知识卡片、当前编辑内容或撤销队列引用的附件会被保留。</p></div></div>${!user?'<div class="usage-monitor-empty">请先登录 Supabase 账号。</div>':!ready?'<div class="usage-monitor-empty">请先完成云端同步并解决冲突，确保状态为“云端已连接”后再清理。</div>':''}${summary}<div class="sync-auth-actions"><button class="btn ${storageCleanupBusy?'soft':'primary'}" data-action="scan-storage" ${!ready||storageCleanupBusy?'disabled':''}>${storageCleanupBusy?'扫描中…':'扫描未引用文件'}</button>${report&&report.orphanObjects?`<button class="btn danger" data-action="cleanup-storage" ${!ready||storageCleanupBusy?'disabled':''}>加入 24 小时回收队列：${report.orphanObjects} 个（${usageFormatBytes(report.orphanBytes)}）</button>`:''}</div>${report?queuedList:''}${storageCleanupError?`<p class="usage-monitor-error">${esc(storageCleanupError)}</p>`:''}<p class="usage-monitor-note">附件上传上限为 50 MB；请同时在 Supabase Dashboard → Storage → Settings 将 Global file size limit 设为 50 MB，再运行 supabase/sql/storage-media.sql 设置 Bucket 上限。超过 6 MiB 的附件使用 TUS 6 MiB 分块上传。Supabase 全局限制优先于 Bucket 限制。</p><p class="usage-monitor-note">默认等待 24 小时并在到期后复核引用。也可以对单个附件或整个回收队列执行“立即永久删除”；批量删除会分批处理，系统仍会检查本机、云端、撤销记录和当前编辑器引用，但立即删除会跳过等待期，其他尚未同步的离线设备引用无法被检测。</p>${report?`<p class="usage-monitor-foot">最近扫描：${esc(new Date(report.scannedAt).toLocaleString('zh-CN'))}</p>`:''}</section>`;
 }
 function updateStorageCleanupDom(){
@@ -955,6 +955,47 @@ async function cleanupStorageNow(){
  }catch(error){storageCleanupError=String(error&&error.message||error||'Storage 清理失败。');}
  finally{storageCleanupBusy=false;updateStorageCleanupDom();}
 }
+async function restoreQueuedStorage(path){
+ const api=window.EmbeddedSync;
+ if(!api||typeof api.restoreQueuedMedia!=='function'){storageCleanupError='回收队列恢复功能尚未加载，请刷新页面。';updateStorageCleanupDom();return;}
+ const report=storageCleanupReport;
+ const item=report&&Array.isArray(report.queuedItems)?report.queuedItems.find(entry=>entry.path===path):null;
+ if(!item){storageCleanupError='这个附件已不在当前回收队列中，请重新扫描。';updateStorageCleanupDom();return;}
+ storageCleanupBusy=true;storageCleanupError='';updateStorageCleanupDom();
+ try{
+  const result=await api.restoreQueuedMedia([path]);
+  storageCleanupReport=await api.scanStorageCleanup();
+  if(result.missingObjects)showToast(`已取消 ${result.dequeuedObjects||0} 个附件的回收计划；其中 ${result.missingObjects} 个对象已不存在，无法恢复。`);
+  else showToast(result.durable===false?`已恢复附件：${result.restoredObjects||0} 个；仅取消本机回收计划，建议升级 Supabase 回收队列表以保护其他设备。`:`已恢复附件：${result.restoredObjects||0} 个，自动回收已取消。`);
+ }catch(error){storageCleanupError=String(error&&error.message||error||'恢复附件失败。');}
+ finally{storageCleanupBusy=false;updateStorageCleanupDom();}
+}
+async function restoreAllQueuedStorage(){
+ const api=window.EmbeddedSync;
+ if(!api||typeof api.restoreQueuedMedia!=='function'){storageCleanupError='回收队列恢复功能尚未加载，请刷新页面。';updateStorageCleanupDom();return;}
+ const items=storageCleanupReport&&Array.isArray(storageCleanupReport.queuedItems)?storageCleanupReport.queuedItems:[];
+ const paths=Array.from(new Set(items.map(item=>item&&item.path).filter(path=>typeof path==='string'&&path)));
+ if(!paths.length){storageCleanupError='当前回收队列为空，请重新扫描。';updateStorageCleanupDom();return;}
+ if(!confirm(`确定恢复回收队列中的全部 ${paths.length} 个附件吗？\n\n系统会取消这些对象的自动回收计划，并保留仍存在的 Storage 文件。此操作不会恢复已经删除的知识卡片或其他业务内容。`))return;
+ storageCleanupBusy=true;storageCleanupError='';updateStorageCleanupDom();
+ let restoredObjects=0,missingObjects=0,processed=0,failure=null,durable=true;
+ try{
+  for(let offset=0;offset<paths.length;offset+=100){
+   const batch=paths.slice(offset,offset+100);
+   const result=await api.restoreQueuedMedia(batch);
+   restoredObjects+=Math.max(0,Number(result&&result.restoredObjects)||0);
+   missingObjects+=Math.max(0,Number(result&&result.missingObjects)||0);
+   if(result&&result.durable===false)durable=false;
+   processed+=batch.length;
+  }
+ }catch(error){failure=String(error&&error.message||error||'批量恢复失败。');}
+ try{storageCleanupReport=await api.scanStorageCleanup();}
+ catch(error){if(!failure)failure='重新扫描剩余附件失败：'+String(error&&error.message||error||'未知错误');}
+ if(failure)storageCleanupError=`批量恢复已处理 ${processed}/${paths.length} 个队列项目；恢复 ${restoredObjects} 个，缺失 ${missingObjects} 个。${failure} 请重新扫描后继续。`;
+ else showToast(`回收队列恢复完成：已恢复 ${restoredObjects} 个附件${missingObjects?`，另有 ${missingObjects} 个对象已不存在`:''}${durable?'。':'；仅取消本机回收计划，建议升级 Supabase 回收队列表以保护其他设备。'}`);
+ storageCleanupBusy=false;updateStorageCleanupDom();
+}
+
 async function deleteQueuedStorageImmediately(path){
  const api=window.EmbeddedSync;
  if(!api||typeof api.deleteQueuedMediaImmediately!=='function'){storageCleanupError='立即删除功能尚未加载，请刷新页面。';updateStorageCleanupDom();return;}
@@ -1064,7 +1105,7 @@ function renderSettings(){
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>JSON 备份保存工作区索引；完整 ZIP 备份额外包含图片和附件二进制，适合跨设备、跨 Supabase 项目迁移。</p><div class="setting-actions"><button class="btn" data-action="export-data">${icon('download',15)} 导出工作区 JSON</button><button class="btn primary" data-action="export-full-backup">${icon('download',15)} 导出完整 ZIP 备份</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入 JSON / ZIP</label><input id="import-file" type="file" accept="application/json,.json,.zip,application/zip" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>导入会替换当前本机工作区；完整 ZIP 会先校验清单、路径、CRC 和附件大小，再写入 IndexedDB。完整备份上限 512 MiB；JSON 不包含附件二进制。新附件单文件上限 50 MB（适配 Supabase Free 套餐最高限制）；超过 6 MiB 自动使用 TUS 分块上传。既有更大附件仍保留在原位置；若需重新上传，须确认套餐并同步提高 Supabase 全局/桶限制及应用上限。云端与本机同时修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}<details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.8</h3><p class="sub">当前运行版本：<strong>V21.0.8</strong>（回收队列支持分页批量全部立即永久删除；标题切换保留混合字号）</p><p>知行台继续采用无构建步骤的 HTML/CSS/JavaScript 页面；媒体二进制统一缓存在本机 IndexedDB，已登录时同步上传 Supabase Storage，完整 ZIP 备份包含媒体二进制。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；已有 Supabase 项目只需重新运行 storage-media.sql；无需重建工作区表或重跑 workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次正常启动自动迁移旧 Data URL 附件到 IndexedDB；首次登录后将本机媒体迁移至 Supabase；在线上传与旧云端 Base64 迁移也会保留本机缓存，其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
+ <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.9</h3><p class="sub">当前运行版本：<strong>V21.0.9</strong>（删除提示可立即结束撤销期；Storage 回收队列支持恢复附件）</p><p>知行台继续采用无构建步骤的 HTML/CSS/JavaScript 页面；媒体二进制统一缓存在本机 IndexedDB，已登录时同步上传 Supabase Storage，完整 ZIP 备份包含媒体二进制。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；已有 Supabase 项目只需重新运行 storage-media.sql；无需重建工作区表或重跑 workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次正常启动自动迁移旧 Data URL 附件到 IndexedDB；首次登录后将本机媒体迁移至 Supabase；在线上传与旧云端 Base64 迁移也会保留本机缓存，其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1292,14 +1333,15 @@ function cleanupReplacedWorkspaceMedia(previousWorkspace,nextWorkspace){
 }
 function cleanupExpiredStorageMedia(entry){
  const references=Array.isArray(entry?.mediaCandidates)?entry.mediaCandidates:[];
- const local=references.filter(reference=>String(reference).startsWith('zhixing-media://'));
  const remote=references.filter(reference=>String(reference).startsWith('supabase-storage://'));
- if(references.length)cleanupRemovedLocalMedia(references).then(result=>{if(result.deletedObjects)showToast(`已释放 ${result.deletedObjects} 个本地附件缓存。`);}).catch(error=>console.warn('[ZhixingWorkspace] IndexedDB media cleanup deferred.',error));
+ const tasks=[];
+ if(references.length)tasks.push(cleanupRemovedLocalMedia(references).then(result=>{if(result.deletedObjects)showToast(`已释放 ${result.deletedObjects} 个本地附件缓存。`);return result;}));
  const api=window.EmbeddedSync;
- if(!remote.length||!api||typeof api.cleanupRemovedMedia!=='function')return;
- Promise.resolve().then(()=>api.cleanupRemovedMedia(remote)).then(result=>{
+ if(remote.length&&api&&typeof api.cleanupRemovedMedia==='function')tasks.push(Promise.resolve().then(()=>api.cleanupRemovedMedia(remote)).then(result=>{
   if(result&&result.scheduledObjects)showToast(`已将 ${result.scheduledObjects} 个云端附件加入 24 小时延迟回收队列。`);
- }).catch(error=>console.warn('[ZhixingWorkspace] Storage media cleanup deferred.',error));
+  return result;
+ }));
+ return Promise.all(tasks);
 }
 function cleanupRemovedKnowledgeMedia(previousContent,nextContent){
  const previousReferences=collectAllWorkspaceMediaReferences(previousContent);
@@ -1335,9 +1377,23 @@ function expireUndoEntry(id){
  if(!entry)return;
  const remaining=entry.expiresAt-Date.now();
  if(remaining>0){scheduleUndoExpiry(entry);return;}
- removePendingUndoEntry(id);persistPendingDeleteUndos();cleanupExpiredStorageMedia(entry);
+ removePendingUndoEntry(id);persistPendingDeleteUndos();cleanupExpiredStorageMedia(entry).catch(error=>console.warn('[ZhixingWorkspace] Expired media cleanup deferred.',error));
  const root=document.getElementById('toast-root');root?.querySelectorAll('.toast-undo').forEach(node=>{if(node.dataset.undoId===id){node.classList.add('is-leaving');setTimeout(()=>node.remove(),170);}});
  stopUndoProgressTimerIfIdle();
+}
+function finalizeDeleteImmediately(id){
+ const entry=pendingDeleteUndos.find(item=>item.id===id);
+ if(!entry)return false;
+ removePendingUndoEntry(id);persistPendingDeleteUndos();stopUndoProgressTimerIfIdle();
+ const root=document.getElementById('toast-root');
+ root?.querySelectorAll('.toast-undo').forEach(node=>{if(node.dataset.undoId===id){node.classList.add('is-leaving');setTimeout(()=>node.remove(),170);}});
+ renderUndoToasts();
+ showToast('已立即结束这次删除的撤销等待。关联云端附件仍会进入 24 小时延迟回收，不会立即永久删除。');
+ cleanupExpiredStorageMedia(entry).catch(error=>{
+  console.warn('[ZhixingWorkspace] Immediate undo finalization cleanup deferred.',error);
+  showToast('删除已确认，但部分附件回收计划暂未写入；可在设置与数据中重新扫描未引用文件。');
+ });
+ return true;
 }
 function scheduleUndoExpiry(entry){
  const existing=undoExpiryTimers.get(entry.id);if(existing)clearTimeout(existing);
@@ -1376,7 +1432,7 @@ function renderUndoToasts(){
   const title=`已删除${typeName}`;
   const subtitle=`${typeName}「${label}」${detail?` · ${detail}`:''}`;
   const node=document.createElement('div');node.className='toast toast-undo';node.dataset.undoId=entry.id;node.setAttribute('role','status');node.setAttribute('aria-live','polite');
-  node.innerHTML=`<span class="toast-undo-icon" aria-hidden="true">↶</span><span class="toast-undo-copy"><strong>${esc(title)}</strong><small>${esc(subtitle)} · <span data-undo-seconds>${Math.ceil(remaining/1000)}</span> 秒内可单独撤销</small></span><button type="button" class="toast-undo-action" data-action="undo-delete" data-undo-id="${esc(entry.id)}" aria-keyshortcuts="Control+Z Meta+Z" aria-label="撤销删除：${esc(label)}">撤销</button><span class="toast-undo-progress" aria-hidden="true"><span data-undo-progress style="width:${(ratio*100).toFixed(2)}%"></span></span>`;
+  node.innerHTML=`<span class="toast-undo-icon" aria-hidden="true">↶</span><span class="toast-undo-copy"><strong>${esc(title)}</strong><small>${esc(subtitle)} · <span data-undo-seconds>${Math.ceil(remaining/1000)}</span> 秒内可单独撤销</small></span><div class="toast-undo-actions"><button type="button" class="toast-undo-action" data-action="undo-delete" data-undo-id="${esc(entry.id)}" aria-keyshortcuts="Control+Z Meta+Z" aria-label="撤销删除：${esc(label)}">撤销</button><button type="button" class="toast-undo-finalize-action" data-action="finalize-delete" data-undo-id="${esc(entry.id)}" title="立即结束撤销等待；云端附件仍保留 24 小时回收期">立即删除</button></div><span class="toast-undo-progress" aria-hidden="true"><span data-undo-progress style="width:${(ratio*100).toFixed(2)}%"></span></span>`;
   root.append(node);
   scheduleUndoExpiry(entry);
  });
@@ -1927,7 +1983,7 @@ document.addEventListener('change',function(e){const input=e.target.closest('[da
 window.addEventListener('keydown',function(e){if(e.key==='Escape'){const lightbox=document.getElementById('rich-media-lightbox');if(lightbox){closeMediaLightbox(lightbox);e.preventDefault();e.stopImmediatePropagation();}}},true);
 
 
-document.addEventListener('click',function(e){const undo=e.target.closest('[data-action="undo-delete"]');if(!undo)return;e.preventDefault();e.stopPropagation();undoLastDelete(undo.dataset.undoId||null);},true);
+document.addEventListener('click',function(e){const undo=e.target.closest('[data-action="undo-delete"]');if(undo){e.preventDefault();e.stopPropagation();undoLastDelete(undo.dataset.undoId||null);return;}const finalize=e.target.closest('[data-action="finalize-delete"]');if(finalize){e.preventDefault();e.stopPropagation();finalizeDeleteImmediately(finalize.dataset.undoId||'');}},true);
 document.addEventListener('click',function(e){if(e.target&&e.target.classList&&e.target.classList.contains('modal-backdrop')){e.preventDefault();e.stopPropagation();}},true);
 document.addEventListener('click',function(e){
  if(workspaceRecovery.active){
@@ -1948,6 +2004,8 @@ document.addEventListener('click',function(e){
  if(a==='refresh-usage'){refreshSupabaseUsage(false);return;}
  if(a==='scan-storage'){scanStorageForCleanup();return;}
  if(a==='cleanup-storage'){cleanupStorageNow();return;}
+ if(a==='restore-queued-storage'){restoreQueuedStorage(el.dataset.path||'');return;}
+ if(a==='restore-all-queued-storage'){restoreAllQueuedStorage();return;}
  if(a==='delete-queued-storage-now'){deleteQueuedStorageImmediately(el.dataset.path||'');return;}
  if(a==='delete-all-queued-storage-now'){deleteAllQueuedStorageImmediately();return;}
  if(a&&a.startsWith('sync-')){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const calls={'sync-sign-out':()=>api.signOut(),'sync-upload-local':()=>api.uploadLocal(),'sync-restore-cloud':()=>api.restoreCloud(),'sync-force-upload':()=>api.forceUploadLocal(),'sync-conflict-remote':()=>api.resolveConflict('remote'),'sync-conflict-local':()=>api.resolveConflict('local'),'sync-now':()=>api.syncNow(),'sync-reconnect':()=>api.reinitialise(),'sync-reset-password':()=>api.resetPassword(document.getElementById('sync-email')?.value||'')};const call=calls[a];if(call)Promise.resolve().then(call).then(()=>{if(ui.page==='settings')renderApp();}).catch(err=>{if(ui.page==='settings')renderApp();showToast('云同步操作失败：'+(err.message||err));});return;}
