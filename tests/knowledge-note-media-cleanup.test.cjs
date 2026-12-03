@@ -41,7 +41,7 @@ const noteEdit = submitHandler.slice(noteStart, noteEnd);
 
 test('saving an edited knowledge card computes attachment references removed from its content', () => {
   assert.match(noteEdit, /const previous=\{title:note\.title,category:note\.category,content:note\.content,updatedAt:note\.updatedAt\}/);
-  assert.match(noteEdit, /cleanupRemovedKnowledgeMedia\(previous\.content,note\.content\)/);
+  assert.match(noteEdit, /cleanupRemovedKnowledgeMedia\(previous\.content,note\.content,note\.id\)/);
   assert.ok(noteEdit.indexOf('if(!save())') < noteEdit.indexOf('cleanupRemovedKnowledgeMedia('));
   assert.ok(noteEdit.indexOf("renderApp();cleanupRemovedKnowledgeMedia(") > noteEdit.indexOf("ui.noteMode='view'"));
 });
@@ -69,25 +69,60 @@ test('media cleanup schedules only references no longer present in the updated c
     ])]
   ]);
   const collect = value => refs.get(value) || new Set();
-  const window = { EmbeddedSync: { cleanupRemovedMedia: async list => { calls.push(list); return { scheduledObjects: 1 }; } } };
+  const window = { EmbeddedSync: { cleanupRemovedMedia: async (list, options) => { calls.push({ list, options }); return { scheduledObjects: 1 }; } } };
   const cleanupLocal = async list => { localCalls.push(list); return { deletedObjects: 1 }; };
   const showToast = message => messages.push(message);
   const console = { warn() {} };
-  const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'window', 'showToast', 'console', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
-  const cleanup = factory(collect, cleanupLocal, window, showToast, console);
-  const result = await cleanup('old', 'new');
-  assert.deepEqual(calls, [[...refs.get('old')].slice(0, 1)]);
+  const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'stripWorkspaceMediaElements', 'sanitizeKnowledgeHtml', 'window', 'showToast', 'console', 'uid', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
+  const strip = (value, references) => value === 'old' && references.some(ref => ref.startsWith('zhixing-media://')) ? 'old-with-cloud' : value === 'old-with-cloud' && references.some(ref => ref.includes('/old.pdf')) ? 'new' : value;
+  const cleanup = factory(collect, cleanupLocal, strip, value => value, window, showToast, console, prefix => `${prefix}-test`);
+  const result = await cleanup('old', 'new', 'note-1');
+  assert.deepEqual(calls[0].list, [[...refs.get('old')][0]]);
   assert.deepEqual(localCalls, [[[...refs.get('old')][0], [...refs.get('old')][2]]]);
   assert.equal(result.deletedObjects, 1);
   assert.equal(result.scheduledObjects, 1);
   assert.deepEqual(messages, ['已释放 1 个本地附件缓存。', '已将 1 个云端附件加入 24 小时延迟回收队列。']);
 });
 
+test('restoration payload preserves only cloud attachment markup and excludes removed local-only blobs', async () => {
+  const cloud = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/cloud.pdf';
+  const local = 'zhixing-media://local-attachment-0001';
+  const calls = [];
+  const previous = `<p>开头 <a class=\"rich-attachment\" href=\"${cloud}\" download=\"cloud.pdf\">cloud</a> <a class=\"rich-attachment\" href=\"${local}\" download=\"local.pdf\">local</a> 结尾</p>`;
+  const after = '<p>开头 结尾</p>';
+  const collect = value => value === previous ? new Set([cloud, local]) : new Set();
+  const strip = (html, refs) => refs.reduce((value, ref) => value.replace(ref === cloud ? ` <a class=\"rich-attachment\" href=\"${cloud}\" download=\"cloud.pdf\">cloud</a>` : ` <a class=\"rich-attachment\" href=\"${local}\" download=\"local.pdf\">local</a>`, ''), html);
+  const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'stripWorkspaceMediaElements', 'sanitizeKnowledgeHtml', 'window', 'showToast', 'console', 'uid', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
+  const cleanup = factory(collect, async () => ({ deletedObjects: 0 }), strip, value => value, { EmbeddedSync: { cleanupRemovedMedia: async (list, options) => { calls.push({ list, options }); return { scheduledObjects: 1 }; } } }, () => {}, { warn() {} }, prefix => `${prefix}-test`);
+  await cleanup(previous, after, 'note-1');
+  assert.equal(calls.length, 1);
+  const payload = calls[0].options.restorePayload;
+  assert.equal(payload.mode, 'replace-note-content');
+  assert.equal(payload.carrierId, 'note-1');
+  assert.ok(payload.beforeContent.includes(cloud));
+  assert.ok(!payload.beforeContent.includes(local), 'local IndexedDB media must not be resurrected after its Blob is reclaimed');
+  assert.equal(strip(payload.beforeContent, [cloud]), after);
+});
+
+test('restoration is blocked when the same save also changed unrelated note text', async () => {
+  const cloud = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/cloud.pdf';
+  const previous = `<p>原文 <img src=\"${cloud}\"></p>`;
+  const next = '<p>改写后的正文</p>';
+  const calls = [];
+  const refs = value => value === previous ? new Set([cloud]) : new Set();
+  const strip = (html, list) => list.reduce((value, ref) => value.replace(`<img src=\"${ref}\">`, ''), html);
+  const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'stripWorkspaceMediaElements', 'sanitizeKnowledgeHtml', 'window', 'showToast', 'console', 'uid', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
+  const cleanup = factory(refs, async () => ({ deletedObjects: 0 }), strip, value => value, { EmbeddedSync: { cleanupRemovedMedia: async (list, options) => { calls.push(options.restorePayload); return { scheduledObjects: 1 }; } } }, () => {}, { warn() {} }, prefix => `${prefix}-test`);
+  await cleanup(previous, next, 'note-1');
+  assert.equal(calls[0].mode, 'blocked');
+  assert.match(calls[0].reason, /还修改了正文内容/);
+});
+
 test('no cleanup is requested when a card retains all of its attachment references', async () => {
   let calls = 0;
   const shared = new Set(['supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.pdf']);
-  const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'window', 'showToast', 'console', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
-  const cleanup = factory(() => shared, async () => ({ deletedObjects: 0 }), { EmbeddedSync: { cleanupRemovedMedia: async () => { calls++; } } }, () => {}, { warn() {} });
+  const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'stripWorkspaceMediaElements', 'sanitizeKnowledgeHtml', 'window', 'showToast', 'console', 'uid', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
+  const cleanup = factory(() => shared, async () => ({ deletedObjects: 0 }), value => value, value => value, { EmbeddedSync: { cleanupRemovedMedia: async () => { calls++; } } }, () => {}, { warn() {} }, prefix => `${prefix}-test`);
   const result = await cleanup('old', 'new');
   assert.equal(calls, 0);
   assert.equal(result.deletedObjects, 0);

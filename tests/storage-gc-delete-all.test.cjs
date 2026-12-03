@@ -67,16 +67,16 @@ test('scan loads every durable recycle-queue row with pagination rather than tru
   const end = sync.indexOf('async function listStorageObjectsRecursive(', start);
   const context = sync.slice(start, end);
   assert.match(context, /const pageSize = 500/);
-  assert.match(context, /select\('object_path,scheduled_at,delete_after,status', \{ count: 'exact' \}\)/);
+  assert.match(context, /select\('object_path,scheduled_at,delete_after,status,restore_started_at,restore_group_id,restore_payload', \{ count: 'exact' \}\)/);
   assert.match(context, /\.range\(offset, offset \+ pageSize - 1\)/);
   assert.match(context, /count !== null && count !== undefined && Number\.isFinite\(Number\(count\)\)/);
   assert.match(context, /offset > 200000/);
   assert.doesNotMatch(context, /\.limit\(5000\)/);
 });
 
-test('V21.0.9 cache-busts all local assets', () => {
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.9'/);
+test('V21.0.11 cache-busts all local assets', () => {
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.11'/);
   for (const file of ['workspace-schema.js','media-store.js','backup-archive.js','app.js','sync-config.js','sync-client.js']) {
-    assert.match(html, new RegExp(file.replace('.', '\\.') + '\\?v=21\\.0\\.9'));
+    assert.match(html, new RegExp(file.replace('.', '\\.') + '\\?v=21\\.0\\.11'));
   }
 });

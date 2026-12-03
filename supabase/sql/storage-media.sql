@@ -97,8 +97,11 @@ create table if not exists public.knowledge_media_gc_queue (
   delete_after timestamptz not null,
   status text not null default 'scheduled',
   restored_at timestamptz,
+  restore_started_at timestamptz,
+  restore_group_id text,
+  restore_payload jsonb,
   constraint knowledge_media_gc_queue_user_path_pk primary key (user_id, object_path),
-  constraint knowledge_media_gc_queue_status_check check (status in ('scheduled', 'restored')),
+  constraint knowledge_media_gc_queue_status_check check (status in ('scheduled', 'restoring', 'restored')),
   constraint knowledge_media_gc_queue_owned_path check (
     object_path !~ '(^|/)\.\.(/|$)'
     and pg_catalog.split_part(object_path, '/', 1) = user_id::text
@@ -114,19 +117,17 @@ alter table public.knowledge_media_gc_queue
   add column if not exists status text not null default 'scheduled';
 alter table public.knowledge_media_gc_queue
   add column if not exists restored_at timestamptz;
-do $$
-begin
-  if not exists (
-    select 1 from pg_catalog.pg_constraint
-    where conname = 'knowledge_media_gc_queue_status_check'
-      and conrelid = 'public.knowledge_media_gc_queue'::pg_catalog.regclass
-  ) then
-    alter table public.knowledge_media_gc_queue
-      add constraint knowledge_media_gc_queue_status_check
-      check (status in ('scheduled', 'restored'));
-  end if;
-end;
-$$;
+alter table public.knowledge_media_gc_queue
+  add column if not exists restore_started_at timestamptz;
+alter table public.knowledge_media_gc_queue
+  add column if not exists restore_group_id text;
+alter table public.knowledge_media_gc_queue
+  add column if not exists restore_payload jsonb;
+alter table public.knowledge_media_gc_queue
+  drop constraint if exists knowledge_media_gc_queue_status_check;
+alter table public.knowledge_media_gc_queue
+  add constraint knowledge_media_gc_queue_status_check
+  check (status in ('scheduled', 'restoring', 'restored'));
 create index if not exists knowledge_media_gc_queue_due_idx
   on public.knowledge_media_gc_queue (user_id, delete_after)
   where status = 'scheduled';
@@ -173,6 +174,6 @@ create trigger knowledge_media_gc_grace_monotonic
 revoke all on table public.knowledge_media_gc_queue from public, anon, authenticated, service_role;
 grant select, insert, update, delete on table public.knowledge_media_gc_queue to authenticated;
 comment on table public.knowledge_media_gc_queue is
-  'Per-user delayed queue for Storage object deletion; restored rows are durable tombstones so stale offline clients cannot re-schedule a recovered object.';
+  'Per-user delayed queue for Storage object deletion; restore_payload records the original knowledge-card position. restoring claims protect the object while the carrier is restored and synced; restored rows are durable tombstones.';
 
 commit;

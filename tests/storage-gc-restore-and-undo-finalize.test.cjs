@@ -37,8 +37,8 @@ const missingTable = { code: 'PGRST205', message: "Could not find the table 'pub
 const outdatedColumn = { code: '42703', message: 'column "status" does not exist' };
 
 function makeRestoreHarness({
-  rows = [{ object_path: PATH_A, status: 'scheduled' }],
-  local = [{ userId: USER, path: PATH_A, reference: `supabase-storage://knowledge-media/${PATH_A}` }],
+  rows = null,
+  local = null,
   objectPaths = [PATH_A],
   selectError = null,
   updateError = null,
@@ -46,28 +46,49 @@ function makeRestoreHarness({
   listError = null,
   busy = false
 } = {}) {
-  let localQueue = local.slice();
-  let updatePayload = null;
-  let updatePaths = null;
-  let updateCalls = 0;
+  const reference = `supabase-storage://knowledge-media/${PATH_A}`;
+  const payload = { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-1', beforeContent: `<p><img src="${reference}"></p>`, afterContent: '<p></p>', removedReferences: [reference], groupPaths: [PATH_A] };
+  let dbRows = (rows || [{ object_path: PATH_A, status: 'scheduled', restore_group_id: 'group-1', restore_payload: payload }]).map(row => ({ ...row }));
+  let localQueue = (local || [{ userId: USER, path: PATH_A, reference, restoreGroupId: 'group-1', restorePayload: payload }]).map(item => ({ ...item }));
+  const updates = [];
   let persistCalls = 0;
   const client = {
     from() {
       let mode = 'select';
-      return {
-        select() { if (mode !== 'update') mode = 'select'; return this; },
-        update(payload) { mode = 'update'; updatePayload = payload; return this; },
-        eq() { return this; },
-        in(_column, paths) {
-          if (mode === 'update') {
-            updateCalls++;
-            updatePaths = paths;
-            const returned = updateRows === null ? paths.map(path => ({ object_path: path })) : updateRows;
-            return { select() { return Promise.resolve({ data: returned, error: updateError }); } };
+      let payloadToWrite = null;
+      const filters = {};
+      const builder = {
+        select() { if (mode !== 'update') mode = 'select'; return builder; },
+        update(payload) { mode = 'update'; payloadToWrite = payload; return builder; },
+        eq(column, value) { filters[column] = value; return builder; },
+        in(column, values) { filters[column] = { in: values }; return builder; },
+        limit() { return builder; },
+        then(resolve, reject) {
+          let result;
+          if (mode === 'select') {
+            result = selectError ? { data: null, error: selectError } : { data: dbRows.filter(row => {
+              if (filters.user_id && row.user_id && row.user_id !== filters.user_id) return false;
+              const exactPath = filters.object_path && typeof filters.object_path === 'string' ? filters.object_path : null;
+              const inPaths = filters.object_path && filters.object_path.in;
+              if (exactPath && row.object_path !== exactPath) return false;
+              return !inPaths || inPaths.includes(row.object_path);
+            }).map(row => ({ ...row })), error: null };
+          } else {
+            updates.push({ ...payloadToWrite });
+            if (updateError && payloadToWrite.status === 'restored') {
+              result = { data: null, error: updateError };
+            } else {
+              const paths = filters.object_path && filters.object_path.in || [];
+              let changed = dbRows.filter(row => paths.includes(row.object_path) && (!filters.status || row.status === filters.status));
+              if (payloadToWrite.status === 'restoring' && updateRows !== null) changed = changed.slice(0, updateRows.length);
+              changed.forEach(row => Object.assign(row, payloadToWrite));
+              result = { data: changed.map(row => ({ ...row })), error: null };
+            }
           }
-          return Promise.resolve(selectError ? { data: null, error: selectError } : { data: rows, error: null });
+          return Promise.resolve(result).then(resolve, reject);
         }
       };
+      return builder;
     }
   };
   const factory = new Function(
@@ -82,22 +103,23 @@ function makeRestoreHarness({
     queue => { localQueue = queue; return true; },
     async () => { if (listError) throw listError; return objectPaths.map(path => ({ path, size: 512 })); },
     async () => { persistCalls++; return localQueue.length; },
-    error => String(error && error.code || '').toUpperCase() === '42703' || /column ["']?status["']? does not exist/i.test(String(error && error.message || '')),
+    error => String(error && error.code || '').toUpperCase() === '42703' || /column ["']?(?:status|restore_started_at|restore_group_id|restore_payload)["']? does not exist/i.test(String(error && error.message || '')),
     () => new Error('upgrade required'),
     error => ['42P01','PGRST204','PGRST205'].includes(String(error && error.code || '').toUpperCase()),
     { warn() {} }
   );
   return {
-    restore: instance.restoreQueuedMedia,
+    restore: (paths, callback = async () => {}, restoreInfo = null) => instance.restoreQueuedMedia(paths, callback, restoreInfo),
     isBusy: instance.isBusy,
     get localQueue() { return localQueue; },
-    get updatePayload() { return updatePayload; },
-    get updatePaths() { return updatePaths; },
-    get updateCalls() { return updateCalls; },
+    get rows() { return dbRows; },
+    get updates() { return updates; },
+    get updatePayload() { return updates.at(-1) || null; },
+    get updatePaths() { return updates.length ? [PATH_A] : []; },
+    get updateCalls() { return updates.length; },
     get persistCalls() { return persistCalls; }
   };
 }
-
 test('undo toast offers both reversible undo and immediate finalization actions', () => {
   const render = extractFunction(app, 'function renderUndoToasts(');
   assert.match(render, /data-action="undo-delete"/);
@@ -144,7 +166,7 @@ test('immediate finalization removes the pending undo, persists it, and schedule
 
 test('immediate finalization is not permanent Storage deletion; cloud media still goes through delayed cleanup', () => {
   const cleanup = extractFunction(app, 'function cleanupExpiredStorageMedia(');
-  assert.match(cleanup, /cleanupRemovedMedia\(remote\)/);
+  assert.match(cleanup, /cleanupRemovedMedia\(remote,entry&&entry\.mediaRestore/);
   assert.doesNotMatch(cleanup, /deleteQueuedMediaImmediately|removeOwnedStoragePaths/);
   const syncCleanup = extractFunction(sync, 'async function cleanupRemovedMedia(');
   assert.match(syncCleanup, /MEDIA_GC_GRACE_MS/);
@@ -163,19 +185,19 @@ test('restore a queued object writes a durable restored tombstone and removes it
   assert.deepEqual(harness.updatePayload.status, 'restored');
   assert.ok(harness.updatePayload.restored_at);
   assert.deepEqual(harness.updatePaths, [PATH_A]);
-  assert.equal(harness.updateCalls, 1);
+  assert.equal(harness.updateCalls, 2, 'durable restore must claim first, then write the restored tombstone');
+  assert.equal(harness.updates[0].status, 'restoring');
+  assert.equal(harness.updates[1].status, 'restored');
   assert.equal(harness.persistCalls, 1, 'local offline queue is promoted before durable restore');
   assert.equal(harness.isBusy(), false);
 });
 
-test('restore marks a missing Storage object as recovered from the queue without claiming the file exists', async () => {
+test('restore blocks a missing Storage object and leaves its original queue state untouched', async () => {
   const harness = makeRestoreHarness({ objectPaths: [] });
-  const result = await harness.restore([PATH_A]);
-  assert.equal(result.restoredObjects, 0);
-  assert.equal(result.missingObjects, 1);
-  assert.deepEqual(result.missingPaths, [PATH_A]);
-  assert.deepEqual(harness.localQueue, []);
-  assert.equal(harness.updatePayload.status, 'restored');
+  await assert.rejects(harness.restore([PATH_A]), /附件对象已不存在.*已阻止恢复原始内容/);
+  assert.equal(harness.localQueue.length, 1);
+  assert.equal(harness.rows[0].status, 'scheduled');
+  assert.equal(harness.updateCalls, 0);
 });
 
 test('restore rejects paths outside the authenticated owner folder', async () => {
@@ -218,7 +240,7 @@ test('restore preserves the scheduled queue if durable tombstone update fails', 
 
 test('restore rejects a row that changed from scheduled before the durable update returns', async () => {
   const harness = makeRestoreHarness({ updateRows: [] });
-  await assert.rejects(harness.restore([PATH_A]), /在恢复过程中已被其他回收任务处理/);
+  await assert.rejects(harness.restore([PATH_A]), /恢复过程中队列状态已被其他设备修改/);
   assert.equal(harness.localQueue.length, 1, 'local queue remains for a fresh scan/reconciliation');
   assert.equal(harness.isBusy(), false);
 });
@@ -338,15 +360,70 @@ test('automatic GC fails closed when it cannot verify the durable restored statu
 
 test('immediate permanent-delete API ignores durable restored tombstones', () => {
   const remove = extractFunction(sync, 'async function deleteQueuedMediaImmediately(');
-  assert.match(remove, /filter\(item => item\.status !== 'restored'\)/);
-  assert.match(remove, /restoredTombstones/);
+  assert.match(remove, /item\.status === 'restored' \|\| item\.status === 'restoring'/);
+  assert.match(remove, /protectedInRestore/);
   assert.match(remove, /\.eq\('status', 'scheduled'\)/);
+});
+
+test('restore API requires a real carrier restore callback before it can tombstone queue rows', async () => {
+  const harness = makeRestoreHarness();
+  await assert.rejects(harness.restore([PATH_A], null), /缺少原始载体恢复步骤/);
+  assert.equal(harness.rows[0].status, 'scheduled');
+  assert.equal(harness.updateCalls, 0);
+  assert.equal(harness.localQueue.length, 1);
+});
+
+test('restore API verifies auth before checking for a restore callback', async () => {
+  const fn = extractFunction(sync, 'async function restoreQueuedMedia(');
+  const restore = new Function('mediaGcInFlight','client','user','status', `${fn}; return restoreQueuedMedia;`)(false, {}, { id: USER }, { mode: 'signed-out' });
+  await assert.rejects(restore([PATH_A]), /请先登录并完成云端同步/);
+});
+
+test('restore payload metadata is validated before claiming or mutating any queue item', async () => {
+  const payload = { version: 1, mode: 'blocked', reason: '载体状态不明确' };
+  const harness = makeRestoreHarness({ rows: [{ object_path: PATH_A, status: 'scheduled', restore_group_id: 'group-1', restore_payload: payload }] });
+  await assert.rejects(harness.restore([PATH_A]), /没有记录原始载体及插入位置/);
+  assert.equal(harness.rows[0].status, 'scheduled');
+  assert.equal(harness.updateCalls, 0);
+});
+
+test('queue API requires every requested object to exist before running the carrier restore callback', async () => {
+  const harness = makeRestoreHarness({ objectPaths: [] });
+  let callbackCalls = 0;
+  await assert.rejects(harness.restore([PATH_A], async () => { callbackCalls++; }), /附件对象已不存在/);
+  assert.equal(callbackCalls, 0);
+  assert.equal(harness.rows[0].status, 'scheduled');
+});
+
+test('restore queue claim is released when restoring the original carrier fails', async () => {
+  const harness = makeRestoreHarness();
+  await assert.rejects(harness.restore([PATH_A], async () => { throw new Error('原始知识卡片已经删除'); }), /原始知识卡片已经删除/);
+  assert.deepEqual(harness.rows[0].status, 'scheduled');
+  assert.deepEqual(harness.updates.map(row => row.status), ['restoring', 'scheduled']);
+  assert.equal(harness.localQueue.length, 1);
+});
+
+test('carrier deletion or any content change after attachment removal blocks restore in the app layer', () => {
+  const reason = extractFunction(app, 'function getStorageQueueRestoreBlockedReason(');
+  assert.match(reason, /原始知识卡片已删除/);
+  assert.match(reason, /currentContent!==payload\.afterContent&&currentContent!==payload\.beforeContent/);
+  assert.match(app, /const note=Array\.isArray\(state\.notes\)\?state\.notes\.find/);
+});
+
+test('only exact attachment-removal edits are marked restorable; mixed text edits are blocked', () => {
+  const cleanup = extractFunction(app, 'function cleanupRemovedKnowledgeMedia(');
+  assert.match(cleanup, /stripWorkspaceMediaElements\(previousContent,local\)/);
+  assert.match(cleanup, /stripWorkspaceMediaElements\(restoreContent,remote\)/);
+  assert.match(cleanup, /afterRemovingCloud===targetContent/);
+  assert.match(cleanup, /本次编辑除移除附件外还修改了正文内容/);
 });
 
 test('SQL migration adds durable restore-state columns, check constraint and scheduled-only due index', () => {
   assert.match(sql, /add column if not exists status text not null default 'scheduled'/);
   assert.match(sql, /add column if not exists restored_at timestamptz/);
-  assert.match(sql, /check \(status in \('scheduled', 'restored'\)\)/);
+  assert.match(sql, /check \(status in \('scheduled', 'restoring', 'restored'\)\)/);
+  assert.match(sql, /add column if not exists restore_group_id text/);
+  assert.match(sql, /add column if not exists restore_payload jsonb/);
   assert.match(sql, /where status = 'scheduled'/);
   assert.match(sql, /restored rows are durable tombstones/i);
   assert.match(sql, /knowledge_media_gc_update_own/);
@@ -358,10 +435,100 @@ test('single and bulk restore actions are wired and bulk work is capped at 100 i
   const bulk = extractFunction(app, 'async function restoreAllQueuedStorage(');
   assert.match(panel, /data-action="restore-queued-storage"/);
   assert.match(panel, /data-action="restore-all-queued-storage"/);
-  assert.match(single, /api\.restoreQueuedMedia\(\[path\]\)/);
-  assert.match(bulk, /paths\.slice\(offset,offset\+100\)/);
-  assert.match(bulk, /api\.restoreQueuedMedia\(batch\)/);
+  const restoreGroup = extractFunction(app, 'async function restoreStorageQueueGroup(');
+  assert.match(single, /restoreStorageQueueGroup\(item\)/);
+  assert.match(restoreGroup, /for\(let offset=0;offset<paths\.length;offset\+=100\)/);
+  assert.match(restoreGroup, /api\.restoreQueuedMedia\(batch,async context=>/);
+  assert.match(restoreGroup, /restoreGroupId:item\.restoreGroupId,restorePayload:payload/);
+  assert.match(restoreGroup, /note\.content=beforeContent/);
+  assert.match(restoreGroup, /await api\.syncNow\(\)/);
+  assert.match(bulk, /new Map\(\)/);
+  assert.match(bulk, /restoreStorageQueueGroup\(item\)/);
   assert.match(bulk, /confirm\(/);
   assert.match(app, /if\(a==='restore-queued-storage'\)/);
   assert.match(app, /if\(a==='restore-all-queued-storage'\)/);
 });
+
+test('restore API supports multiple bounded chunks from one original carrier group', async () => {
+  const paths = Array.from({ length: 205 }, (_, index) => `${USER}/group-${String(index).padStart(3, '0')}.png`);
+  const references = paths.map(path => `supabase-storage://knowledge-media/${path}`);
+  const payload = {
+    version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-large',
+    beforeContent: `<p>${references.map(reference => `<img src="${reference}">`).join('')}</p>`,
+    afterContent: '<p></p>', removedReferences: references, groupPaths: paths
+  };
+  const rows = paths.map((object_path, index) => ({
+    object_path, status: 'scheduled', restore_group_id: 'large-group', restore_payload: index === 0 ? payload : null
+  }));
+  const local = paths.map((path, index) => ({
+    userId: USER, path, reference: references[index], restoreGroupId: 'large-group', restorePayload: index === 0 ? payload : null
+  }));
+  const harness = makeRestoreHarness({ rows, local, objectPaths: paths });
+  const batches = [];
+  for (let offset = 0; offset < paths.length; offset += 100) {
+    const batch = paths.slice(offset, offset + 100);
+    const result = await harness.restore(batch, async () => {}, { restoreGroupId: 'large-group', restorePayload: payload });
+    batches.push(result.restoredObjects);
+  }
+  assert.deepEqual(batches, [100, 100, 5]);
+  assert.equal(harness.rows.filter(row => row.status === 'restored').length, 205);
+  assert.equal(harness.localQueue.length, 0);
+  assert.equal(harness.isBusy(), false);
+});
+
+test('app restores a single original carrier group in 100/100/5 chunks', async () => {
+  const paths = Array.from({ length: 205 }, (_, index) => `${USER}/app-${String(index).padStart(3, '0')}.png`);
+  const references = paths.map(path => `supabase-storage://knowledge-media/${path}`);
+  const beforeContent = `<p>${references.map(reference => `<img src="${reference}">`).join('')}</p>`;
+  const afterContent = '<p>附件已移除</p>';
+  const payload = { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-large', beforeContent, afterContent, removedReferences: references, groupPaths: paths };
+  const batches = [];
+  const note = { id: 'note-large', title: '大附件分组', content: afterContent };
+  const state = { notes: [note] };
+  const api = {
+    async syncNow() {},
+    getStatus() { return { mode: 'linked', hasLocalChanges: false }; },
+    async restoreQueuedMedia(batch, callback, restoreInfo) {
+      batches.push({ size: batch.length, restoreInfo });
+      await callback({ items: [{ restorePayload: payload }] });
+      return { restoredObjects: batch.length, dequeuedObjects: batch.length, durable: true };
+    }
+  };
+  const fn = extractFunction(app, 'async function restoreStorageQueueGroup(');
+  const restore = new Function('window','getStorageQueueRestoreBlockedReason','state','save','renderApp',
+    `${fn}; return restoreStorageQueueGroup;`)({ EmbeddedSync: api }, () => '', state, () => true, () => {});
+  const result = await restore({ restoreGroupId: 'large-group', restorePayload: payload });
+  assert.deepEqual(batches.map(batch => batch.size), [100, 100, 5]);
+  assert.ok(batches.every(batch => batch.restoreInfo.restoreGroupId === 'large-group'));
+  assert.equal(note.content, beforeContent);
+  assert.equal(result.restoredObjects, 205);
+  assert.equal(result.dequeuedObjects, 205);
+});
+
+test('local-only restore fallback retains the original group snapshot across 100/100/5 chunks', async () => {
+  const paths = Array.from({ length: 205 }, (_, index) => `${USER}/offline-${String(index).padStart(3, '0')}.png`);
+  const references = paths.map(path => `supabase-storage://knowledge-media/${path}`);
+  const payload = {
+    version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-offline',
+    beforeContent: `<p>${references.map(reference => `<img src="${reference}">`).join('')}</p>`,
+    afterContent: '<p></p>', removedReferences: references, groupPaths: paths
+  };
+  const local = paths.map((path, index) => ({ userId: USER, path, restoreGroupId: 'offline-group', restorePayload: index === 0 ? payload : null }));
+  const harness = makeRestoreHarness({ rows: [], local, objectPaths: paths, selectError: missingTable });
+  const batches = [];
+  for (let offset = 0; offset < paths.length; offset += 100) {
+    const batch = paths.slice(offset, offset + 100);
+    const result = await harness.restore(batch, async () => {}, { restoreGroupId: 'offline-group', restorePayload: payload });
+    batches.push(result.restoredObjects);
+  }
+  assert.deepEqual(batches, [100, 100, 5]);
+  assert.equal(harness.localQueue.length, 0);
+});
+
+test('queue scans retain restore snapshots from an already-restored anchor for interrupted groups', () => {
+  const context = extractFunction(sync, 'async function getStorageCleanupContext(');
+  assert.match(context, /const restorePayloadByGroup = new Map\(\)/);
+  assert.match(context, /if \(item\.restore_group_id && item\.restore_payload\) restorePayloadByGroup\.set\(item\.restore_group_id, item\.restore_payload\)/);
+  assert.match(context, /queuedItems\.forEach\(item => \{\s*if \(!item\.restorePayload && item\.restoreGroupId && restorePayloadByGroup\.has\(item\.restoreGroupId\)\)/);
+});
+

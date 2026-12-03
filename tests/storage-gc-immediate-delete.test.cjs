@@ -30,7 +30,7 @@ test('Storage GC scan lists queued attachments and excludes them from new orphan
   const scan = extractFunction(sync, 'async function scanStorageCleanup(');
   const context = extractFunction(sync, 'async function getStorageCleanupContext(');
   assert.match(context, /queuedItemsByPath/);
-  assert.match(context, /queuedItems:\s*Array\.from\(queuedItemsByPath\.values\(\)\)/);
+  assert.match(context, /const queuedItems = Array\.from\(queuedItemsByPath\.values\(\)\)/);
   assert.match(scan, /queuedItems\.filter\(item => byPath\.has\(item\.path\)\)/);
   assert.match(scan, /!referencedPaths\.has\(object\.path\) && !queuedPaths\.has\(object\.path\)/);
   assert.match(scan, /queuedItems: queuedDetails/);
@@ -86,11 +86,11 @@ test('immediate deletion is wired through the delegated settings action and publ
   assert.match(sync, /deleteQueuedMediaImmediately,/);
 });
 
-test('V21.0.9 cache-busts local scripts after adding the Storage GC action', () => {
+test('V21.0.11 cache-busts local scripts after adding the Storage GC action', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.9'/);
-  assert.match(html, /sync-client\.js\?v=21\.0\.9/);
-  assert.match(app, /发布说明 · V21\.0\.9/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.11'/);
+  assert.match(html, /sync-client\.js\?v=21\.0\.11/);
+  assert.match(app, /发布说明 · V21\.0\.11/);
 });
 
 test('immediate deletion removes an unreferenced queued object and its local queue entry', async () => {
