@@ -5,8 +5,8 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 html = (ROOT / 'index.html').read_text(encoding='utf-8')
-html = html.replace('<link rel="stylesheet" href="./styles.css?v=21.0.11" />', '')
-for src in ['./workspace-schema.js?v=21.0.11', './media-store.js?v=21.0.11', './backup-archive.js?v=21.0.11', './app.js?v=21.0.11', './sync-config.js?v=21.0.11', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js?v=21.0.11']:
+html = html.replace('<link rel="stylesheet" href="./styles.css?v=21.0.12" />', '')
+for src in ['./workspace-schema.js?v=21.0.12', './media-store.js?v=21.0.12', './backup-archive.js?v=21.0.12', './app.js?v=21.0.12', './sync-config.js?v=21.0.12', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js?v=21.0.12']:
     html = html.replace(f'<script src="{src}"></script>', '')
 
 USER = '11111111-1111-4111-8111-111111111111'
@@ -142,17 +142,18 @@ with sync_playwright() as p:
     assert page.locator('.storage-gc-item').filter(has_text='carrier-deleted.pdf').locator('[data-action="restore-queued-storage"]').count() == 0
     assert page.locator('.storage-gc-item').filter(has_text='carrier-deleted.pdf').get_by_text('不可恢复').count() == 1
 
-    # Carrier still exists, but its content changed after the attachment was detached: don't overwrite it.
+    # Carrier still exists, but its content changed after detachment: preserve the user's latest body and append the attachment.
     changed_row = page.locator('.storage-gc-item').filter(has_text='carrier-changed.pdf')
     assert changed_row.locator('[data-action="restore-queued-storage"]').count() == 1
     page.evaluate('window.__changeCarrierOnNextSync = true')
     changed_row.locator('[data-action="restore-queued-storage"]').click()
-    page.wait_for_function('!window.__changeCarrierOnNextSync && document.querySelector("#storage-cleanup-panel .usage-monitor-error")')
-    changed_error = page.locator('#storage-cleanup-panel .usage-monitor-error').inner_text()
-    assert '又被编辑，无法安全插回原位置' in changed_error, changed_error
+    page.wait_for_function('!window.__changeCarrierOnNextSync && !window.__queue.some(item => item.path.endsWith("carrier-changed.pdf")) && window.__scanCalls === 3')
     changed_state = page.evaluate('window.EmbeddedLearningApp.getState()')
-    assert changed_state['notes'][-1]['content'] == '<p>用户后来又编辑了正文</p>'
-    assert page.evaluate('window.__queue.some(item => item.path.endsWith("carrier-changed.pdf"))') is True
+    changed_content = next(note for note in changed_state['notes'] if note['id'] == 'note-changed')['content']
+    assert '用户后来又编辑了正文' in changed_content, changed_content
+    assert REF_CHANGED in changed_content, changed_content
+    assert changed_content.index('用户后来又编辑了正文') < changed_content.index(REF_CHANGED), changed_content
+    assert page.evaluate('window.__queue.some(item => item.path.endsWith("carrier-changed.pdf"))') is False
 
     # Bulk restore operates on independent original-note groups and restores each one to its own carrier.
     page.evaluate('''({userId, ref2}) => {
@@ -169,12 +170,12 @@ with sync_playwright() as p:
       });
     }''', {'userId': USER, 'ref2': REF_2})
     page.locator('[data-action="scan-storage"]').click()
-    page.wait_for_function('window.__scanCalls === 3')
+    page.wait_for_function('window.__scanCalls === 4')
     bulk = page.locator('[data-action="restore-all-queued-storage"]')
     assert bulk.count() == 1
     bulk.click()
-    page.wait_for_function('!window.__queue.some(item => item.path.endsWith("bulk-restore.pdf")) && window.__scanCalls === 4')
-    assert page.evaluate('window.__queue.length') == 2, 'blocked carrier groups must remain in the GC queue'
+    page.wait_for_function('!window.__queue.some(item => item.path.endsWith("bulk-restore.pdf")) && window.__scanCalls === 5')
+    assert page.evaluate('window.__queue.length') == 1, 'only the deleted-carrier group must remain in the GC queue'
     final_state = page.evaluate('window.EmbeddedLearningApp.getState()')
     note2 = next(note for note in final_state['notes'] if note['id'] == 'note-2')
     assert REF_2 in note2['content']
@@ -196,7 +197,7 @@ with sync_playwright() as p:
       });
     }''', {'userId': USER})
     page.locator('[data-action="scan-storage"]').click()
-    page.wait_for_function('window.__scanCalls === 5')
+    page.wait_for_function('window.__scanCalls === 6')
     failure_row = page.locator('.storage-gc-item').filter(has_text='sync-failure.png')
     assert failure_row.locator('[data-action="restore-queued-storage"]').count() == 1
     page.evaluate('window.__failOnSyncCallNumber = window.__syncCalls + 2')
@@ -220,11 +221,11 @@ with sync_playwright() as p:
       paths.forEach((path, index) => window.__queue.push({ path, name: `large-${String(index).padStart(3, '0')}.png`, size: 512, scheduledAt: new Date().toISOString(), deleteAfter: Date.now() + 3600000, restoreGroupId: 'large-group', restorePayload: index === 0 ? payload : null }));
     }''', {'userId': USER})
     page.locator('[data-action="scan-storage"]').click()
-    page.wait_for_function('window.__scanCalls === 6')
+    page.wait_for_function('window.__scanCalls === 7')
     large_row = page.locator('.storage-gc-item').filter(has_text='large-000.png')
     assert large_row.locator('[data-action="restore-queued-storage"]').count() == 1
     large_row.locator('[data-action="restore-queued-storage"]').click()
-    page.wait_for_function('window.__queue.length === 3 && window.__scanCalls === 7')
+    page.wait_for_function('window.__queue.length === 2 && window.__scanCalls === 8')
     batches = page.evaluate('window.__restoreCalls.slice(-3).map(batch => batch.length)')
     assert batches == [100, 100, 5], batches
     assert page.evaluate('window.__restoreInfoCalls.slice(-3).every(info => info.restoreGroupId === "large-group")') is True
@@ -232,5 +233,5 @@ with sync_playwright() as p:
     assert large_note['content'].count('supabase-storage://knowledge-media/') == 205
     assert large_note['content'].index('large-000.png') < large_note['content'].index('large-204.png')
     assert not errors, errors
-    print('PASS: Chromium verified original-position restore, missing/deleted or changed carrier protection, sync-failure rollback, and 205-item restore in 100/100/5 chunks.')
+    print('PASS: Chromium verified original-position restore, modified-carrier append-to-end, deleted-carrier protection, sync-failure rollback, and 205-item restore in 100/100/5 chunks.')
     browser.close()

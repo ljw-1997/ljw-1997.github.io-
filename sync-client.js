@@ -673,7 +673,8 @@
             actual.carrierType === expected.carrierType && actual.carrierId === expected.carrierId &&
             actual.beforeContent === expected.beforeContent && actual.afterContent === expected.afterContent &&
             JSON.stringify(actual.groupPaths) === JSON.stringify(expected.groupPaths) &&
-            JSON.stringify(actual.removedReferences) === JSON.stringify(expected.removedReferences));
+            JSON.stringify(actual.removedReferences) === JSON.stringify(expected.removedReferences) &&
+            JSON.stringify(actual.restoreFragments || []) === JSON.stringify(expected.restoreFragments || []));
           if (!samePayload(anchoredPayload, expectedRestorePayload)) throw new Error('原始附件分组快照缺失或已变化，已阻止恢复。');
           items.forEach(item => { if (!item.restorePayload) item.restorePayload = anchoredPayload; });
         }
@@ -754,8 +755,9 @@
         });
       }
 
+      let restoreCommitResult = null;
       try {
-        await commitRestore({ paths: requested, items, durable: durableQueueAvailable });
+        restoreCommitResult = await commitRestore({ paths: requested, items, durable: durableQueueAvailable });
       } catch (error) {
         if (durableQueueAvailable && claimedPaths.length) {
           const { error: releaseError } = await client.from('knowledge_media_gc_queue')
@@ -790,7 +792,11 @@
       const completed = new Set(requested);
       const remainingLocal = localQueue.filter(item => !(String(item.userId || '').toLowerCase() === String(user.id).toLowerCase() && completed.has(item.path)));
       if (!writeMediaGcQueue(remainingLocal)) throw new Error('原始载体已恢复，但本机回收队列缓存未能更新；请重新扫描，云端状态已保护附件。');
-      return { restoredObjects: requested.length, missingObjects: 0, dequeuedObjects: requested.length, durable: durableQueueAvailable, items };
+      return {
+        restoredObjects: requested.length, missingObjects: 0, dequeuedObjects: requested.length,
+        durable: durableQueueAvailable, items,
+        restorePosition: restoreCommitResult && restoreCommitResult.restorePosition === 'end' ? 'end' : 'original'
+      };
     } finally { mediaGcInFlight = false; }
   }
 

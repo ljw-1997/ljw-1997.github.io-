@@ -74,9 +74,9 @@ test('scan loads every durable recycle-queue row with pagination rather than tru
   assert.doesNotMatch(context, /\.limit\(5000\)/);
 });
 
-test('V21.0.11 cache-busts all local assets', () => {
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.11'/);
+test('V21.0.12 cache-busts all local assets', () => {
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.12'/);
   for (const file of ['workspace-schema.js','media-store.js','backup-archive.js','app.js','sync-config.js','sync-client.js']) {
-    assert.match(html, new RegExp(file.replace('.', '\\.') + '\\?v=21\\.0\\.11'));
+    assert.match(html, new RegExp(file.replace('.', '\\.') + '\\?v=21\\.0\\.12'));
   }
 });

@@ -403,19 +403,23 @@ test('restore queue claim is released when restoring the original carrier fails'
   assert.equal(harness.localQueue.length, 1);
 });
 
-test('carrier deletion or any content change after attachment removal blocks restore in the app layer', () => {
+test('carrier deletion blocks restore, while a modified carrier remains eligible for append-to-end restoration', () => {
   const reason = extractFunction(app, 'function getStorageQueueRestoreBlockedReason(');
+  const restore = extractFunction(app, 'async function restoreStorageQueueGroup(');
   assert.match(reason, /原始知识卡片已删除/);
-  assert.match(reason, /currentContent!==payload\.afterContent&&currentContent!==payload\.beforeContent/);
-  assert.match(app, /const note=Array\.isArray\(state\.notes\)\?state\.notes\.find/);
+  assert.doesNotMatch(reason, /currentContent!==payload\.afterContent/);
+  assert.match(restore, /currentContent!==beforeContent/);
+  assert.match(restore, /appendWorkspaceMediaFragments\(currentContent,restoreFragments,currentReferences\)/);
+  assert.match(restore, /restorePosition='end'/);
 });
 
-test('only exact attachment-removal edits are marked restorable; mixed text edits are blocked', () => {
+test('mixed text edits keep restorable cloud attachment fragments and original carrier identity', () => {
   const cleanup = extractFunction(app, 'function cleanupRemovedKnowledgeMedia(');
   assert.match(cleanup, /stripWorkspaceMediaElements\(previousContent,local\)/);
-  assert.match(cleanup, /stripWorkspaceMediaElements\(restoreContent,remote\)/);
-  assert.match(cleanup, /afterRemovingCloud===targetContent/);
-  assert.match(cleanup, /本次编辑除移除附件外还修改了正文内容/);
+  assert.match(cleanup, /extractWorkspaceMediaFragments\(restoreContent,remote\)/);
+  assert.match(cleanup, /const canRestore=Boolean\(noteId\)&&remote\.every/);
+  assert.doesNotMatch(cleanup, /afterRemovingCloud===targetContent/);
+  assert.doesNotMatch(cleanup, /本次编辑除移除附件外还修改了正文内容/);
 });
 
 test('SQL migration adds durable restore-state columns, check constraint and scheduled-only due index', () => {
@@ -440,7 +444,9 @@ test('single and bulk restore actions are wired and bulk work is capped at 100 i
   assert.match(restoreGroup, /for\(let offset=0;offset<paths\.length;offset\+=100\)/);
   assert.match(restoreGroup, /api\.restoreQueuedMedia\(batch,async context=>/);
   assert.match(restoreGroup, /restoreGroupId:item\.restoreGroupId,restorePayload:payload/);
-  assert.match(restoreGroup, /note\.content=beforeContent/);
+  assert.match(restoreGroup, /nextContent=beforeContent/);
+  assert.match(restoreGroup, /note\.content=nextContent/);
+  assert.match(panel, /恢复附件/);
   assert.match(restoreGroup, /await api\.syncNow\(\)/);
   assert.match(bulk, /new Map\(\)/);
   assert.match(bulk, /restoreStorageQueueGroup\(item\)/);
@@ -495,8 +501,11 @@ test('app restores a single original carrier group in 100/100/5 chunks', async (
     }
   };
   const fn = extractFunction(app, 'async function restoreStorageQueueGroup(');
-  const restore = new Function('window','getStorageQueueRestoreBlockedReason','state','save','renderApp',
-    `${fn}; return restoreStorageQueueGroup;`)({ EmbeddedSync: api }, () => '', state, () => true, () => {});
+  const extractFragments = (html, refs) => refs.filter(reference => String(html).includes(reference)).map(reference => ({ reference, html: `<img src=\"${reference}\">` }));
+  const collectReferences = html => new Set([...String(html).matchAll(/supabase-storage:\/\/knowledge-media\/[0-9a-f-]{36}\/[a-z0-9][a-z0-9._-]{0,159}/ig)].map(match => match[0]));
+  const appendFragments = (html, fragments, present) => String(html) + fragments.filter(fragment => !present.has(fragment.reference)).map(fragment => `<p>${fragment.html}</p>`).join('');
+  const restore = new Function('window','getStorageQueueRestoreBlockedReason','state','save','renderApp','extractWorkspaceMediaFragments','collectAllWorkspaceMediaReferences','appendWorkspaceMediaFragments',
+    `${fn}; return restoreStorageQueueGroup;`)({ EmbeddedSync: api }, () => '', state, () => true, () => {}, extractFragments, collectReferences, appendFragments);
   const result = await restore({ restoreGroupId: 'large-group', restorePayload: payload });
   assert.deepEqual(batches.map(batch => batch.size), [100, 100, 5]);
   assert.ok(batches.every(batch => batch.restoreInfo.restoreGroupId === 'large-group'));

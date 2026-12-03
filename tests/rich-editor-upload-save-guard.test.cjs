@@ -40,7 +40,7 @@ test('media insertion updates the hidden form field after insertion', () => {
 });
 
 test('the editor cannot be closed or returned to reading mode while an upload is pending', () => {
-  assert.match(app, /hasPendingRichUpload\(document\.querySelector\('#modal-root'\)\|\|document\)&&\['close-modal','view-note'\]/);
+  assert.match(app, /hasPendingRichUpload\(document\.querySelector\('#modal-root'\)\|\|document\)&&\['close-modal','view-note','navigate'\]/);
   assert.match(app, /e\.key==='Escape'&&ui\.modal\)\{if\(hasPendingRichUpload/);
   assert.match(app, /请等待插入完成后再关闭编辑窗口/);
 });

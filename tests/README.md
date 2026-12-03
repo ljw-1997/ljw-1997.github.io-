@@ -67,25 +67,29 @@ python3 tests/knowledge-note-attachment-cleanup-chromium.py
 
 回收队列数据访问使用带精确总数的分页读取，避免 PostgREST 单页最大返回数导致“全部删除”漏项。该契约由 `storage-gc-delete-all.test.cjs` 检查。
 
-## V21.0.11 撤销立即确认、Storage 原位置恢复与载体保护
+## V21.0.12 附件恢复策略与草稿附件清理
 
 Node.js 专项测试：
 
 ```bash
 node --test tests/storage-gc-restore-and-undo-finalize.test.cjs
+node --test tests/draft-attachment-cleanup.test.cjs tests/knowledge-note-media-cleanup.test.cjs
 ```
 
-覆盖撤销 Toast 的“撤销 / 立即删除”动作、立即结束 10 秒撤销窗口、远端附件仍走 24 小时延迟回收、恢复时将引用插回原始知识卡片位置、载体已删除/正文变化/Storage 对象缺失时 fail-closed、云端恢复锁与持久化标记、所有权与路径校验、云同步失败回滚、旧设备陈旧队列防回灌、恢复后再次删除的重新排队、GC 与恢复互斥，以及 205 个附件按 100/100/5 分批恢复。
+回收恢复覆盖：撤销 Toast 的“撤销 / 立即删除”动作、立即结束 10 秒撤销窗口、远端附件仍走 24 小时延迟回收、原载体存在时允许附件恢复；若原正文未变化则回到原插入位置，若正文已发生修改则保留当前正文并将附件追加到末尾；载体已删除、Storage 对象缺失、快照损坏时阻止恢复；另覆盖云端恢复锁、持久化标记、权限/路径校验、同步失败回滚、旧设备陈旧队列防回灌、恢复后重新排队、GC 与恢复互斥及 205 个附件按 100/100/5 分批处理。
+
+草稿附件清理覆盖：上传成功后登记草稿引用、取消编辑时清理本地 IndexedDB 缓存、云端附件加入 24 小时延迟回收、共享/已提交引用保护、排除被丢弃编辑器 DOM 但保留工作区/撤销快照/其他编辑器引用检查、云端 API 失败时保留登记以供重试、编辑器级清理，以及关闭/返回阅读/导航/Escape/重启清理入口和上传期间的离开保护。
 
 Chromium 浏览器交互测试：
 
 ```bash
 python3 tests/delete-undo-immediate-finalize-chromium.py
 python3 tests/storage-gc-restore-chromium.py
+python3 tests/draft-attachment-cleanup-chromium.py
 ```
 
-前者验证普通“撤销”仍可恢复内容，而“立即删除”会立即结束撤销期，并让远端附件进入延迟 GC；后者验证原始位置恢复、载体删除与正文变化保护、同步失败回滚，以及同一知识卡片 205 个附件按 100/100/5 分批恢复。
+浏览器测试验证：立即删除操作、未修改正文时原位恢复、正文修改后末尾追加、原载体删除时阻止恢复、云端同步失败回滚、205 项批量恢复，以及草稿取消后本地离线缓存清理和云端附件进入延迟回收。
 
-V21.0.11 的回收队列继续使用 `status='restored'` 作为云端持久化恢复标记。已有 Supabase 项目需要在 SQL Editor 中重新执行 `supabase/sql/storage-media.sql`，为旧表补齐 `status`、`restored_at` 列及相关约束/索引；所有参与同步的设备都应升级到 V21.0.11 或更高版本，才能共同尊重恢复标记。恢复会将附件引用插回仍存在且正文未被后续编辑的原始知识卡片位置；如果原始知识卡片已删除、正文已变化、快照缺失或 Storage 对象不存在，则拒绝恢复并保持队列不变。 V21.0.9 及更早版本创建的回收项没有原始位置快照，会被安全标记为不可恢复；V21.0.10 及之后新增且有完整快照的回收项才支持原位恢复。
+V21.0.12 沿用 `status='restored'` 作为云端持久化恢复标记，没有新增 Supabase SQL schema。已完成 V21.0.9/V21.0.11 回收队列迁移的项目无需重复执行 SQL；旧数据库仍需按历史迁移说明执行 `supabase/sql/storage-media.sql`。所有参与同步的设备升级到 V21.0.12 或更高版本，才能共同尊重恢复标记。V21.0.9 及更早版本创建且缺少原始附件快照的回收项不支持自动原位恢复；载体删除或附件对象不存在时仍保持 fail-closed。
 
 以上 Node.js 与 Chromium 测试使用测试替身/浏览器测试环境，不替代真实 Supabase 项目中的 RLS、Storage 权限及多设备离线/并发验收。
