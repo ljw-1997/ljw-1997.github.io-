@@ -2,8 +2,9 @@
 (function (root) {
   'use strict';
   const DB_NAME = 'zhixing-media-store';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const STORE = 'media';
+  const RECOVERY_STORE = 'recoveries';
   const LOCAL_PREFIX = 'zhixing-media://';
   let dbPromise = null;
 
@@ -31,6 +32,9 @@
           store.createIndex('remoteRef', 'remoteRef', { unique: false });
           store.createIndex('createdAt', 'createdAt', { unique: false });
         }
+        if (!db.objectStoreNames.contains(RECOVERY_STORE)) {
+          db.createObjectStore(RECOVERY_STORE, { keyPath: 'id' });
+        }
       };
       request.onsuccess = () => { const db = request.result; db.onversionchange = () => db.close(); resolve(db); };
       request.onerror = () => reject(request.error || new Error('无法打开本地附件数据库。'));
@@ -38,11 +42,11 @@
     }).catch(error => { dbPromise = null; throw error; });
     return dbPromise;
   }
-  async function requestResult(mode, action) {
+  async function requestResult(mode, action, storeName = STORE) {
     const db = await open();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, mode);
-      const store = tx.objectStore(STORE);
+      const tx = db.transaction(storeName, mode);
+      const store = tx.objectStore(storeName);
       let result;
       try { result = action(store); } catch (error) { reject(error); return; }
       tx.oncomplete = () => resolve(result && result.result);
@@ -100,6 +104,28 @@
     await requestResult('readwrite', store => store.put(record));
     return record;
   }
+  async function setRecoveryPayload(id, payload) {
+    const key = String(id || '').trim();
+    if (!key || !payload || typeof payload !== 'object') throw new Error('附件恢复记录无效。');
+    const record = { id: key, payload, updatedAt: new Date().toISOString() };
+    await requestResult('readwrite', store => store.put(record), RECOVERY_STORE);
+    return record;
+  }
+  async function listRecoveryPayloads() {
+    const db = await open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(RECOVERY_STORE, 'readonly');
+      const request = tx.objectStore(RECOVERY_STORE).getAll();
+      request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result : []);
+      request.onerror = () => reject(request.error || new Error('读取待同步附件恢复记录失败。'));
+    });
+  }
+  async function removeRecoveryPayload(id) {
+    const key = String(id || '').trim();
+    if (!key) return false;
+    await requestResult('readwrite', store => store.delete(key), RECOVERY_STORE);
+    return true;
+  }
   async function remove(id) {
     if (!isValidId(id)) return false;
     await requestResult('readwrite', store => store.delete(id));
@@ -127,6 +153,16 @@
   async function prune(referencedLocalIds, referencedRemoteRefs = []) {
     const local = new Set(referencedLocalIds || []);
     const remote = new Set(referencedRemoteRefs || []);
+    // A deleted local attachment may still be waiting for an authenticated
+    // device to promote it to shared Storage. Keep those Blobs across reloads.
+    const recoveryRows = await listRecoveryPayloads();
+    recoveryRows.forEach(row => {
+      const payload = row && row.payload;
+      (Array.isArray(payload && payload.localReferences) ? payload.localReferences : []).forEach(reference => {
+        const id = idFromReference(reference);
+        if (id) local.add(id);
+      });
+    });
     const rows = await list();
     const orphaned = rows.filter(row => !local.has(row.id) && !(row.remoteRef && remote.has(row.remoteRef)));
     for (const row of orphaned) await remove(row.id);
@@ -135,7 +171,8 @@
 
   root.ZhixingMediaStore = Object.freeze({
     dbName: DB_NAME, localPrefix: LOCAL_PREFIX, open, put, get, getByReference,
-    setRemoteReference, remove, removeByReference, list, stats, prune,
+    setRemoteReference, setRecoveryPayload, listRecoveryPayloads, removeRecoveryPayload,
+    remove, removeByReference, list, stats, prune,
     idFromReference, localRef
   });
   if (typeof module !== 'undefined' && module.exports) module.exports = root.ZhixingMediaStore;

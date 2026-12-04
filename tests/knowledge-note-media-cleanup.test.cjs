@@ -29,7 +29,7 @@ function extractFunction(source, signature) {
   throw new Error(`Unclosed function: ${signature}`);
 }
 
-const cleanupHelper = extractFunction(app, 'function cleanupRemovedKnowledgeMedia(');
+const cleanupHelper = extractFunction(app, 'async function cleanupRemovedKnowledgeMedia(');
 const extractFragmentsStub = (html, references) => (references || []).filter(reference => String(html).includes(reference)).map(reference => ({ reference, html: `<img src=\"${reference}\">` }));
 const submitStart = app.indexOf("document.addEventListener('submit'");
 const submitEnd = app.indexOf("document.addEventListener('change'", submitStart);
@@ -42,7 +42,7 @@ const noteEdit = submitHandler.slice(noteStart, noteEnd);
 
 test('saving an edited knowledge card computes attachment references removed from its content', () => {
   assert.match(noteEdit, /const previous=\{title:note\.title,category:note\.category,content:note\.content,updatedAt:note\.updatedAt\}/);
-  assert.match(noteEdit, /cleanupRemovedKnowledgeMedia\(previous\.content,note\.content,note\.id,note\.updatedAt\)/);
+  assert.match(noteEdit, /Promise\.resolve\(cleanupRemovedKnowledgeMedia\(previous\.content,note\.content,note\.id,note\.updatedAt\)\)\.catch/);
   assert.ok(noteEdit.indexOf('if(!save())') < noteEdit.indexOf('cleanupRemovedKnowledgeMedia('));
   assert.ok(noteEdit.indexOf("renderApp();cleanupAbandonedRichDraftEditor(editor)") > noteEdit.indexOf("ui.noteMode='view'"));
   assert.ok(noteEdit.indexOf('cleanupRemovedKnowledgeMedia(previous.content,note.content,note.id,note.updatedAt)') > noteEdit.indexOf('renderApp()'));
@@ -56,55 +56,103 @@ test('failed note saves never schedule attachment deletion', () => {
   assert.ok(noteEdit.slice(saveGuard, cleanup).includes('return;'));
 });
 
-test('media cleanup schedules only references no longer present in the updated card', async () => {
+test('media cleanup promotes local-only attachments and publishes a shared restore payload for other devices', async () => {
+  const cloud = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/cloud.pdf';
+  const shared = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.png';
+  const local = 'zhixing-media://local-attachment-0001';
+  const promoted = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/promoted.png';
+  const previous = '<p>旧正文 ' + cloud + ' ' + shared + ' ' + local + '</p>';
+  const after = '<p>保留 ' + shared + '</p>';
+  const refs = new Map([[previous, new Set([cloud, shared, local])], [after, new Set([shared])]]);
   const calls = [];
   const localCalls = [];
+  const stored = [];
+  const removedPayloads = [];
   const messages = [];
-  const refs = new Map([
-    ['old', new Set([
-      'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/old.pdf',
-      'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.png',
-      'zhixing-media://local-attachment-0001'
-    ])],
-    ['new', new Set([
-      'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.png'
-    ])]
-  ]);
   const collect = value => refs.get(value) || new Set();
-  const window = { EmbeddedSync: { cleanupRemovedMedia: async (list, options) => { calls.push({ list, options }); return { scheduledObjects: 1 }; } } };
-  const cleanupLocal = async list => { localCalls.push(list); return { deletedObjects: 1 }; };
-  const showToast = message => messages.push(message);
-  const console = { warn() {} };
+  const api = {
+    getStatus: () => ({ user: { id: '11111111-1111-4111-8111-111111111111' } }),
+    promoteLocalMediaForRecovery: async list => {
+      assert.deepEqual(list, [local]);
+      return { promoted: [{ sourceReference: local, reference: promoted }], failed: [] };
+    },
+    cleanupRemovedMedia: async (list, options) => {
+      calls.push({ list, options });
+      return { scheduledObjects: list.length, durableObjects: list.length };
+    }
+  };
+  const store = {
+    getByReference: async reference => reference === local ? { id: 'local-attachment-0001', blob: new Blob(['x']) } : null,
+    setRecoveryPayload: async (id, payload) => { stored.push({ id, payload }); return true; },
+    removeRecoveryPayload: async id => { removedPayloads.push(id); return true; }
+  };
+  const strip = (html, references) => references.reduce((value, reference) => value.replace(reference, ''), html);
   const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'stripWorkspaceMediaElements', 'sanitizeKnowledgeHtml', 'extractWorkspaceMediaFragments', 'window', 'showToast', 'console', 'uid', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
-  const strip = (value, references) => value === 'old' && references.some(ref => ref.startsWith('zhixing-media://')) ? 'old-with-cloud' : value === 'old-with-cloud' && references.some(ref => ref.includes('/old.pdf')) ? 'new' : value;
-  const cleanup = factory(collect, cleanupLocal, strip, value => value, extractFragmentsStub, window, showToast, console, prefix => `${prefix}-test`);
-  const result = await cleanup('old', 'new', 'note-1', '2026-12-04T00:00:00.000Z');
-  assert.deepEqual(calls[0].list, [[...refs.get('old')][0]]);
-  assert.deepEqual(localCalls, [[[...refs.get('old')][0], [...refs.get('old')][2]]]);
-  assert.equal(result.deletedObjects, 1);
-  assert.equal(result.scheduledObjects, 1);
-  assert.deepEqual(messages, ['已释放 1 个本地附件缓存。', '已将 1 个云端附件加入 24 小时延迟回收队列。']);
+  const cleanup = factory(collect, async list => { localCalls.push(list); return { deletedObjects: list.length }; }, strip, value => value,
+    extractFragmentsStub, { EmbeddedSync: api, ZhixingMediaStore: store }, message => messages.push(message), { warn() {} }, prefix => prefix + '-test');
+  const result = await cleanup(previous, after, 'note-1', '2026-12-04T00:00:00.000Z');
+  assert.equal(stored.length, 1, 'a durable local manifest protects blobs before the cloud operation starts');
+  assert.deepEqual(calls[0].list, [cloud, promoted]);
+  const payload = calls[0].options.restorePayload;
+  assert.equal(payload.carrierId, 'note-1');
+  assert.ok(payload.beforeContent.includes(cloud));
+  assert.ok(payload.beforeContent.includes(promoted));
+  assert.ok(!payload.beforeContent.includes(local));
+  assert.deepEqual(payload.removedReferences, [cloud, promoted]);
+  assert.deepEqual(localCalls, [[local]], 'local Blob is reclaimed only after shared queue persistence succeeds');
+  assert.deepEqual(removedPayloads, [stored[0].id], 'local pending manifest is retired only after durable queue write');
+  assert.equal(result.durableObjects, 2);
 });
 
-test('restoration payload preserves only cloud attachment markup and excludes removed local-only blobs', async () => {
-  const cloud = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/cloud.pdf';
+test('signed-out local deletion keeps a durable IndexedDB recovery manifest and never discards the source Blob', async () => {
   const local = 'zhixing-media://local-attachment-0001';
-  const calls = [];
-  const previous = `<p>开头 <a class=\"rich-attachment\" href=\"${cloud}\" download=\"cloud.pdf\">cloud</a> <a class=\"rich-attachment\" href=\"${local}\" download=\"local.pdf\">local</a> 结尾</p>`;
-  const after = '<p>开头 结尾</p>';
-  const collect = value => value === previous ? new Set([cloud, local]) : new Set();
-  const strip = (html, refs) => refs.reduce((value, ref) => value.replace(ref === cloud ? ` <a class=\"rich-attachment\" href=\"${cloud}\" download=\"cloud.pdf\">cloud</a>` : ` <a class=\"rich-attachment\" href=\"${local}\" download=\"local.pdf\">local</a>`, ''), html);
+  const previous = '<p><img src="' + local + '"></p>';
+  const next = '<p></p>';
+  const stored = [];
+  let cleanupCalls = 0;
+  let localCleanupCalls = 0;
+  const store = {
+    getByReference: async () => ({ id: 'local-attachment-0001', blob: new Blob(['x']) }),
+    setRecoveryPayload: async (id, payload) => { stored.push({ id, payload }); },
+    removeRecoveryPayload: async () => { throw new Error('must remain pending while signed out'); }
+  };
+  const collect = value => value === previous ? new Set([local]) : new Set();
   const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'stripWorkspaceMediaElements', 'sanitizeKnowledgeHtml', 'extractWorkspaceMediaFragments', 'window', 'showToast', 'console', 'uid', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
-  const cleanup = factory(collect, async () => ({ deletedObjects: 0 }), strip, value => value, extractFragmentsStub, { EmbeddedSync: { cleanupRemovedMedia: async (list, options) => { calls.push({ list, options }); return { scheduledObjects: 1 }; } } }, () => {}, { warn() {} }, prefix => `${prefix}-test`);
-  await cleanup(previous, after, 'note-1', '2026-12-04T00:00:00.000Z');
-  assert.equal(calls.length, 1);
-  const payload = calls[0].options.restorePayload;
-  assert.equal(payload.mode, 'replace-note-content');
-  assert.equal(payload.carrierId, 'note-1');
-  assert.equal(payload.afterUpdatedAt, '2026-12-04T00:00:00.000Z');
-  assert.ok(payload.beforeContent.includes(cloud));
-  assert.ok(!payload.beforeContent.includes(local), 'local IndexedDB media must not be resurrected after its Blob is reclaimed');
-  assert.equal(strip(payload.beforeContent, [cloud]), after);
+  const cleanup = factory(collect, async () => { localCleanupCalls++; return { deletedObjects: 1 }; }, value => value, value => value,
+    extractFragmentsStub, { EmbeddedSync: { getStatus: () => ({ user: null }), cleanupRemovedMedia: async () => { cleanupCalls++; } }, ZhixingMediaStore: store }, () => {}, { warn() {} }, prefix => prefix + '-offline');
+  const result = await cleanup(previous, next, 'note-1', '2026-12-04T00:00:00.000Z');
+  assert.equal(cleanupCalls, 0);
+  assert.equal(localCleanupCalls, 0);
+  assert.equal(stored.length, 2, 'manifest is written before upload and then narrowed to failed refs');
+  assert.deepEqual(stored.at(-1).payload.localReferences, [local]);
+  assert.equal(stored.at(-1).payload.mode, 'pending-local-note-recovery');
+  assert.equal(result.skippedReferenced, 1);
+});
+
+test('cloud queue failure leaves local recovery manifest and does not prune promoted source media', async () => {
+  const local = 'zhixing-media://local-attachment-0001';
+  const promoted = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/promoted.png';
+  const previous = '<p><img src="' + local + '"></p>';
+  const next = '<p></p>';
+  const stored = [];
+  let localCleanupCalls = 0;
+  const store = {
+    getByReference: async () => ({ id: 'local-attachment-0001', blob: new Blob(['x']) }),
+    setRecoveryPayload: async (id, payload) => { stored.push({ id, payload }); },
+    removeRecoveryPayload: async () => { throw new Error('should not be removed'); }
+  };
+  const collect = value => value === previous ? new Set([local]) : new Set();
+  const factory = new Function('collectAllWorkspaceMediaReferences', 'cleanupRemovedLocalMedia', 'stripWorkspaceMediaElements', 'sanitizeKnowledgeHtml', 'extractWorkspaceMediaFragments', 'window', 'showToast', 'console', 'uid', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
+  const cleanup = factory(collect, async () => { localCleanupCalls++; return { deletedObjects: 1 }; }, value => value, value => value,
+    extractFragmentsStub, { EmbeddedSync: {
+      getStatus: () => ({ user: { id: '11111111-1111-4111-8111-111111111111' } }),
+      promoteLocalMediaForRecovery: async () => ({ promoted: [{ sourceReference: local, reference: promoted }], failed: [] }),
+      cleanupRemovedMedia: async () => { throw new Error('database unavailable'); }
+    }, ZhixingMediaStore: store }, () => {}, { warn() {} }, prefix => prefix + '-test');
+  await assert.rejects(cleanup(previous, next, 'note-1', '2026-12-04T00:00:00.000Z'), /database unavailable/);
+  assert.equal(stored.length, 1);
+  assert.deepEqual(stored[0].payload.localReferences, [local]);
+  assert.equal(localCleanupCalls, 0);
 });
 
 test('restoration metadata remains available when the same save also changed unrelated note text', async () => {
@@ -133,6 +181,43 @@ test('no cleanup is requested when a card retains all of its attachment referenc
   const result = await cleanup('old', 'new');
   assert.equal(calls, 0);
   assert.equal(result.deletedObjects, 0);
+});
+
+test('a later authenticated session promotes an offline local recovery manifest into the shared queue', async () => {
+  const local = 'zhixing-media://local-attachment-0001';
+  const remote = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/recovered.png';
+  const entry = {
+    id: 'pending-1', payload: {
+      version: 1, mode: 'pending-local-note-recovery', carrierId: 'note-1',
+      beforeContent: '<p><img src="' + local + '"></p>', afterContent: '<p></p>',
+      afterUpdatedAt: '2026-12-04T00:00:00.000Z', localReferences: [local],
+      restoreFragments: [{ reference: local, html: '<img src="' + local + '">' }], restoreGroupId: 'offline-group'
+    }
+  };
+  let removed = [];
+  let queued = null;
+  const store = {
+    listRecoveryPayloads: async () => [entry],
+    removeRecoveryPayload: async id => { removed.push(id); }
+  };
+  const replace = (html, mapping) => Object.entries(mapping).reduce((value, pair) => value.split(pair[0]).join(pair[1]), String(html || ''));
+  const fn = extractFunction(sync, 'async function processPendingLocalMediaRecovery(');
+  const run = new Function('mediaRecoveryInFlight', 'client', 'user', 'window', 'promoteLocalMediaForRecovery', 'replaceMediaReferencesInHtml', 'cleanupRemovedMedia', 'toast', 'console',
+    fn + '; return processPendingLocalMediaRecovery;')(
+      false, {}, { id: '11111111-1111-4111-8111-111111111111' }, { ZhixingMediaStore: store },
+      async references => ({ promoted: [{ sourceReference: references[0], reference: remote }], failed: [] }),
+      replace,
+      async (references, options) => { queued = { references, options }; return { durableObjects: references.length }; },
+      () => {}, { warn() {} }
+    );
+  const result = await run();
+  assert.equal(result.recoveredGroups, 1);
+  assert.deepEqual(removed, ['pending-1']);
+  assert.deepEqual(queued.references, [remote]);
+  assert.ok(queued.options.restorePayload.beforeContent.includes(remote));
+  assert.ok(!queued.options.restorePayload.beforeContent.includes(local));
+  assert.equal(queued.options.restorePayload.carrierId, 'note-1');
+  assert.deepEqual(queued.options.restorePayload.removedReferences, [remote]);
 });
 
 test('Storage cleanup waits for in-flight upload and sync before reference recheck', () => {

@@ -12,6 +12,7 @@
   const RESUMABLE_UPLOAD_THRESHOLD = 6 * 1024 * 1024;
   const TUS_CHUNK_BYTES = 6 * 1024 * 1024;
   let mediaGcInFlight = false;
+  let mediaRecoveryInFlight = false;
   let mediaGcTimer = null;
   const SIGNED_URL_TTL = 900;
   const mediaUrlCache = new Map();
@@ -355,6 +356,32 @@
     if (Number(file.size) > MAX_MEDIA_BYTES) throw new Error('单个附件不能超过 50 MB（Supabase Free 套餐允许的最高单文件大小）。');
     const onProgress = options && typeof options.onProgress === 'function' ? options.onProgress : null;
     return uploadStorageObject(file, contentType, file.name || 'attachment.bin', onProgress);
+  }
+  async function promoteLocalMediaForRecovery(references) {
+    if (!client || !user) throw new Error('请先登录 Supabase 账号，才能将本机附件同步到其他设备。');
+    const store = window.ZhixingMediaStore;
+    if (!store || typeof store.getByReference !== 'function' || typeof store.setRemoteReference !== 'function') {
+      throw new Error('本机附件数据库不可用，无法跨设备保存待恢复附件。');
+    }
+    const unique = Array.from(new Set((Array.isArray(references) ? references : []).filter(reference => typeof reference === 'string' && reference.startsWith('zhixing-media://'))));
+    const promoted = [];
+    const failed = [];
+    for (const sourceReference of unique) {
+      try {
+        const record = await store.getByReference(sourceReference);
+        if (!record || !record.blob) throw new Error('本机附件二进制不存在。');
+        let remoteReference = String(record.remoteRef || '');
+        const parsed = parseMediaReference(remoteReference);
+        if (!parsed || parsed.userId !== String(user.id).toLowerCase()) {
+          remoteReference = await uploadBlobToStorage(record.blob, record.mime || record.blob.type || 'application/octet-stream', record.name || 'attachment.bin');
+          await store.setRemoteReference(record.id, remoteReference);
+        }
+        promoted.push({ sourceReference, reference: remoteReference });
+      } catch (error) {
+        failed.push({ sourceReference, error: String(error && error.message || error || '附件上传失败。') });
+      }
+    }
+    return { promoted, failed };
   }
   async function resolveMediaUrl(reference, forceDownload, downloadName, forceRefresh) {
     if (!client || !user) throw new Error('请登录 Supabase 账号后查看私有附件。');
@@ -899,11 +926,18 @@
   }
   function writeMediaGcQueue(queue) { return localSet(MEDIA_GC_KEY, JSON.stringify(queue)); }
   async function persistLocalMediaGcQueue() {
-    if (!client || !user || status.mode !== 'linked') return 0;
+    // The GC queue is an independent per-user table. Persisting it only needs an
+    // authenticated Supabase session; the workspace itself may still be syncing.
+    if (!client || !user) return 0;
     const all = readMediaGcQueue();
     const pending = all.filter(item => String(item.userId || '').toLowerCase() === String(user.id).toLowerCase());
     if (!pending.length) return 0;
     const existing = new Map();
+    const stableJson = value => {
+      if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
+      if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stableJson(value[key])).join(',') + '}';
+      return JSON.stringify(value);
+    };
     for (let offset = 0; offset < pending.length; offset += 500) {
       const batch = pending.slice(offset, offset + 500);
       const paths = batch.map(item => item.path).filter(path => typeof path === 'string' && path.startsWith(String(user.id).toLowerCase() + '/'));
@@ -932,20 +966,33 @@
       const row = existing.get(item.path);
       if (!row || row.status === 'restored') return item;
       const dbDeleteAfter = Date.parse(row.delete_after || '');
+      const localScheduledAt = Date.parse(item.scheduledAt || '');
+      const dbScheduledAt = Date.parse(row.scheduled_at || '');
+      const localDeletionIsNewer = Number.isFinite(localScheduledAt) && (!Number.isFinite(dbScheduledAt) || localScheduledAt > dbScheduledAt);
       if (Number.isFinite(dbDeleteAfter) && dbDeleteAfter > Number(item.deleteAfter)) {
-      return {
-        ...item,
-        scheduledAt: row.scheduled_at || item.scheduledAt,
-        deleteAfter: dbDeleteAfter,
-        restoreGroupId: row.restore_group_id || item.restoreGroupId || '',
-        restorePayload: row.restore_payload || item.restorePayload || null
-      };
+        return {
+          ...item,
+          scheduledAt: localDeletionIsNewer ? item.scheduledAt : (row.scheduled_at || item.scheduledAt),
+          deleteAfter: dbDeleteAfter,
+          restoreGroupId: localDeletionIsNewer && item.restoreGroupId ? item.restoreGroupId : (row.restore_group_id || item.restoreGroupId || ''),
+          restorePayload: localDeletionIsNewer && item.restorePayload ? item.restorePayload : (row.restore_payload || item.restorePayload || null)
+        };
       }
       return item;
     });
     const toUpsert = merged.filter(item => {
       const row = existing.get(item.path);
-      return !row || row.status === 'restored' || Number(item.deleteAfter) > Date.parse(row.delete_after || '') + 1000;
+      if (!row || row.status === 'restored') return true;
+      const deleteAfterAdvanced = Number(item.deleteAfter) > Date.parse(row.delete_after || '') + 1000;
+      // A path can be scheduled by an earlier draft cleanup and later removed
+      // from a saved knowledge card. Even when its existing grace period is
+      // longer, the newest carrier/group snapshot must reach the shared DB or
+      // another device will see an un-restorable stale queue item.
+      const restoreMetadataChanged = Boolean(item.restoreGroupId) && (
+        String(row.restore_group_id || '') !== String(item.restoreGroupId) ||
+        (item.restorePayload && stableJson(row.restore_payload || null) !== stableJson(item.restorePayload))
+      );
+      return deleteAfterAdvanced || restoreMetadataChanged;
     });
     if (toUpsert.length) {
       // Only a fresh local deletion event (scheduledAt later than restored_at)
@@ -968,6 +1015,10 @@
   }
   async function processPendingMediaDeletion() {
     if (mediaGcInFlight || !client || !user || status.mode !== 'linked') return { deletedObjects: 0, pendingObjects: readMediaGcQueue().length };
+    // Recover any local-only attachments that were deleted while this device was
+    // signed out/offline before running GC. Their Blobs are held in IndexedDB.
+    try { await processPendingLocalMediaRecovery(); }
+    catch (error) { console.warn('[EmbeddedSync] Pending local media recovery deferred.', error); }
     mediaGcInFlight = true;
     try {
       let durableQueueAvailable = true;
@@ -1044,10 +1095,7 @@
     let durableObjects = 0;
     // A queue may be recorded while signed out/offline. Once the same account is
     // linked, processPendingMediaDeletion promotes it to the shared Supabase table.
-    if (user && status.mode === 'linked') {
-      try { durableObjects = await persistLocalMediaGcQueue(); }
-      catch (error) { console.warn('[EmbeddedSync] Durable media GC queue unavailable; local fallback remains active.', error); }
-    }
+    if (user && client) durableObjects = await persistLocalMediaGcQueue();
     return {
       deletedObjects: 0,
       scheduledObjects: additions.length,
@@ -1056,6 +1104,84 @@
       pendingObjects: updatedQueue.length,
       gracePeriodMs: MEDIA_GC_GRACE_MS
     };
+  }
+
+  function replaceMediaReferencesInHtml(value, replacements) {
+    let output = String(value || '');
+    Object.entries(replacements || {}).forEach(([source, target]) => {
+      if (source && target) output = output.split(source).join(target);
+    });
+    return output;
+  }
+  async function processPendingLocalMediaRecovery() {
+    if (mediaRecoveryInFlight || !client || !user) return { recoveredGroups: 0, pendingGroups: 0 };
+    const store = window.ZhixingMediaStore;
+    if (!store || typeof store.listRecoveryPayloads !== 'function' || typeof store.removeRecoveryPayload !== 'function') {
+      return { recoveredGroups: 0, pendingGroups: 0 };
+    }
+    mediaRecoveryInFlight = true;
+    let recoveredGroups = 0;
+    let pendingGroups = 0;
+    try {
+      const entries = await store.listRecoveryPayloads();
+      for (const entry of entries) {
+        const source = entry && entry.payload;
+        if (!source || source.mode !== 'pending-local-note-recovery' || source.version !== 1) continue;
+        const refs = Array.isArray(source.localReferences) ? source.localReferences : [];
+        if (!refs.length) { await store.removeRecoveryPayload(entry.id); continue; }
+        const promotion = await promoteLocalMediaForRecovery(refs);
+        const replacements = Object.fromEntries(promotion.promoted.map(item => [item.sourceReference, item.reference]));
+        const promotedSources = new Set(promotion.promoted.map(item => item.sourceReference));
+        const missing = refs.filter(reference => !promotedSources.has(reference));
+        if (missing.length) { pendingGroups++; continue; }
+
+        const remoteReferences = refs.map(reference => replacements[reference]).filter(Boolean);
+        const restoreFragmentMap = new Map();
+        (Array.isArray(source.restoreFragments) ? source.restoreFragments : []).forEach(fragment => {
+          if (!fragment || !replacements[fragment.reference] || typeof fragment.html !== 'string') return null;
+          const restoredFragment = {
+            reference: replacements[fragment.reference],
+            html: replaceMediaReferencesInHtml(fragment.html, replacements)
+          };
+          if (!restoreFragmentMap.has(restoredFragment.reference)) restoreFragmentMap.set(restoredFragment.reference, restoredFragment);
+        });
+        const restoreFragments = Array.from(restoreFragmentMap.values());
+        if (restoreFragments.length !== remoteReferences.length) {
+          pendingGroups++;
+          console.warn('[EmbeddedSync] Pending local media recovery is missing one or more source fragments.', entry.id);
+          continue;
+        }
+        const restorePayload = {
+          version: 1,
+          mode: 'replace-note-content',
+          carrierType: 'note',
+          carrierId: String(source.carrierId || ''),
+          beforeContent: replaceMediaReferencesInHtml(source.beforeContent, replacements),
+          afterContent: String(source.afterContent || ''),
+          afterUpdatedAt: String(source.afterUpdatedAt || ''),
+          removedReferences: remoteReferences,
+          restoreFragments
+        };
+        if (!restorePayload.carrierId || !restorePayload.beforeContent || !restorePayload.afterContent) {
+          pendingGroups++;
+          console.warn('[EmbeddedSync] Pending local media recovery metadata is incomplete.', entry.id);
+          continue;
+        }
+        const queued = await cleanupRemovedMedia(remoteReferences, {
+          restoreGroupId: String(source.restoreGroupId || ('local-recovery-' + entry.id)),
+          restorePayload
+        });
+        if (Number(queued.durableObjects) < remoteReferences.length) {
+          throw new Error('云端回收队列尚未确认全部附件；本机恢复记录继续保留。');
+        }
+        await store.removeRecoveryPayload(entry.id);
+        recoveredGroups++;
+      }
+      if (recoveredGroups) toast(`已将 ${recoveredGroups} 组离线删除附件同步到云端恢复队列，其他设备现在可以恢复。`);
+      return { recoveredGroups, pendingGroups };
+    } finally {
+      mediaRecoveryInFlight = false;
+    }
   }
 
 
@@ -1208,7 +1334,11 @@
     ensureRealtimeAndPolling();
     ensureMediaGcPolling();
     if (hasNewerLocalChanges) schedulePush(150);
-    setTimeout(() => processPendingMediaDeletion().catch(error => console.warn('[EmbeddedSync] Delayed media cleanup deferred.', error)), 1200);
+    setTimeout(async () => {
+      try { await processPendingLocalMediaRecovery(); }
+      catch (error) { console.warn('[EmbeddedSync] Pending local media recovery deferred.', error); }
+      processPendingMediaDeletion().catch(error => console.warn('[EmbeddedSync] Delayed media cleanup deferred.', error));
+    }, 1200);
   }
   function applyRemote(row, message) {
     const a = app();
@@ -1730,6 +1860,7 @@
     syncNow,
     getProjectUsage,
     uploadMediaFile,
+    promoteLocalMediaForRecovery,
     resolveMediaUrl,
     downloadMediaBlob: async (reference) => {
       const url = await resolveMediaUrl(reference, false, 'backup');

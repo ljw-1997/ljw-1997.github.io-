@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.14';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.15';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -1263,7 +1263,7 @@ function renderSettings(){
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>JSON 备份保存工作区索引；完整 ZIP 备份额外包含图片和附件二进制，适合跨设备、跨 Supabase 项目迁移。</p><div class="setting-actions"><button class="btn" data-action="export-data">${icon('download',15)} 导出工作区 JSON</button><button class="btn primary" data-action="export-full-backup">${icon('download',15)} 导出完整 ZIP 备份</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入 JSON / ZIP</label><input id="import-file" type="file" accept="application/json,.json,.zip,application/zip" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>导入会替换当前本机工作区；完整 ZIP 会先校验清单、路径、CRC 和附件大小，再写入 IndexedDB。完整备份上限 512 MiB；JSON 不包含附件二进制。新附件单文件上限 50 MB（适配 Supabase Free 套餐最高限制）；超过 6 MiB 自动使用 TUS 分块上传。既有更大附件仍保留在原位置；若需重新上传，须确认套餐并同步提高 Supabase 全局/桶限制及应用上限。云端与本机同时修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}<details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.14</h3><p class="sub">当前运行版本：<strong>V21.0.14</strong>（修复附件恢复与后续卡片编辑之间的覆盖风险；旧回收记录采用非破坏性追加恢复）</p><p>知行台继续采用无构建步骤的 HTML/CSS/JavaScript 页面；媒体二进制统一缓存在本机 IndexedDB，已登录时同步上传 Supabase Storage，完整 ZIP 备份包含媒体二进制。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；若此前尚未应用 Storage 回收队列迁移，请先运行 storage-media.sql；已完成 V21.0.9/V21.0.11 回收队列升级的项目无需重复执行。无需重建工作区表或重跑 workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次正常启动自动迁移旧 Data URL 附件到 IndexedDB；首次登录后将本机媒体迁移至 Supabase；在线上传与旧云端 Base64 迁移也会保留本机缓存，其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
+ <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.15</h3><p class="sub">当前运行版本：<strong>V21.0.15</strong>（修复电脑端与手机端之间的附件恢复共享；本机附件先保护再上传，云端队列快照按最新删除事件更新）</p><p>知行台继续采用无构建步骤的 HTML/CSS/JavaScript 页面；媒体二进制统一缓存在本机 IndexedDB，已登录时同步上传 Supabase Storage，完整 ZIP 备份包含媒体二进制。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；若此前尚未应用 Storage 回收队列迁移，请先运行 storage-media.sql；已完成 V21.0.9/V21.0.11 回收队列升级的项目无需重复执行。无需重建工作区表或重跑 workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次正常启动自动迁移旧 Data URL 附件到 IndexedDB；首次登录后将本机媒体迁移至 Supabase；登录状态下删除本机附件会先上传到私有 Storage，再写入跨设备恢复队列；离线删除会在原设备重新登录后补传。其他设备需更新至当前版本并登录同一账号。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1565,48 +1565,113 @@ function cleanupExpiredStorageMedia(entry){
  }));
  return Promise.all(tasks);
 }
-function cleanupRemovedKnowledgeMedia(previousContent,nextContent,noteId,afterUpdatedAt){
+async function cleanupRemovedKnowledgeMedia(previousContent,nextContent,noteId,afterUpdatedAt){
  const previousReferences=collectAllWorkspaceMediaReferences(previousContent);
  const nextReferences=collectAllWorkspaceMediaReferences(nextContent);
  const removedReferences=Array.from(previousReferences).filter(reference=>!nextReferences.has(reference));
- if(!removedReferences.length)return Promise.resolve({deletedObjects:0,skippedReferenced:0});
+ if(!removedReferences.length)return {deletedObjects:0,skippedReferenced:0,scheduledObjects:0};
  const local=removedReferences.filter(reference=>reference.startsWith('zhixing-media://'));
  const remote=removedReferences.filter(reference=>reference.startsWith('supabase-storage://'));
- const tasks=[];
- if(removedReferences.length)tasks.push(cleanupRemovedLocalMedia(removedReferences));
  const api=window.EmbeddedSync;
- if(remote.length){
-  // Store a narrowly scoped recovery snapshot: only removed cloud attachments
-  // may be reinserted. Local IndexedDB attachments are not recoverable from the
-  // cloud GC queue and must not be resurrected as broken references.
-  const restoreContent=stripWorkspaceMediaElements(previousContent,local);
-  const targetContent=sanitizeKnowledgeHtml(String(nextContent||''));
-  const restoreFragments=extractWorkspaceMediaFragments(restoreContent,remote);
+ const store=window.ZhixingMediaStore;
+ const targetContent=sanitizeKnowledgeHtml(String(nextContent||''));
+ let recoveryId='';
+ let originalLocalFragments=[];
+ // Persist a recovery manifest before starting any upload or remote queue write.
+ // If the page closes or Storage/DB fails midway, IndexedDB still protects the
+ // source Blobs and the next authenticated session can finish publishing them.
+ if(local.length){
+  if(!store||typeof store.setRecoveryPayload!=='function'||typeof store.getByReference!=='function'){
+   throw new Error('本机附件恢复存储不可用；已停止清理，请先导出完整备份。');
+  }
+  originalLocalFragments=extractWorkspaceMediaFragments(previousContent,local);
+  const fragmentRefs=new Set(originalLocalFragments.map(item=>item&&item.reference).filter(Boolean));
+  if(local.some(reference=>!fragmentRefs.has(reference)))throw new Error('部分本机附件缺少原始内容片段；已停止清理，避免失去恢复能力。');
+  for(const reference of local){
+   const record=await store.getByReference(reference);
+   if(!record||!record.blob)throw new Error('本机缺少待恢复附件的二进制内容；已停止清理，请先从完整备份恢复。');
+  }
+  recoveryId=uid('local-media-recovery');
+  await store.setRecoveryPayload(recoveryId,{
+   version:1,mode:'pending-local-note-recovery',carrierId:String(noteId||''),
+   beforeContent:String(previousContent||''),afterContent:targetContent,
+   afterUpdatedAt:String(afterUpdatedAt||''),localReferences:local,
+   restoreFragments:originalLocalFragments,restoreGroupId:uid('local-note-restore')
+  });
+ }
+ let promoted=[];
+ let failedLocal=local.slice();
+ if(local.length&&api&&typeof api.promoteLocalMediaForRecovery==='function'){
+  const syncStatus=typeof api.getStatus==='function'?api.getStatus():null;
+  if(syncStatus&&syncStatus.user){
+   try{
+    const result=await api.promoteLocalMediaForRecovery(local);
+    promoted=Array.isArray(result&&result.promoted)?result.promoted:[];
+    const promotedSources=new Set(promoted.map(item=>item.sourceReference));
+    failedLocal=local.filter(reference=>!promotedSources.has(reference));
+   }catch(error){console.warn('[ZhixingWorkspace] Local media promotion for cross-device recovery failed.',error);}
+  }
+ }
+ const replacements=Object.fromEntries(promoted.filter(item=>item&&item.sourceReference&&item.reference).map(item=>[item.sourceReference,item.reference]));
+ const cloudReferences=Array.from(new Set(remote.concat(promoted.map(item=>item.reference).filter(Boolean))));
+ let scheduledObjects=0;
+ let durableObjects=0;
+ const promotedBeforeContent=Object.entries(replacements).reduce((html,pair)=>String(html||'').split(pair[0]).join(pair[1]),String(previousContent||''));
+ if(cloudReferences.length){
+  // Only shared Storage references are published to the cross-device queue.
+  // Unpromoted local references remain in the local recovery manifest until a
+  // later authenticated session can upload them.
+  const restoreContent=stripWorkspaceMediaElements(promotedBeforeContent,failedLocal);
+  const extracted=extractWorkspaceMediaFragments(restoreContent,cloudReferences);
+  const fragmentMap=new Map();
+  extracted.forEach(fragment=>{if(fragment&&fragment.reference&&!fragmentMap.has(fragment.reference))fragmentMap.set(fragment.reference,fragment);});
+  const restoreFragments=Array.from(fragmentMap.values());
   const fragmentReferences=new Set(restoreFragments.map(fragment=>fragment.reference));
-  const canRestore=Boolean(noteId)&&remote.every(reference=>fragmentReferences.has(reference));
+  const canRestore=Boolean(noteId)&&cloudReferences.every(reference=>fragmentReferences.has(reference));
   const restorePayload=canRestore?{
    version:1,mode:'replace-note-content',carrierType:'note',carrierId:String(noteId),
-   beforeContent:restoreContent,afterContent:targetContent,afterUpdatedAt:String(afterUpdatedAt||''),removedReferences:remote,restoreFragments
+   beforeContent:restoreContent,afterContent:targetContent,afterUpdatedAt:String(afterUpdatedAt||''),removedReferences:cloudReferences,restoreFragments
   }:{
    version:1,mode:'blocked',carrierType:'note',carrierId:String(noteId||''),
-   reason:!noteId?'缺少原始知识卡片 ID，无法安全恢复附件。':'未能从原始正文提取完整的附件内容片段，已阻止自动恢复。'
+   reason:!noteId?'缺少原始知识卡片 ID，无法安全恢复。':'未能从原始正文提取完整的附件内容片段，已阻止自动恢复。'
   };
-  if(api&&typeof api.cleanupRemovedMedia==='function')tasks.push(api.cleanupRemovedMedia(remote,{restoreGroupId:uid('note-restore'),restorePayload}));
-  else console.warn('[ZhixingWorkspace] Removed cloud attachment references were saved, but Storage cleanup is unavailable.');
+  if(!api||typeof api.cleanupRemovedMedia!=='function')throw new Error('云端附件恢复队列不可用；原附件缓存已保留，请连接云同步后重试。');
+  const result=await api.cleanupRemovedMedia(cloudReferences,{restoreGroupId:uid('note-restore'),restorePayload});
+  scheduledObjects=Math.max(0,Number(result&&result.scheduledObjects)||0);
+  durableObjects=Math.max(0,Number(result&&result.durableObjects)||0);
+  const syncStatus=typeof api.getStatus==='function'?api.getStatus():null;
+  if(syncStatus&&syncStatus.user&&durableObjects<cloudReferences.length){
+   throw new Error('云端尚未确认全部附件恢复记录；为保证其他设备能够恢复，已保留本机附件缓存。');
+  }
+  if(scheduledObjects)showToast('已将 '+scheduledObjects+' 个云端附件加入 24 小时延迟回收队列。');
  }
- return Promise.all(tasks).then(results=>{
-  const deleted=results.reduce((sum,result)=>sum+Math.max(0,Number(result&&result.deletedObjects)||0),0);
-  const retained=results.reduce((sum,result)=>sum+Math.max(0,Number(result&&result.skippedReferenced)||0),0);
-  const scheduled=results.reduce((sum,result)=>sum+Math.max(0,Number(result&&result.scheduledObjects)||0),0);
-  if(deleted)showToast(`已释放 ${deleted} 个本地附件缓存。`);
-  if(scheduled)showToast(`已将 ${scheduled} 个云端附件加入 24 小时延迟回收队列。`);
-  if(retained)showToast(`有 ${retained} 个附件仍被其他内容引用，已安全保留。`);
-  return {deletedObjects:deleted,scheduledObjects:scheduled,skippedReferenced:retained};
- }).catch(error=>{
-  console.warn('[ZhixingWorkspace] Removed media cleanup deferred.',error);
-  showToast('知识卡片已保存，但部分附件清理暂未完成；之后可在设置与数据中重试。');
-  return {deletedObjects:0,skippedReferenced:removedReferences.length,error};
- });
+ if(failedLocal.length){
+  // Keep only the local Blobs not yet promoted. Already-promoted references are
+  // rewritten in the manifest so a later retry never publishes browser-local
+  // zhixing-media:// references to another device.
+  const failedSet=new Set(failedLocal);
+  const pendingFragments=originalLocalFragments.filter(fragment=>fragment&&failedSet.has(fragment.reference)).map(fragment=>({
+   reference:fragment.reference,
+   html:Object.entries(replacements).reduce((html,pair)=>String(html||'').split(pair[0]).join(pair[1]),String(fragment.html||''))
+  }));
+  await store.setRecoveryPayload(recoveryId,{
+   version:1,mode:'pending-local-note-recovery',carrierId:String(noteId||''),
+   beforeContent:promotedBeforeContent,afterContent:targetContent,
+   afterUpdatedAt:String(afterUpdatedAt||''),localReferences:failedLocal,
+   restoreFragments:pendingFragments,restoreGroupId:uid('local-note-restore')
+  });
+  showToast('有 '+failedLocal.length+' 个本机附件暂未上传云端，已安全保留；此设备下次登录并同步后会开放跨设备恢复。');
+ }else if(recoveryId){
+  // Remove the local manifest only after every promoted reference has a durable
+  // cross-device queue row in Supabase.
+  if(typeof store.removeRecoveryPayload==='function')await store.removeRecoveryPayload(recoveryId);
+ }
+ if(promoted.length){
+  const promotedLocal=promoted.map(item=>item.sourceReference);
+  const localResult=await cleanupRemovedLocalMedia(promotedLocal);
+  if(localResult&&localResult.deletedObjects)showToast('已释放 '+localResult.deletedObjects+' 个已完成云端备份的本地附件缓存。');
+ }
+ return {deletedObjects:promoted.length,skippedReferenced:failedLocal.length,scheduledObjects,durableObjects};
 }
 
 function expireUndoEntry(id){
@@ -2292,7 +2357,7 @@ document.addEventListener('submit',function(e){
  if(type==='note-edit'){
   const note=state.notes.find(item=>item.id===form.dataset.id);if(!note){showToast('找不到这张知识卡片');return;}const title=val('title');if(!title){showToast('请填写知识卡片标题');return;}
   const editor=form.querySelector('[data-rich-editor]'),hidden=form.querySelector('textarea[name="content"]');const content=sanitizeKnowledgeHtml(editor?editor.innerHTML:(hidden?hidden.value:String(fd.get('content')||'')));if(!content.trim()){showToast('正文内容为空或格式无法识别，请检查编辑内容后重试。');editor?.focus();return;}
-  const previous={title:note.title,category:note.category,content:note.content,updatedAt:note.updatedAt};Object.assign(note,{title,category:val('category')||'未分类',content,updatedAt:new Date().toISOString()});if(!save()){Object.assign(note,previous);return;}ui.noteMode='view';ui.modal='knowledge-detail';renderApp();cleanupAbandonedRichDraftEditor(editor).catch(error=>console.warn('[ZhixingWorkspace] Uncommitted note-editor media cleanup deferred.',error));cleanupRemovedKnowledgeMedia(previous.content,note.content,note.id,note.updatedAt);showToast('知识卡片已更新');return;
+  const previous={title:note.title,category:note.category,content:note.content,updatedAt:note.updatedAt};Object.assign(note,{title,category:val('category')||'未分类',content,updatedAt:new Date().toISOString()});if(!save()){Object.assign(note,previous);return;}ui.noteMode='view';ui.modal='knowledge-detail';renderApp();cleanupAbandonedRichDraftEditor(editor).catch(error=>console.warn('[ZhixingWorkspace] Uncommitted note-editor media cleanup deferred.',error));Promise.resolve(cleanupRemovedKnowledgeMedia(previous.content,note.content,note.id,note.updatedAt)).catch(error=>{console.warn('[ZhixingWorkspace] Removed media recovery scheduling deferred.',error);showToast('知识卡片已更新，但附件跨设备恢复队列暂未完成：'+String(error&&error.message||error||'请稍后重试。'));});showToast('知识卡片已更新');return;
  }
  if(type==='resource-edit'){
   const resource=state.resources.find(item=>item.id===form.dataset.id);if(!resource){showToast('找不到这条资源');return;}const url=safeUrl(val('url'));if(url==='#'){showToast('请输入以 http:// 或 https:// 开头的有效链接');return;}if(state.resources.some(item=>item.id!==resource.id&&safeUrl(item.url)===url)){showToast('另一条收藏已使用这个链接，请合并或更换链接');return;}

@@ -147,13 +147,13 @@ test('public site branding and navigation use the Zhixing work-study-life concep
 });
 
 
-test('V21.0.14 versions all local assets to prevent mixed cached scripts', () => {
+test('V21.0.15 versions all local assets to prevent mixed cached scripts', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   for (const file of ['workspace-schema.js','media-store.js','backup-archive.js','app.js','sync-config.js','sync-client.js']) {
-    assert.match(html, new RegExp(file.replace('.', '\\.') + '\\?v=21\\.0\\.14'));
+    assert.match(html, new RegExp(file.replace('.', '\\.') + '\\?v=21\\.0\\.15'));
   }
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.14'/);
-  assert.match(app, /发布说明 · V21\.0\.14/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.15'/);
+  assert.match(app, /发布说明 · V21\.0\.15/);
 });
 
 

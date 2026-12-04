@@ -260,6 +260,28 @@ test('restore only allows local fallback when durable queue table is unavailable
   assert.deepEqual(harness.localQueue, []);
 });
 
+test('a second device restores from the shared Supabase queue without a local queue entry', async () => {
+  const payload = {
+    version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-1',
+    beforeContent: '<p><img src="supabase-storage://knowledge-media/' + PATH_A + '"></p>',
+    afterContent: '<p></p>', removedReferences: ['supabase-storage://knowledge-media/' + PATH_A], groupPaths: [PATH_A]
+  };
+  const harness = makeRestoreHarness({
+    local: [],
+    rows: [{ object_path: PATH_A, status: 'scheduled', restore_group_id: 'shared-group', restore_payload: payload }]
+  });
+  let receivedSharedPayload = false;
+  await harness.restore([PATH_A], async context => {
+    assert.equal(context.durable, true);
+    assert.equal(context.items[0].restoreGroupId, 'shared-group');
+    assert.deepEqual(context.items[0].restorePayload, payload);
+    receivedSharedPayload = true;
+  });
+  assert.equal(receivedSharedPayload, true);
+  assert.equal(harness.rows[0].status, 'restored');
+  assert.deepEqual(harness.localQueue, []);
+});
+
 test('restore refuses legacy queue schemas without the status column and asks for SQL migration', async () => {
   const harness = makeRestoreHarness({ selectError: outdatedColumn });
   await assert.rejects(harness.restore([PATH_A]), /upgrade required/);
@@ -305,6 +327,34 @@ test('a later explicit deletion can re-schedule a previously restored attachment
   assert.equal(upsertRows.length, 1);
   assert.equal(upsertRows[0].status, 'scheduled');
   assert.equal(upsertRows[0].restored_at, null);
+});
+
+test('new carrier recovery metadata is uploaded even when an older queue row has a later grace deadline', async () => {
+  const fn = extractFunction(sync, 'async function persistLocalMediaGcQueue(');
+  const newPayload = { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'new-note', beforeContent: '<p><img src="new"></p>', afterContent: '<p></p>', groupPaths: [PATH_A] };
+  const newItem = {
+    userId: USER, path: PATH_A, reference: 'supabase-storage://knowledge-media/' + PATH_A,
+    scheduledAt: '2026-12-04T00:00:00.000Z', deleteAfter: Date.parse('2026-12-05T00:00:00.000Z'),
+    restoreGroupId: 'new-group', restorePayload: newPayload
+  };
+  let localQueue = [newItem];
+  let upsertRows = null;
+  const client = { from() { return {
+    select() { return this; }, eq() { return this; }, in() {
+      return Promise.resolve({ data: [{
+        object_path: PATH_A, status: 'scheduled',
+        scheduled_at: '2026-12-01T00:00:00.000Z', delete_after: '2026-12-10T00:00:00.000Z',
+        restore_group_id: 'old-group', restore_payload: { version: 1, mode: 'blocked' }
+      }], error: null });
+    }, upsert(rows) { upsertRows = rows; return Promise.resolve({ error: null }); }
+  }; }};
+  const persist = new Function('client','user','status','readMediaGcQueue','writeMediaGcQueue','isMediaGcQueueSchemaOutdatedError','mediaGcQueueUpgradeError',
+    `${fn}; return persistLocalMediaGcQueue;`)(client, { id: USER }, { mode: 'linked' }, () => localQueue, queue => { localQueue = queue; return true; }, () => false, () => new Error('upgrade'));
+  assert.equal(await persist(), 1);
+  assert.equal(upsertRows.length, 1, 'metadata changes must trigger an upsert even when delete_after does not advance');
+  assert.equal(upsertRows[0].restore_group_id, 'new-group');
+  assert.deepEqual(upsertRows[0].restore_payload, newPayload);
+  assert.equal(Date.parse(upsertRows[0].delete_after), Date.parse('2026-12-10T00:00:00.000Z'), 'existing later grace deadline remains monotonic');
 });
 
 test('automatic due deletion only processes rows still scheduled and pauses if cloud queue state cannot be verified', () => {
@@ -416,11 +466,12 @@ test('carrier deletion blocks restore, while a modified carrier remains eligible
 
 test('mixed text edits keep restorable cloud attachment fragments and original carrier identity', () => {
   const cleanup = extractFunction(app, 'function cleanupRemovedKnowledgeMedia(');
-  assert.match(cleanup, /stripWorkspaceMediaElements\(previousContent,local\)/);
-  assert.match(cleanup, /extractWorkspaceMediaFragments\(restoreContent,remote\)/);
-  assert.match(cleanup, /const canRestore=Boolean\(noteId\)&&remote\.every/);
-  assert.doesNotMatch(cleanup, /afterRemovingCloud===targetContent/);
-  assert.doesNotMatch(cleanup, /本次编辑除移除附件外还修改了正文内容/);
+  assert.match(cleanup, /stripWorkspaceMediaElements\(promotedBeforeContent,failedLocal\)/);
+  assert.match(cleanup, /extractWorkspaceMediaFragments\(restoreContent,cloudReferences\)/);
+  assert.match(cleanup, /const canRestore=Boolean\(noteId\)&&cloudReferences\.every/);
+  assert.match(cleanup, /setRecoveryPayload/);
+  assert.match(cleanup, /promoteLocalMediaForRecovery/);
+  assert.match(cleanup, /已完成云端备份的本地附件缓存/);
 });
 
 test('SQL migration adds durable restore-state columns, check constraint and scheduled-only due index', () => {
