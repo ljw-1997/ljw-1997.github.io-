@@ -671,7 +671,7 @@
           }
           const samePayload = (actual, expected) => Boolean(actual && actual.version === expected.version && actual.mode === expected.mode &&
             actual.carrierType === expected.carrierType && actual.carrierId === expected.carrierId &&
-            actual.beforeContent === expected.beforeContent && actual.afterContent === expected.afterContent &&
+            actual.beforeContent === expected.beforeContent && actual.afterContent === expected.afterContent && actual.afterUpdatedAt === expected.afterUpdatedAt &&
             JSON.stringify(actual.groupPaths) === JSON.stringify(expected.groupPaths) &&
             JSON.stringify(actual.removedReferences) === JSON.stringify(expected.removedReferences) &&
             JSON.stringify(actual.restoreFragments || []) === JSON.stringify(expected.restoreFragments || []));

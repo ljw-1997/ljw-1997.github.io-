@@ -5,8 +5,8 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 html = (ROOT / 'index.html').read_text(encoding='utf-8')
-html = html.replace('<link rel="stylesheet" href="./styles.css?v=21.0.13" />', '')
-for src in ['./workspace-schema.js?v=21.0.13', './media-store.js?v=21.0.13', './backup-archive.js?v=21.0.13', './app.js?v=21.0.13', './sync-config.js?v=21.0.13', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js?v=21.0.13']:
+html = html.replace('<link rel="stylesheet" href="./styles.css?v=21.0.14" />', '')
+for src in ['./workspace-schema.js?v=21.0.14', './media-store.js?v=21.0.14', './backup-archive.js?v=21.0.14', './app.js?v=21.0.14', './sync-config.js?v=21.0.14', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js?v=21.0.14']:
     html = html.replace(f'<script src="{src}"></script>', '')
 
 USER = '11111111-1111-4111-8111-111111111111'
@@ -14,6 +14,7 @@ REF_1 = f'supabase-storage://knowledge-media/{USER}/single-restore.png'
 REF_2 = f'supabase-storage://knowledge-media/{USER}/bulk-restore.pdf'
 REF_DELETED = f'supabase-storage://knowledge-media/{USER}/carrier-deleted.pdf'
 REF_CHANGED = f'supabase-storage://knowledge-media/{USER}/carrier-changed.pdf'
+REF_METADATA = f'supabase-storage://knowledge-media/{USER}/carrier-metadata.png'
 
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True, executable_path='/usr/bin/chromium', args=['--no-sandbox', '--disable-dev-shm-usage'])
@@ -22,10 +23,10 @@ with sync_playwright() as p:
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.set_content(html, wait_until='domcontentloaded')
     page.add_style_tag(path=str(ROOT / 'styles.css'))
-    page.evaluate('''({userId, ref1, ref2, refDeleted, refChanged}) => {
+    page.evaluate('''({userId, ref1, ref2, refDeleted, refChanged, refMetadata}) => {
       const payload = (id, ref, before, after) => ({
         version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: id,
-        beforeContent: before, afterContent: after, removedReferences: [ref], groupPaths: [`${userId}/${ref.split('/').pop()}`]
+        beforeContent: before, afterContent: after, afterUpdatedAt: '2026-12-02T00:00:00.000Z', removedReferences: [ref], groupPaths: [`${userId}/${ref.split('/').pop()}`]
       });
       const before1 = `<p>图片前文字 <img src="${ref1}" alt="原始图片" style="width:160px;height:90px"> 图片后文字</p>`;
       const after1 = '<p>图片前文字  图片后文字</p>';
@@ -34,12 +35,15 @@ with sync_playwright() as p:
       const beforeDeleted = `<p><img src="${refDeleted}" alt="将被删除的载体"></p>`;
       const beforeChanged = `<p><img src="${refChanged}" alt="正文将被改动"></p>`;
       const changedAfter = '<p>附件移除后的正文</p>';
+      const beforeMetadata = `<p><img src="${refMetadata}" alt="编辑后恢复"></p><p>编辑前正文</p>`;
+      const afterMetadata = '<p>编辑前正文</p>'; 
       const data = {
         version: 4, profileName: '附件恢复测试', records: [], resources: [], resourceFilter: '全部', notes: [
-          { id: 'note-1', title: '原始图片位置', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', content: after1 },
-          { id: 'note-2', title: '原始附件位置', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', content: after2 },
-          { id: 'note-deleted', title: '稍后删除的载体', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', content: '<p>附件载体仍存在</p>' },
-          { id: 'note-changed', title: '稍后修改的载体', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', content: '<p>附件移除后的正文</p>' }
+          { id: 'note-1', title: '原始图片位置', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', content: after1 },
+          { id: 'note-2', title: '原始附件位置', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', content: after2 },
+          { id: 'note-deleted', title: '稍后删除的载体', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', content: '<p>附件载体仍存在</p>' },
+          { id: 'note-changed', title: '稍后修改的载体', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', content: '<p>附件移除后的正文</p>' },
+          { id: 'note-metadata', title: '原始标题', category: '原分类', createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', content: afterMetadata }
         ]
       };
       const store = new Map([['embedded-lab-workspace-v1', JSON.stringify(data)]]);
@@ -64,6 +68,7 @@ with sync_playwright() as p:
       window.__syncCalls = 0;
       window.__removeCarrierOnNextSync = false;
       window.__changeCarrierOnNextSync = false;
+      window.__editMetadataCarrierOnNextSync = false;
       window.__failOnSyncCallNumber = 0;
       const makeReport = () => ({
         userId, totalObjects: window.__queue.length + window.__restored,
@@ -82,12 +87,14 @@ with sync_playwright() as p:
         cleanupRemovedMedia: async () => ({ scheduledObjects: 0 }),
         syncNow: async () => {
           window.__syncCalls++;
-          if (window.__removeCarrierOnNextSync || window.__changeCarrierOnNextSync) {
+          if (window.__removeCarrierOnNextSync || window.__changeCarrierOnNextSync || window.__editMetadataCarrierOnNextSync) {
             const current = window.EmbeddedLearningApp.getState();
             if (window.__removeCarrierOnNextSync) current.notes = current.notes.filter(note => note.id !== 'note-deleted');
-            if (window.__changeCarrierOnNextSync) current.notes.find(note => note.id === 'note-changed').content = '<p>用户后来又编辑了正文</p>';
+            if (window.__changeCarrierOnNextSync) { const changed = current.notes.find(note => note.id === 'note-changed'); changed.content = '<p>用户后来又编辑了正文</p>'; changed.updatedAt = '2026-12-02T00:05:00.000Z'; }
+            if (window.__editMetadataCarrierOnNextSync) { const edited = current.notes.find(note => note.id === 'note-metadata'); edited.title = '用户后来修改的标题'; edited.category = '用户新分类'; edited.updatedAt = '2026-12-02T00:06:00.000Z'; }
             window.__removeCarrierOnNextSync = false;
             window.__changeCarrierOnNextSync = false;
+      window.__editMetadataCarrierOnNextSync = false;
       window.__failOnSyncCallNumber = 0;
             window.EmbeddedLearningApp.applyRemoteState(current);
           }
@@ -106,7 +113,7 @@ with sync_playwright() as p:
           return { restoredObjects: found.length, missingObjects: 0, dequeuedObjects: found.length, durable: true };
         }
       };
-    }''', {'userId': USER, 'ref1': REF_1, 'ref2': REF_2, 'refDeleted': REF_DELETED, 'refChanged': REF_CHANGED})
+    }''', {'userId': USER, 'ref1': REF_1, 'ref2': REF_2, 'refDeleted': REF_DELETED, 'refChanged': REF_CHANGED, 'refMetadata': REF_METADATA})
     page.add_script_tag(content=(ROOT / 'workspace-schema.js').read_text(encoding='utf-8'))
     page.add_script_tag(content=(ROOT / 'media-store.js').read_text(encoding='utf-8'))
     page.add_script_tag(content=(ROOT / 'backup-archive.js').read_text(encoding='utf-8'))
@@ -166,7 +173,7 @@ with sync_playwright() as p:
       current.notes.find(item => item.id === 'note-2').content = after;
       window.EmbeddedLearningApp.applyRemoteState(current);
       window.__queue.push({ path, name: 'bulk-restore.pdf', size: 1024, scheduledAt: new Date().toISOString(), deleteAfter: Date.now() + 3600000,
-        restoreGroupId: 'group-2', restorePayload: { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-2', beforeContent: before, afterContent: after, removedReferences: [ref2], groupPaths: [path] }
+        restoreGroupId: 'group-2', restorePayload: { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-2', beforeContent: before, afterContent: after, afterUpdatedAt: '2026-12-02T00:00:00.000Z', removedReferences: [ref2], groupPaths: [path] }
       });
     }''', {'userId': USER, 'ref2': REF_2})
     page.locator('[data-action="scan-storage"]').click()
@@ -189,7 +196,7 @@ with sync_playwright() as p:
       const before = `<p>同步失败前 <img src="${ref}" alt="同步失败回滚"></p>`;
       const after = '<p>同步失败前</p>';
       const current = window.EmbeddedLearningApp.getState();
-      current.notes.push({ id: 'note-sync-failure', title: '同步失败保护', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', content: after });
+      current.notes.push({ id: 'note-sync-failure', title: '同步失败保护', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', content: after });
       window.EmbeddedLearningApp.applyRemoteState(current);
       const path = `${userId}/sync-failure.png`;
       window.__queue.push({ path, name: 'sync-failure.png', size: 512, scheduledAt: new Date().toISOString(), deleteAfter: Date.now() + 3600000,
@@ -215,9 +222,9 @@ with sync_playwright() as p:
       const before = `<p>${refs.map((ref, index) => `<img src="${ref}" alt="${index}">`).join('')}</p>`;
       const after = '<p>205 个附件已移除</p>';
       const current = window.EmbeddedLearningApp.getState();
-      current.notes.push({ id: 'note-large', title: '大附件分组', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', content: after });
+      current.notes.push({ id: 'note-large', title: '大附件分组', category: '测试', createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', content: after });
       window.EmbeddedLearningApp.applyRemoteState(current);
-      const payload = { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-large', beforeContent: before, afterContent: after, removedReferences: refs, groupPaths: paths };
+      const payload = { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-large', beforeContent: before, afterContent: after, afterUpdatedAt: '2026-12-02T00:00:00.000Z', removedReferences: refs, groupPaths: paths };
       paths.forEach((path, index) => window.__queue.push({ path, name: `large-${String(index).padStart(3, '0')}.png`, size: 512, scheduledAt: new Date().toISOString(), deleteAfter: Date.now() + 3600000, restoreGroupId: 'large-group', restorePayload: index === 0 ? payload : null }));
     }''', {'userId': USER})
     page.locator('[data-action="scan-storage"]').click()
@@ -232,6 +239,27 @@ with sync_playwright() as p:
     large_note = next(note for note in page.evaluate('window.EmbeddedLearningApp.getState()')['notes'] if note['id'] == 'note-large')
     assert large_note['content'].count('supabase-storage://knowledge-media/') == 205
     assert large_note['content'].index('large-000.png') < large_note['content'].index('large-204.png')
+
+    # Metadata edits also advance the carrier revision. Even when the body string
+    # is unchanged, restoration must not replay the historical whole-body snapshot.
+    page.evaluate('''({userId, ref, before, after}) => {
+      const path = `${userId}/carrier-metadata.png`;
+      window.__queue.push({ path, name: 'carrier-metadata.png', size: 1024, scheduledAt: new Date().toISOString(), deleteAfter: Date.now() + 3600000,
+        restoreGroupId: 'group-metadata', restorePayload: { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-metadata', beforeContent: before, afterContent: after, afterUpdatedAt: '2026-12-02T00:00:00.000Z', removedReferences: [ref], groupPaths: [path] }
+      });
+    }''', {'userId': USER, 'ref': REF_METADATA, 'before': f'<p><img src="{REF_METADATA}" alt="编辑后恢复"></p><p>编辑前正文</p>', 'after': '<p>编辑前正文</p>'})
+    page.locator('[data-action="scan-storage"]').click()
+    page.wait_for_function('window.__scanCalls === 9')
+    page.evaluate('window.__editMetadataCarrierOnNextSync = true')
+    metadata_row = page.locator('.storage-gc-item').filter(has_text='carrier-metadata.png')
+    metadata_row.locator('[data-action="restore-queued-storage"]').click()
+    page.wait_for_function('!window.__editMetadataCarrierOnNextSync && !window.__queue.some(item => item.path.endsWith("carrier-metadata.png")) && window.__scanCalls === 10')
+    metadata_note = next(note for note in page.evaluate('window.EmbeddedLearningApp.getState()')['notes'] if note['id'] == 'note-metadata')
+    assert metadata_note['title'] == '用户后来修改的标题'
+    assert metadata_note['category'] == '用户新分类'
+    assert '编辑前正文' in metadata_note['content']
+    assert REF_METADATA in metadata_note['content']
+    assert metadata_note['content'].index('编辑前正文') < metadata_note['content'].index(REF_METADATA)
     assert not errors, errors
     print('PASS: Chromium verified original-position restore, modified-carrier append-to-end, deleted-carrier protection, sync-failure rollback, and 205-item restore in 100/100/5 chunks.')
     browser.close()

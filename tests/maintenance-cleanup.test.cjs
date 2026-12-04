@@ -44,14 +44,14 @@ test('Supabase usage monitor source and setup assets are retained', () => {
   assert.match(source, /get_project_usage/);
 });
 
-test('V21.0.13 removes audit-confirmed unused application helpers', () => {
+test('V21.0.14 retains V21.0.13 cleanup of unused application helpers', () => {
   for (const name of ['totalRecordedMinutes', 'progressLine', 'normalizeRichDataUrlMime']) {
     assert.doesNotMatch(app, new RegExp(`function\\s+${name}\\s*\\(`), `${name} should be removed`);
     assert.doesNotMatch(app, new RegExp(`\\b${name}\\s*\\(`), `${name} should have no remaining call sites`);
   }
 });
 
-test('V21.0.13 removes retired page, toolbar and undo selectors while preserving active UI styles', () => {
+test('V21.0.14 retains cleanup of retired page, toolbar and undo selectors', () => {
   const retiredClasses = [
     'welcome-card', 'welcome-content', 'welcome-kicker', 'welcome-art', 'orbit', 'chip-art',
     'week-strip', 'week-mini', 'plan-summary', 'plan-hero', 'plan-mini', 'week-block',
@@ -78,12 +78,13 @@ test('V21.0.13 removes retired page, toolbar and undo selectors while preserving
   }
 });
 
-test('V21.0.13 documents the actual attachment restoration policy and cache version', () => {
+test('V21.0.14 documents non-destructive attachment restoration and cache version', () => {
   const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(readme, /当前版本：V21\.0\.13/);
-  assert.match(readme, /正文已发生修改时保留用户当前正文，并将附件追加到末尾/);
+  assert.match(readme, /当前版本：V21\.0\.14/);
+  assert.match(readme, /只有正文与卡片编辑时间戳都未发生变化时/);
+  assert.match(readme, /历史回收记录若没有保存编辑时间戳/);
   assert.doesNotMatch(readme, /正文未发生后续修改且 Storage 对象仍存在；如果载体已删除、正文内容已变化/);
-  assert.match(html, /styles\.css\?v=21\.0\.13/);
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.13'/);
+  assert.match(html, /styles\.css\?v=21\.0\.14/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.14'/);
 });

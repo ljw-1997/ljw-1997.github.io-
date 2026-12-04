@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.13';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.14';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -1023,9 +1023,8 @@ async function restoreStorageQueueGroup(item){
  let restoredObjects=0,dequeuedObjects=0,durable=true,restorePosition='original';
  // Supabase updates are capped at 100 rows. Restore one source-edit group in
  // bounded chunks while carrying the same immutable source snapshot to every
- // chunk. The carrier is restored by the first chunk; subsequent chunks verify
- // that it still matches the exact pre-removal snapshot before tombstoning more
- // queue rows.
+ // chunk. The first chunk restores the carrier; later chunks recognize the
+ // references already present and must not replay the historical body snapshot.
  for(let offset=0;offset<paths.length;offset+=100){
   const batch=paths.slice(offset,offset+100);
   const result=await api.restoreQueuedMedia(batch,async context=>{
@@ -1053,20 +1052,29 @@ async function restoreStorageQueueGroup(item){
    if(removedReferences.some(reference=>!fragmentReferences.has(reference)))throw new Error('原始附件的 HTML 片段缺失或不完整，已阻止恢复；回收队列保持不变。');
    const currentContent=String(note.content||'');
    const currentReferences=collectAllWorkspaceMediaReferences(currentContent);
+   const currentUpdatedAt=String(note.updatedAt||'');
+   const snapshotUpdatedAt=typeof storedPayload.afterUpdatedAt==='string'?storedPayload.afterUpdatedAt:'';
+   const allAttachmentsAlreadyPresent=removedReferences.every(reference=>currentReferences.has(reference));
    let nextContent=currentContent;
-   let restorePosition='already-present';
-   if(currentContent===afterContent){
-    // If the original body has not changed since removal, preserve the exact
-    // original insertion position and all surrounding inline/block formatting.
+   let chunkRestorePosition='already-present';
+   if(allAttachmentsAlreadyPresent){
+    // A prior chunk or another safe restore may already have reinserted these
+    // references. Never replay the historical body snapshot in that case.
+    chunkRestorePosition='already-present';
+   }else if(snapshotUpdatedAt&&currentContent===afterContent&&currentUpdatedAt===snapshotUpdatedAt){
+    // Reinsert the original body only when both the body and the carrier edit
+    // timestamp still match the exact post-removal snapshot. Comparing HTML
+    // alone is insufficient: title/category and other card edits also advance
+    // updatedAt and must invalidate wholesale snapshot replacement.
     nextContent=beforeContent;
-    restorePosition='original';
-   }else if(currentContent!==beforeContent){
-    // The carrier still exists but its body has evolved. Never overwrite user
-    // edits: append only those attachments that are not already referenced.
-    nextContent=appendWorkspaceMediaFragments(currentContent,restoreFragments,currentReferences);
-    restorePosition='end';
+    chunkRestorePosition='original';
    }else{
-    restorePosition='original';
+    // Legacy queue entries do not contain afterUpdatedAt. Treat them as
+    // potentially edited and merge only the missing media fragments into the
+    // current body. This intentionally favours data preservation over exact
+    // historical placement when the edit revision cannot be proven unchanged.
+    nextContent=appendWorkspaceMediaFragments(currentContent,restoreFragments,currentReferences);
+    chunkRestorePosition='end';
    }
    if(nextContent!==currentContent){
     const previousUpdatedAt=note.updatedAt;
@@ -1088,7 +1096,8 @@ async function restoreStorageQueueGroup(item){
      throw error;
     }
    }
-   context.restorePosition=restorePosition;
+   context.restorePosition=chunkRestorePosition;
+   return {restorePosition:chunkRestorePosition};
   },{restoreGroupId:item.restoreGroupId,restorePayload:payload});
   restoredObjects+=Math.max(0,Number(result&&result.restoredObjects)||0);
   dequeuedObjects+=Math.max(0,Number(result&&result.dequeuedObjects)||0);
@@ -1254,7 +1263,7 @@ function renderSettings(){
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>JSON 备份保存工作区索引；完整 ZIP 备份额外包含图片和附件二进制，适合跨设备、跨 Supabase 项目迁移。</p><div class="setting-actions"><button class="btn" data-action="export-data">${icon('download',15)} 导出工作区 JSON</button><button class="btn primary" data-action="export-full-backup">${icon('download',15)} 导出完整 ZIP 备份</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入 JSON / ZIP</label><input id="import-file" type="file" accept="application/json,.json,.zip,application/zip" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>导入会替换当前本机工作区；完整 ZIP 会先校验清单、路径、CRC 和附件大小，再写入 IndexedDB。完整备份上限 512 MiB；JSON 不包含附件二进制。新附件单文件上限 50 MB（适配 Supabase Free 套餐最高限制）；超过 6 MiB 自动使用 TUS 分块上传。既有更大附件仍保留在原位置；若需重新上传，须确认套餐并同步提高 Supabase 全局/桶限制及应用上限。云端与本机同时修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}<details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.13</h3><p class="sub">当前运行版本：<strong>V21.0.13</strong>（清理已确认无引用的历史辅助函数和旧页面样式；保留现有恢复、草稿附件回收、同步与数据结构行为）</p><p>知行台继续采用无构建步骤的 HTML/CSS/JavaScript 页面；媒体二进制统一缓存在本机 IndexedDB，已登录时同步上传 Supabase Storage，完整 ZIP 备份包含媒体二进制。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；若此前尚未应用 Storage 回收队列迁移，请先运行 storage-media.sql；已完成 V21.0.9/V21.0.11 回收队列升级的项目无需重复执行。无需重建工作区表或重跑 workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次正常启动自动迁移旧 Data URL 附件到 IndexedDB；首次登录后将本机媒体迁移至 Supabase；在线上传与旧云端 Base64 迁移也会保留本机缓存，其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
+ <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.14</h3><p class="sub">当前运行版本：<strong>V21.0.14</strong>（修复附件恢复与后续卡片编辑之间的覆盖风险；旧回收记录采用非破坏性追加恢复）</p><p>知行台继续采用无构建步骤的 HTML/CSS/JavaScript 页面；媒体二进制统一缓存在本机 IndexedDB，已登录时同步上传 Supabase Storage，完整 ZIP 备份包含媒体二进制。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；若此前尚未应用 Storage 回收队列迁移，请先运行 storage-media.sql；已完成 V21.0.9/V21.0.11 回收队列升级的项目无需重复执行。无需重建工作区表或重跑 workspace-schema.sql。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次正常启动自动迁移旧 Data URL 附件到 IndexedDB；首次登录后将本机媒体迁移至 Supabase；在线上传与旧云端 Base64 迁移也会保留本机缓存，其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1556,7 +1565,7 @@ function cleanupExpiredStorageMedia(entry){
  }));
  return Promise.all(tasks);
 }
-function cleanupRemovedKnowledgeMedia(previousContent,nextContent,noteId){
+function cleanupRemovedKnowledgeMedia(previousContent,nextContent,noteId,afterUpdatedAt){
  const previousReferences=collectAllWorkspaceMediaReferences(previousContent);
  const nextReferences=collectAllWorkspaceMediaReferences(nextContent);
  const removedReferences=Array.from(previousReferences).filter(reference=>!nextReferences.has(reference));
@@ -1577,7 +1586,7 @@ function cleanupRemovedKnowledgeMedia(previousContent,nextContent,noteId){
   const canRestore=Boolean(noteId)&&remote.every(reference=>fragmentReferences.has(reference));
   const restorePayload=canRestore?{
    version:1,mode:'replace-note-content',carrierType:'note',carrierId:String(noteId),
-   beforeContent:restoreContent,afterContent:targetContent,removedReferences:remote,restoreFragments
+   beforeContent:restoreContent,afterContent:targetContent,afterUpdatedAt:String(afterUpdatedAt||''),removedReferences:remote,restoreFragments
   }:{
    version:1,mode:'blocked',carrierType:'note',carrierId:String(noteId||''),
    reason:!noteId?'缺少原始知识卡片 ID，无法安全恢复附件。':'未能从原始正文提取完整的附件内容片段，已阻止自动恢复。'
@@ -2283,7 +2292,7 @@ document.addEventListener('submit',function(e){
  if(type==='note-edit'){
   const note=state.notes.find(item=>item.id===form.dataset.id);if(!note){showToast('找不到这张知识卡片');return;}const title=val('title');if(!title){showToast('请填写知识卡片标题');return;}
   const editor=form.querySelector('[data-rich-editor]'),hidden=form.querySelector('textarea[name="content"]');const content=sanitizeKnowledgeHtml(editor?editor.innerHTML:(hidden?hidden.value:String(fd.get('content')||'')));if(!content.trim()){showToast('正文内容为空或格式无法识别，请检查编辑内容后重试。');editor?.focus();return;}
-  const previous={title:note.title,category:note.category,content:note.content,updatedAt:note.updatedAt};Object.assign(note,{title,category:val('category')||'未分类',content,updatedAt:new Date().toISOString()});if(!save()){Object.assign(note,previous);return;}ui.noteMode='view';ui.modal='knowledge-detail';renderApp();cleanupAbandonedRichDraftEditor(editor).catch(error=>console.warn('[ZhixingWorkspace] Uncommitted note-editor media cleanup deferred.',error));cleanupRemovedKnowledgeMedia(previous.content,note.content,note.id);showToast('知识卡片已更新');return;
+  const previous={title:note.title,category:note.category,content:note.content,updatedAt:note.updatedAt};Object.assign(note,{title,category:val('category')||'未分类',content,updatedAt:new Date().toISOString()});if(!save()){Object.assign(note,previous);return;}ui.noteMode='view';ui.modal='knowledge-detail';renderApp();cleanupAbandonedRichDraftEditor(editor).catch(error=>console.warn('[ZhixingWorkspace] Uncommitted note-editor media cleanup deferred.',error));cleanupRemovedKnowledgeMedia(previous.content,note.content,note.id,note.updatedAt);showToast('知识卡片已更新');return;
  }
  if(type==='resource-edit'){
   const resource=state.resources.find(item=>item.id===form.dataset.id);if(!resource){showToast('找不到这条资源');return;}const url=safeUrl(val('url'));if(url==='#'){showToast('请输入以 http:// 或 https:// 开头的有效链接');return;}if(state.resources.some(item=>item.id!==resource.id&&safeUrl(item.url)===url)){showToast('另一条收藏已使用这个链接，请合并或更换链接');return;}

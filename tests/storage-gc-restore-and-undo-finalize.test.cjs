@@ -408,9 +408,10 @@ test('carrier deletion blocks restore, while a modified carrier remains eligible
   const restore = extractFunction(app, 'async function restoreStorageQueueGroup(');
   assert.match(reason, /原始知识卡片已删除/);
   assert.doesNotMatch(reason, /currentContent!==payload\.afterContent/);
-  assert.match(restore, /currentContent!==beforeContent/);
+  assert.match(restore, /currentUpdatedAt===snapshotUpdatedAt/);
+  assert.match(restore, /allAttachmentsAlreadyPresent/);
   assert.match(restore, /appendWorkspaceMediaFragments\(currentContent,restoreFragments,currentReferences\)/);
-  assert.match(restore, /restorePosition='end'/);
+  assert.match(restore, /chunkRestorePosition='end'/);
 });
 
 test('mixed text edits keep restorable cloud attachment fragments and original carrier identity', () => {
@@ -487,9 +488,9 @@ test('app restores a single original carrier group in 100/100/5 chunks', async (
   const references = paths.map(path => `supabase-storage://knowledge-media/${path}`);
   const beforeContent = `<p>${references.map(reference => `<img src="${reference}">`).join('')}</p>`;
   const afterContent = '<p>附件已移除</p>';
-  const payload = { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-large', beforeContent, afterContent, removedReferences: references, groupPaths: paths };
+  const payload = { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-large', beforeContent, afterContent, afterUpdatedAt: '2026-12-04T00:00:00.000Z', removedReferences: references, groupPaths: paths };
   const batches = [];
-  const note = { id: 'note-large', title: '大附件分组', content: afterContent };
+  const note = { id: 'note-large', title: '大附件分组', content: afterContent, updatedAt: '2026-12-04T00:00:00.000Z' };
   const state = { notes: [note] };
   const api = {
     async syncNow() {},
@@ -512,6 +513,65 @@ test('app restores a single original carrier group in 100/100/5 chunks', async (
   assert.equal(note.content, beforeContent);
   assert.equal(result.restoredObjects, 205);
   assert.equal(result.dequeuedObjects, 205);
+});
+
+
+test('attachment restore never replaces the current note body when the edit revision is newer or unavailable', async () => {
+  const reference = `supabase-storage://knowledge-media/${USER}/keep-edits.png`;
+  const beforeContent = `<p>删除前内容 <img src="${reference}" alt="原图"></p>`;
+  const afterContent = '<p>删除后内容</p>';
+  const editedContent = '<p>用户后来编辑的新内容</p>';
+  const makeHarness = async ({ payload, content, updatedAt }) => {
+    const note = { id: 'note-preserve', title: '已编辑的卡片', category: '新分类', content, updatedAt };
+    const state = { notes: [note] };
+    const api = {
+      async syncNow() {},
+      getStatus() { return { mode: 'linked', hasLocalChanges: false }; },
+      async restoreQueuedMedia(batch, callback) {
+        const context = { items: [{ restorePayload: payload }] };
+        await callback(context);
+        return { restoredObjects: batch.length, dequeuedObjects: batch.length, durable: true, restorePosition: context.restorePosition };
+      }
+    };
+    const fn = extractFunction(app, 'async function restoreStorageQueueGroup(');
+    const extractFragments = (html, refs) => refs.filter(ref => String(html).includes(ref)).map(ref => ({ reference: ref, html: `<img src="${ref}" alt="原图">` }));
+    const collectReferences = html => new Set([...String(html).matchAll(/supabase-storage:\/\/knowledge-media\/[0-9a-f-]{36}\/[a-z0-9][a-z0-9._-]{0,159}/ig)].map(match => match[0]));
+    const appendFragments = (html, fragments, present) => String(html) + fragments.filter(fragment => !present.has(fragment.reference)).map(fragment => `<p>${fragment.html}</p>`).join('');
+    const restore = new Function('window','getStorageQueueRestoreBlockedReason','state','save','renderApp','extractWorkspaceMediaFragments','collectAllWorkspaceMediaReferences','appendWorkspaceMediaFragments', `${fn}; return restoreStorageQueueGroup;`)({ EmbeddedSync: api }, () => '', state, () => true, () => {}, extractFragments, collectReferences, appendFragments);
+    const result = await restore({ restoreGroupId: 'preserve-group', restorePayload: payload });
+    return { note, result };
+  };
+
+  const revision = '2026-12-04T00:00:00.000Z';
+  const laterRevision = '2026-12-04T00:05:00.000Z';
+  const basePayload = { version: 1, mode: 'replace-note-content', carrierType: 'note', carrierId: 'note-preserve', beforeContent, afterContent, removedReferences: [reference], groupPaths: [`${USER}/keep-edits.png`] };
+
+  const edited = await makeHarness({
+    payload: { ...basePayload, afterUpdatedAt: revision },
+    content: editedContent,
+    updatedAt: laterRevision
+  });
+  assert.ok(edited.note.content.includes('用户后来编辑的新内容'));
+  assert.ok(edited.note.content.includes(reference));
+  assert.ok(!edited.note.content.includes('删除前内容'), 'the historical full-body snapshot must not replace a newer body');
+  assert.equal(edited.result.restorePosition, 'end');
+
+  const legacy = await makeHarness({ payload: basePayload, content: afterContent, updatedAt: revision });
+  assert.ok(legacy.note.content.includes('删除后内容'));
+  assert.ok(legacy.note.content.includes(reference));
+  assert.ok(!legacy.note.content.includes('删除前内容'), 'legacy snapshots without an edit timestamp must use a non-destructive fragment merge');
+  assert.equal(legacy.result.restorePosition, 'end');
+
+  const metadataEdited = await makeHarness({
+    payload: { ...basePayload, afterUpdatedAt: revision },
+    content: afterContent,
+    updatedAt: laterRevision
+  });
+  assert.equal(metadataEdited.note.title, '已编辑的卡片');
+  assert.equal(metadataEdited.note.category, '新分类');
+  assert.ok(metadataEdited.note.content.includes('删除后内容'));
+  assert.ok(metadataEdited.note.content.includes(reference));
+  assert.equal(metadataEdited.result.restorePosition, 'end', 'any later card edit invalidates wholesale snapshot restoration');
 });
 
 test('local-only restore fallback retains the original group snapshot across 100/100/5 chunks', async () => {
