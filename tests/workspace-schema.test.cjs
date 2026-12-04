@@ -14,7 +14,7 @@ function validWorkspace(overrides = {}) {
   };
 }
 
-test('accepts a structurally valid v4 workspace', () => {
+test('accepts an older structurally valid workspace', () => {
   assert.deepEqual(schema.validate(validWorkspace()), []);
 });
 
@@ -94,4 +94,32 @@ test('schema permits legacy domain values while retaining strict validation for 
     records: [{ id: 'r1', title: 'legacy', date: '2026-11-23', domain: { old: true } }],
   }));
   assert.deepEqual(issues, []);
+});
+
+
+test('validates v5 ledger people, categories, reusable items, and cent-based transactions', () => {
+  const issues = schema.validate(validWorkspace({
+    version: 5,
+    ledgerPeople: [{ id: 'person-1', name: '我' }],
+    ledgerCategories: [{ id: 'cat-food', name: '餐饮', type: 'expense', color: '#d89b65' }],
+    ledgerItems: [{ id: 'item-breakfast', name: '早餐', type: 'expense', categoryId: 'cat-food', categoryName: '餐饮' }],
+    ledgerTransactions: [{
+      id: 'tx-1', date: '2026-12-04', type: 'expense', amountCents: 1280,
+      personId: 'person-1', personName: '我', itemId: 'item-breakfast', itemName: '早餐',
+      categoryId: 'cat-food', categoryName: '餐饮', note: '豆浆和包子'
+    }]
+  }));
+  assert.deepEqual(issues, []);
+});
+
+test('rejects invalid ledger amounts, dates, and transaction types', () => {
+  const issues = schema.validate(validWorkspace({
+    ledgerTransactions: [{
+      id: 'tx-bad', date: '2026-02-31', type: 'transfer', amountCents: 1.5,
+      personId: 'p1', personName: '我', itemName: '事项', categoryId: 'c1', categoryName: '其他'
+    }]
+  }));
+  assert.ok(issues.some(message => message.includes('ledgerTransactions[0].date')));
+  assert.ok(issues.some(message => message.includes('ledgerTransactions[0].type')));
+  assert.ok(issues.some(message => message.includes('ledgerTransactions[0].amountCents')));
 });

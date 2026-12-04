@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.6';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.8';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -36,7 +36,20 @@ function dateOffset(offset){const d=new Date();d.setDate(d.getDate()+offset);ret
 function todayStr(){return dateOffset(0)}
 function displayDate(value, opts={month:'short',day:'numeric'}){if(!value)return '未设置';const d=new Date(value+'T12:00:00');return isNaN(d)?value:new Intl.DateTimeFormat('zh-CN',opts).format(d)}
 function stampDate(value){const d=new Date(value+'T12:00:00');return isNaN(d)?{day:'--',month:'--'}:{day:d.getDate(),month:`${d.getMonth()+1}月`}}
-function defaultState(){return {version:4,profileName:'朋友',records:[],resources:[],notes:[],resourceFilter:'全部'};}
+function defaultState(){return {version:5,profileName:'朋友',records:[],resources:[],notes:[],resourceFilter:'全部',ledgerPeople:[],ledgerCategories:[
+ {id:'ledger-exp-food',name:'餐饮',type:'expense',color:'#d89b65',builtin:true},
+ {id:'ledger-exp-transport',name:'交通',type:'expense',color:'#6e9bb5',builtin:true},
+ {id:'ledger-exp-shopping',name:'购物',type:'expense',color:'#b78ab8',builtin:true},
+ {id:'ledger-exp-housing',name:'居住',type:'expense',color:'#82a58a',builtin:true},
+ {id:'ledger-exp-health',name:'医疗健康',type:'expense',color:'#d47f79',builtin:true},
+ {id:'ledger-exp-entertainment',name:'休闲娱乐',type:'expense',color:'#8d91c7',builtin:true},
+ {id:'ledger-exp-education',name:'学习成长',type:'expense',color:'#c6aa61',builtin:true},
+ {id:'ledger-exp-other',name:'其他支出',type:'expense',color:'#9ba69f',builtin:true},
+ {id:'ledger-inc-salary',name:'工资收入',type:'income',color:'#5b9b78',builtin:true},
+ {id:'ledger-inc-bonus',name:'奖金',type:'income',color:'#78a9a0',builtin:true},
+ {id:'ledger-inc-investment',name:'投资理财',type:'income',color:'#8c9ec7',builtin:true},
+ {id:'ledger-inc-other',name:'其他收入',type:'income',color:'#b3a06b',builtin:true}
+ ],ledgerItems:[],ledgerTransactions:[]};}
 function isPlainObject(value){return Boolean(value&&typeof value==='object'&&!Array.isArray(value));}
 function canonicalRecordDomain(value){
  const domain=typeof value==='string'?value.trim():'';
@@ -77,9 +90,23 @@ function normalizeWorkspaceState(candidate,strict=false){
   ...(note.createdAt?{createdAt:String(note.createdAt)}:{}),...(note.updatedAt?{updatedAt:String(note.updatedAt)}:{}),
   ...(note.custom?{custom:true}:{})
  })) : [];
- return {version:4,profileName:typeof source.profileName==='string'?source.profileName.slice(0,60):base.profileName,
+ const cleanLedgerPeople=Array.isArray(source.ledgerPeople)?source.ledgerPeople.filter(isPlainObject).map(person=>({id:String(person.id||uid('ledger-person')),name:String(person.name||'未命名记账人').slice(0,80),...(person.createdAt?{createdAt:String(person.createdAt)}:{})})):[];
+ const cleanLedgerCategories=Array.isArray(source.ledgerCategories)?source.ledgerCategories.filter(isPlainObject).map(category=>({
+  id:String(category.id||uid('ledger-category')),name:String(category.name||'未命名分类').slice(0,80),type:category.type==='income'?'income':'expense',
+  color:/^#[0-9a-f]{6}$/i.test(String(category.color||''))?String(category.color):'#9ba69f',...(category.builtin?{builtin:true}:{})
+ })):base.ledgerCategories;
+ const cleanLedgerItems=Array.isArray(source.ledgerItems)?source.ledgerItems.filter(isPlainObject).map(item=>({
+  id:String(item.id||uid('ledger-item')),name:String(item.name||'未命名事项').slice(0,100),type:item.type==='income'?'income':'expense',categoryId:String(item.categoryId||''),categoryName:String(item.categoryName||''),...(item.createdAt?{createdAt:String(item.createdAt)}:{})
+ })):[];
+ const cleanLedgerTransactions=Array.isArray(source.ledgerTransactions)?source.ledgerTransactions.filter(isPlainObject).map(item=>({
+  id:String(item.id||uid('ledger-tx')),date:/^\d{4}-\d{2}-\d{2}$/.test(String(item.date||''))?String(item.date):todayStr(),type:item.type==='income'?'income':'expense',
+  amountCents:Math.max(1,Math.min(1000000000000,Math.round(Number(item.amountCents)||1))),personId:String(item.personId||''),personName:String(item.personName||'未知记账人').slice(0,80),
+  itemId:String(item.itemId||''),itemName:String(item.itemName||'未命名事项').slice(0,120),categoryId:String(item.categoryId||''),categoryName:String(item.categoryName||'未分类').slice(0,80),note:String(item.note||'').slice(0,2000),
+  ...(item.createdAt?{createdAt:String(item.createdAt)}:{}),...(item.updatedAt?{updatedAt:String(item.updatedAt)}:{})
+ })):[];
+ return {version:5,profileName:typeof source.profileName==='string'?source.profileName.slice(0,60):base.profileName,
   records:cleanRecords,resources:cleanResources,notes:cleanNotes,
-  resourceFilter:typeof source.resourceFilter==='string'?source.resourceFilter:'全部'};
+  resourceFilter:typeof source.resourceFilter==='string'?source.resourceFilter:'全部',ledgerPeople:cleanLedgerPeople,ledgerCategories:cleanLedgerCategories,ledgerItems:cleanLedgerItems,ledgerTransactions:cleanLedgerTransactions};
 }
 let workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};
 function loadState(){
@@ -102,7 +129,7 @@ function loadState(){
  }
 }
 let state=loadState();
-let ui={page:'dashboard',recordFilter:'全部',resourceFilter:'全部',knowledgeCategory:'',query:'',modal:null,recordId:null,recordModalMode:'view',recordDraftDomain:'学习',recordDraftDate:'',recordMonth:todayStr().slice(0,7),recordSelectedDate:todayStr()};
+let ui={page:'dashboard',recordFilter:'全部',resourceFilter:'全部',knowledgeCategory:'',query:'',modal:null,recordId:null,recordModalMode:'view',recordDraftDomain:'学习',recordDraftDate:'',recordMonth:todayStr().slice(0,7),recordSelectedDate:todayStr(),ledgerRange:'month',ledgerTypeFilter:'all',ledgerTransactionId:null,ledgerPersonId:null,ledgerItemId:null,ledgerCategoryId:null};
 const KNOWLEDGE_DETAIL_WIDTH_KEY='embedded-lab-knowledge-detail-width-v1';
 const KNOWLEDGE_DETAIL_WIDTH_DEFAULT=1080;
 const KNOWLEDGE_DETAIL_WIDTH_MIN=720;
@@ -190,7 +217,7 @@ function renderPlainKnowledgeText(source){
  }
  return `<div class="knowledge-plain-content">${out||'<p>还没有正文内容。</p>'}</div>`;
 }
-function pageMeta(){return ({dashboard:['总览','工作、学习与生活的近期进展和个人积累。'],records:['日常记录','按领域、日期回看进展、投入、收获与下一步。'],resources:['资源收藏','集中管理常用文档、工具、文章与参考资料。'],knowledge:['知识库','沉淀个人理解、经验、方法与可复用内容。'],settings:['设置与数据','管理个人偏好、设备同步与工作区数据。'],search:['搜索结果','跨日常记录、知识卡片和资源收藏检索。']})[ui.page]||['总览',''];}
+function pageMeta(){return ({dashboard:['总览','工作、学习与生活的近期进展和个人积累。'],records:['日常记录','按领域、日期回看进展、投入、收获与下一步。'],ledger:['记账','记录收入与支出，查看各类开支状况。'],resources:['资源收藏','集中管理常用文档、工具、文章与参考资料。'],knowledge:['知识库','沉淀个人理解、经验、方法与可复用内容。'],settings:['设置与数据','管理个人偏好、设备同步与工作区数据。'],search:['搜索结果','跨日常记录、知识卡片和资源收藏检索。']})[ui.page]||['总览',''];}
 
 function pageHead(title,desc,action=''){return `<div class="page-head"><div><div class="eyebrow">ZHIXING WORKSPACE / ${esc(ui.page.toUpperCase())}</div><h1>${title}</h1><p>${desc}</p></div>${action?`<div class="head-actions">${action}</div>`:''}</div>`}
 function progressLine(pct){return `<div class="progress-line"><span style="width:${Math.max(0,Math.min(100,pct))}%"></span></div>`}
@@ -310,7 +337,7 @@ function renderApp(){
  const topDate=document.getElementById('top-date');if(topDate)topDate.textContent=new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'short'}).format(new Date());
  const avatar=document.getElementById('avatar-initial');if(avatar)avatar.textContent=(state.profileName||'我').trim().slice(0,1);
  document.querySelectorAll('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===ui.page));
- if(main)main.innerHTML=({dashboard:renderDashboard,records:renderRecords,resources:renderResources,knowledge:renderKnowledge,settings:renderSettings,search:renderSearch})[ui.page]?.()||renderDashboard();
+ if(main){main.dataset.page=ui.page;main.innerHTML=({dashboard:renderDashboard,records:renderRecords,ledger:renderLedger,resources:renderResources,knowledge:renderKnowledge,settings:renderSettings,search:renderSearch})[ui.page]?.()||renderDashboard();}
  if(pageChanged)pageEnterTimer=setTimeout(()=>{if(main&&main.classList.contains('is-page-entering'))main.classList.remove('is-page-entering');pageEnterTimer=null;},430);
  if(ui.page==='settings')startUsageMonitor();else stopUsageMonitor();
  const modalRoot=document.getElementById('modal-root');const hadModal=Boolean(modalRoot.querySelector('[role="dialog"]'));
@@ -363,6 +390,63 @@ function renderRecords(){
  <div class="record-calendar-grid"><div class="calendar-weekday">一</div><div class="calendar-weekday">二</div><div class="calendar-weekday">三</div><div class="calendar-weekday">四</div><div class="calendar-weekday">五</div><div class="calendar-weekday weekend">六</div><div class="calendar-weekday weekend">日</div>${cells}</div>
  <div class="calendar-hint">点击日期查看当天记录；每种颜色代表一个领域，最多显示 3 条，其余可通过“+N 条”查看。</div></section>
  <section class="record-day-panel panel"><div class="record-day-heading"><div><span class="eyebrow">SELECTED DAY</span><h3>${esc(dateDisplay)}</h3><p>${selectedDateRecords.length?`共 ${selectedDateRecords.length} 条记录 · ${(dayTotal/60).toFixed(dayTotal%60===0?0:1)} 小时投入`:'这一天还没有匹配的记录'}</p></div><button class="btn" data-action="open-modal" data-modal="record-create" data-date="${esc(selectedDate)}">${icon('plus',14)} 记下今天</button></div><div class="record-day-list">${selectedDateRecords.map(renderRecordDayItem).join('')||`<div class="record-day-empty"><div class="empty-calendar-mark">${icon('calendar',22)}</div><strong>${records.length?'这一天还没有记录':'从一条简短记录开始'}</strong><p>${records.length?'选择日历中有标记的日期，或为这一天新增一条记录。':'记录一个进展、一点收获，或日常生活中的小发现。'}</p><button class="btn soft" data-action="open-modal" data-modal="record-create" data-date="${esc(selectedDate)}">＋ 新增记录</button></div>`}</div></section>`;
+}
+function ledgerMoney(cents){
+ const value=(Number(cents)||0)/100;
+ return '¥'+new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}).format(value);
+}
+function ledgerRangeStart(range){
+ const now=new Date();const first=new Date(now.getFullYear(),now.getMonth(),1);
+ if(range==='all')return '0000-01-01';
+ if(range==='quarter'){first.setMonth(first.getMonth()-2);return `${first.getFullYear()}-${String(first.getMonth()+1).padStart(2,'0')}-01`;}
+ return `${first.getFullYear()}-${String(first.getMonth()+1).padStart(2,'0')}-01`;
+}
+function ledgerFilteredTransactions(){
+ const range=ui.ledgerRange||'month',start=ledgerRangeStart(range);
+ return state.ledgerTransactions.filter(tx=>(tx.date||'')>=start&&(ui.ledgerTypeFilter==='all'||tx.type===ui.ledgerTypeFilter)).sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.createdAt||'').localeCompare(a.createdAt||''));
+}
+function ledgerCategoryColor(category,index=0){
+ const palette=['#d89b65','#6e9bb5','#b78ab8','#82a58a','#d47f79','#8d91c7','#c6aa61','#9ba69f','#5b9b78','#78a9a0'];
+ return /^#[0-9a-f]{6}$/i.test(String(category?.color||''))?category.color:palette[index%palette.length];
+}
+function renderLedger(){
+ const rows=ledgerFilteredTransactions();
+ const manageOpen=Boolean(ui.ledgerManageOpen);
+ const expenses=rows.filter(tx=>tx.type==='expense');const incomes=rows.filter(tx=>tx.type==='income');
+ const expenseCents=expenses.reduce((sum,tx)=>sum+tx.amountCents,0);const incomeCents=incomes.reduce((sum,tx)=>sum+tx.amountCents,0);
+ const rangeLabel=({month:'本月',quarter:'近三个月',all:'全部时间'})[ui.ledgerRange||'month'];
+ const typeChips=[['all','全部'],['expense','支出'],['income','收入']];
+ const categoryMap=new Map();expenses.forEach(tx=>{const key=tx.categoryId||tx.categoryName;const current=categoryMap.get(key)||{id:tx.categoryId,name:tx.categoryName,total:0,count:0};current.total+=tx.amountCents;current.count++;categoryMap.set(key,current);});
+ const categories=Array.from(categoryMap.values()).sort((a,b)=>b.total-a.total);
+ const colors=categories.map((entry,index)=>ledgerCategoryColor(state.ledgerCategories.find(c=>c.id===entry.id),index));
+ let running=0;const gradientStops=categories.map((entry,index)=>{const start=running/Math.max(1,expenseCents)*100;running+=entry.total;const end=running/Math.max(1,expenseCents)*100;return `${colors[index]} ${start.toFixed(2)}% ${end.toFixed(2)}%`;});
+ const donutStyle=gradientStops.length?`background:conic-gradient(${gradientStops.join(',')})`:'';
+ const categoryRows=categories.map((entry,index)=>`<div class="ledger-bar-row"><div class="ledger-bar-label"><span class="ledger-dot" style="background:${colors[index]}"></span><span>${esc(entry.name)}</span><strong>${ledgerMoney(entry.total)}</strong></div><div class="ledger-bar-track"><span style="width:${(entry.total/Math.max(1,expenseCents)*100).toFixed(2)}%;background:${colors[index]}"></span></div><small>${(entry.total/Math.max(1,expenseCents)*100).toFixed(1)}% · ${entry.count} 笔</small></div>`).join('');
+ const peopleTotals=new Map();expenses.forEach(tx=>{const key=tx.personId||tx.personName;const current=peopleTotals.get(key)||{name:tx.personName,total:0,count:0};current.total+=tx.amountCents;current.count++;peopleTotals.set(key,current);});
+ const peopleRows=Array.from(peopleTotals.values()).sort((a,b)=>b.total-a.total);
+ const maxPerson=Math.max(1,...peopleRows.map(person=>person.total));
+ const peopleHtml=peopleRows.map(person=>`<div class="ledger-person-stat"><div><strong>${esc(person.name)}</strong><span>${person.count} 笔</span><b>${ledgerMoney(person.total)}</b></div><div class="ledger-bar-track"><span style="width:${(person.total/maxPerson*100).toFixed(2)}%"></span></div></div>`).join('')||'<div class="ledger-muted-empty">添加记账人并记录支出后，这里会展示每个人的开支。</div>';
+ const now=new Date();const monthSeries=[];for(let offset=5;offset>=0;offset--){const d=new Date(now.getFullYear(),now.getMonth()-offset,1);const key=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;const total=state.ledgerTransactions.filter(tx=>tx.type==='expense'&&(tx.date||'').startsWith(key)).reduce((sum,tx)=>sum+tx.amountCents,0);monthSeries.push({key,label:`${d.getMonth()+1}月`,total});}
+ const maxMonth=Math.max(1,...monthSeries.map(m=>m.total));
+ const hasMonthlyExpense=monthSeries.some(month=>month.total>0);
+ const monthlyHtml=hasMonthlyExpense?monthSeries.map(month=>`<div class="ledger-month-col"><strong>${month.total?ledgerMoney(month.total):'—'}</strong><div class="ledger-month-bar-wrap"><span style="height:${month.total?Math.max(4,month.total/maxMonth*100):0}%"></span></div><small>${month.label}</small></div>`).join(''):'<div class="ledger-month-empty">近六个月暂无支出记录</div>';
+ const peopleOptions=state.ledgerPeople.map(person=>`<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('');
+ const itemList=state.ledgerItems.map(item=>`<div class="ledger-manage-row"><div><strong>${esc(item.name)}</strong><small>${item.type==='income'?'收入':'支出'} · ${esc(item.categoryName||state.ledgerCategories.find(c=>c.id===item.categoryId)?.name||'未分类')}</small></div><button class="icon-btn" data-action="edit-ledger-item" data-id="${esc(item.id)}" aria-label="编辑事项">${icon('note',13)}</button><button class="icon-btn" data-action="delete-ledger-item" data-id="${esc(item.id)}" aria-label="删除事项">${icon('trash',13)}</button></div>`).join('');
+ const peopleList=state.ledgerPeople.map(person=>`<div class="ledger-manage-row"><div><strong>${esc(person.name)}</strong><small>${state.ledgerTransactions.filter(tx=>tx.personId===person.id).length} 笔记账</small></div><button class="icon-btn" data-action="edit-ledger-person" data-id="${esc(person.id)}" aria-label="编辑记账人">${icon('note',13)}</button><button class="icon-btn" data-action="delete-ledger-person" data-id="${esc(person.id)}" aria-label="删除记账人">${icon('trash',13)}</button></div>`).join('');
+ const categoryList=state.ledgerCategories.map(category=>`<div class="ledger-manage-row"><div><strong><span class="ledger-dot" style="background:${ledgerCategoryColor(category)}"></span>${esc(category.name)}</strong><small>${category.type==='income'?'收入分类':'支出分类'}${category.builtin?' · 默认':''}</small></div>${category.builtin?'<span class="ledger-default-tag">默认</span>':`<button class="icon-btn" data-action="edit-ledger-category" data-id="${esc(category.id)}" aria-label="编辑分类">${icon('note',13)}</button><button class="icon-btn" data-action="delete-ledger-category" data-id="${esc(category.id)}" aria-label="删除分类">${icon('trash',13)}</button>`}</div>`).join('');
+ return `${pageHead('记账','记录每一笔收入与支出，按记账人、事项和类别查看资金流向。',`<button class="btn" data-action="new-ledger-income">＋ 记收入</button><button class="btn primary" data-action="new-ledger-expense">${icon('plus',14)} 记支出</button>`)}
+ <div class="ledger-toolbar"><div class="ledger-filter-group"><div class="filter-row">${[['month','本月'],['quarter','近三个月'],['all','全部时间']].map(([value,label])=>`<button class="filter-chip ${(ui.ledgerRange||'month')===value?'active':''}" data-action="ledger-range" data-range="${value}">${label}</button>`).join('')}</div><div class="filter-row">${typeChips.map(([value,label])=>`<button class="filter-chip ${(ui.ledgerTypeFilter||'all')===value?'active':''}" data-action="ledger-type-filter" data-type="${value}">${label}</button>`).join('')}</div></div></div>
+ <section class="grid stats ledger-stats"><article class="stat-card"><div class="stat-head">${rangeLabel}支出<span class="stat-icon">${icon('chart',16)}</span></div><div class="stat-value">${ledgerMoney(expenseCents)}</div><div class="stat-foot">${expenses.length} 笔支出</div></article><article class="stat-card"><div class="stat-head">${rangeLabel}收入<span class="stat-icon">${icon('signal',16)}</span></div><div class="stat-value">${ledgerMoney(incomeCents)}</div><div class="stat-foot">${incomes.length} 笔收入</div></article><article class="stat-card"><div class="stat-head">收支结余<span class="stat-icon">${icon('layers',16)}</span></div><div class="stat-value ${incomeCents-expenseCents<0?'ledger-negative':''}">${ledgerMoney(incomeCents-expenseCents)}</div><div class="stat-foot">收入减去支出</div></article><article class="stat-card"><div class="stat-head">记账笔数<span class="stat-icon">${icon('note',16)}</span></div><div class="stat-value">${rows.length}</div><div class="stat-foot">${state.ledgerPeople.length} 位记账人 · ${state.ledgerItems.length} 个自定义事项</div></article></section>
+ <div class="ledger-chart-grid ledger-dashboard-grid">
+  <div class="ledger-column ledger-column-main">
+   <section class="panel ledger-category-panel"><div class="panel-head"><div><div class="panel-title">支出类别分布</div><div class="panel-sub">${rangeLabel}各类支出占比</div></div></div>${categories.length?`<div class="ledger-donut-layout"><div class="ledger-donut" style="${donutStyle}" role="img" aria-label="支出类别分布"><div><strong>${ledgerMoney(expenseCents)}</strong><small>总支出</small></div></div><div class="ledger-legend">${categories.map((entry,index)=>`<div><span><i style="background:${colors[index]}"></i>${esc(entry.name)}</span><strong>${(entry.total/Math.max(1,expenseCents)*100).toFixed(1)}%</strong></div>`).join('')}</div></div><div class="ledger-category-bars">${categoryRows}</div>`:'<div class="ledger-empty-chart"><strong>还没有支出数据</strong><p>记下第一笔支出后，这里会自动生成类别分布。</p></div>'}</section>
+   <section class="panel ledger-transactions-panel"><div class="panel-head"><div><div class="panel-title">记账明细</div><div class="panel-sub">${rangeLabel} · ${rows.length} 条记录</div></div></div><div class="ledger-table-wrap">${rows.length?`<table class="ledger-table"><thead><tr><th>日期 / 事项</th><th>记账人</th><th>类别</th><th>金额</th><th>操作</th></tr></thead><tbody>${rows.slice(0,150).map(tx=>`<tr><td><strong>${esc(tx.itemName)}</strong><small>${esc(tx.date)}${tx.note?` · ${esc(tx.note)}`:''}</small></td><td>${esc(tx.personName)}</td><td><span class="ledger-category-pill">${esc(tx.categoryName)}</span></td><td class="ledger-amount ${tx.type==='income'?'income':'expense'}">${tx.type==='income'?'+':'−'}${ledgerMoney(tx.amountCents)}</td><td><div class="ledger-row-actions"><button class="icon-btn" data-action="edit-ledger-entry" data-id="${esc(tx.id)}" aria-label="编辑记账">${icon('note',13)}</button><button class="icon-btn" data-action="delete-ledger-entry" data-id="${esc(tx.id)}" aria-label="删除记账">${icon('trash',13)}</button></div></td></tr>`).join('')}</tbody></table>`:'<div class="ledger-empty-chart ledger-empty-rows"><strong>暂无记账明细</strong><p>点击右上角“记支出”或“记收入”添加第一笔记录。</p></div>'}</div></section>
+  </div>
+  <div class="ledger-column ledger-column-side">
+   <section class="panel ledger-insights-panel"><div class="panel-head"><div><div class="panel-title">记账人支出</div><div class="panel-sub">按记账人汇总，${rangeLabel}</div></div><button class="text-link" data-action="new-ledger-person">＋ 添加</button></div><div class="ledger-people-stats">${peopleHtml}</div><div class="ledger-divider"></div><div class="panel-head ledger-trend-head"><div><div class="panel-title">近六个月支出趋势</div><div class="panel-sub">按记账日期汇总，不受当前筛选时间影响</div></div></div><div class="ledger-month-chart ${hasMonthlyExpense?'':'is-empty'}">${monthlyHtml}</div></section>
+   <details class="panel ledger-manage-accordion" ${manageOpen?'open':''}><summary><span><strong>自定义管理</strong><small>记账人、事项与收支类别</small></span><span class="ledger-manage-count">${state.ledgerPeople.length} 人 · ${state.ledgerItems.length} 事项 · ${state.ledgerCategories.length} 类</span></summary><div class="ledger-manage-content"><div class="ledger-manage-section"><div class="ledger-manage-head"><strong>记账人</strong><button class="text-link" data-action="new-ledger-person">添加</button></div>${peopleList||'<p class="ledger-manage-empty">尚未添加记账人。</p>'}</div><div class="ledger-manage-section"><div class="ledger-manage-head"><strong>记账事项</strong><button class="text-link" data-action="new-ledger-item">添加</button></div>${itemList||'<p class="ledger-manage-empty">例如：早餐、地铁、房租、工资。</p>'}</div><div class="ledger-manage-section"><div class="ledger-manage-head"><strong>收支类别</strong><button class="text-link" data-action="new-ledger-category">添加</button></div>${categoryList||'<p class="ledger-manage-empty">暂无分类。</p>'}</div></div></details>
+  </div>
+ </div>`;
 }
 function renderResources(){
  const baseCategories=['官方文档','工作工具','资料与教程','自定义'];
@@ -924,7 +1008,7 @@ function renderKnowledge(){
  ].join('');
  const visibleGroups=selected?[[selected,groups.get(selected)||[]]]:[...groups.entries()];
  const groupMarkup=visibleGroups.map(([category,items])=>`<section class="knowledge-category-section"><div class="knowledge-category-heading"><div><span class="knowledge-category-kicker">KNOWLEDGE CATEGORY</span><h2>${esc(category)}</h2></div><span class="knowledge-category-count">${items.length} 张卡片</span></div><div class="knowledge-grid">${items.map(renderKnowledgeNoteCard).join('')}</div></section>`).join('');
- const content=notes.length?groupMarkup:`<div class="knowledge-empty empty"><strong>你的知识库还是空白</strong>从一次驱动调试、一段代码或一个难点解释开始。</div>`;
+ const content=notes.length?groupMarkup:`<div class="knowledge-empty empty knowledge-empty-action"><div><strong>知识库还没有内容</strong><span>把项目复盘、方法经验或有用的代码片段沉淀在这里。</span></div><button class="btn primary" data-action="open-modal" data-modal="note">${icon('plus',14)} 写第一张卡片</button></div>`;
  return `${pageHead('我的知识库','按分类整理和筛选你的知识卡片；点击卡片可放大阅读，标题、分类和正文均可编辑。',button('＋ 写一条笔记','open-modal','primary','data-modal="note"'))}
  <section class="knowledge-browser" aria-label="知识卡片分类筛选">
   <div class="knowledge-browser-summary">
@@ -937,7 +1021,7 @@ function renderKnowledge(){
   <div class="knowledge-results-meta"><span>当前显示 <strong>${visibleCount}</strong> / ${notes.length} 张</span><span>${selected?`当前分类：${esc(selected)}`:'按分类分组 · 最新创建优先'}</span></div>
  </section>
  ${content}
- <button class="knowledge-add-card" data-action="open-modal" data-modal="note"><span class="knowledge-add-icon">${icon('plus',20)}</span><span><strong>追加你自己的内容</strong><small>加入项目复盘、面试题、代码片段或日后想继续研究的问题。</small></span><span class="knowledge-add-action">新建知识卡片 ${icon('arrow',13)}</span></button>`;
+ ${notes.length?`<button class="knowledge-add-card" data-action="open-modal" data-modal="note"><span class="knowledge-add-icon">${icon('plus',20)}</span><span><strong>追加你自己的内容</strong><small>加入项目复盘、面试题、代码片段或日后想继续研究的问题。</small></span><span class="knowledge-add-action">新建知识卡片 ${icon('arrow',13)}</span></button>`:''}`;
 }
 let usageMonitorTimer = null;
 let usageMonitorBusy = false;
@@ -1068,10 +1152,10 @@ function renderSettings(){
   cloudActions+=`<div class="sync-account-row"><div><span class="sync-account-label">当前账号</span><strong>${esc(ss.user.email||'已登录账号')}</strong><small>用户 ID：${esc(ss.user.id)}</small></div><button class="btn" data-action="sync-sign-out">退出登录</button></div>`;
  }else if(ss.configured)cloudActions=`<form class="sync-auth-form" data-form="cloud-auth"><div class="field-row"><div class="field"><label for="sync-email">邮箱地址</label><input id="sync-email" name="email" type="email" autocomplete="username" required placeholder="you@example.com" /></div><div class="field"><label for="sync-password">密码（至少 8 位）</label><input id="sync-password" name="password" type="password" autocomplete="current-password" minlength="8" required placeholder="输入账号密码" /></div></div><div class="sync-auth-actions"><button class="btn primary" type="submit" name="intent" value="signin">${icon('check',14)} 登录并同步</button><button class="btn" type="submit" name="intent" value="signup">创建账号</button><button class="btn soft" type="button" data-action="sync-reset-password">忘记密码</button></div></form><p class="sync-help">若新账号启用了邮箱验证，请先完成邮件验证，再返回这里登录。</p>`;
  else cloudActions=`<div class="sync-action-block"><p>填写 Supabase 项目的 Project URL 和 publishable key（旧版 anon key 也可以），然后注册或登录。新项目需先初始化工作区数据表与 RLS 安全策略。</p><ol class="sync-steps"><li>从 Project Connect / API Keys 页面复制 URL 和 publishable key。</li><li>配置 Authentication 允许的站点地址与登录方式。</li><li>保存连接配置后，创建账号或登录。</li></ol></div>`;
- return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
+ return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、记账、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length+state.ledgerTransactions.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>可随时导出 JSON 备份；启用云同步后，也会保存到账号云端工作区。</p><div class="setting-actions"><button class="btn primary" data-action="export-data">${icon('download',15)} 导出工作区 JSON</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入备份 JSON</label><input id="import-file" type="file" accept="application/json,.json" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>导入数据会替换当前本机工作区。云端与本机同时修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
- <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}<details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <section class="setting-card" style="margin-top:17px"><h3>发布说明 · V21.0.6</h3><p class="sub">当前运行版本：<strong>V21.0.6</strong>（免费版 Supabase 单文件上传限制 50 MB）</p><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:15px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></section>`;
+ <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、记账数据、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}<details class="settings-advanced"><summary><span>容量监控与附件维护</span><small>项目用量 · 孤儿文件清理</small></summary><div class="settings-advanced-body">${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}</div></details><details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
+ <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.0.8</strong><small>当前版本：界面布局优化</small></span></summary><div class="release-notes-body"><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1098,8 +1182,32 @@ function renderResourceDetailModal(){
  return `<div class="modal-backdrop"><section class="modal resource-detail-modal" role="dialog" aria-modal="true" aria-label="资源详情"><div class="modal-head"><div><span class="eyebrow">RESOURCE LIBRARY</span><h2>${esc(resource.title||'未命名资源')}</h2><p>查看收藏信息、链接和使用说明。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button></div><div class="resource-detail-meta"><span class="pill">${esc(resource.category||'自定义')}</span><span class="resource-detail-tag">${esc(resource.tag||'MY RESOURCE')}</span>${created}</div><section class="resource-detail-section"><h3>资源说明</h3><div class="resource-detail-description">${esc(resource.desc||'尚未添加说明。可以编辑资源，补充使用场景、重点章节或注意事项。')}</div></section><section class="resource-detail-section"><h3>资源链接</h3>${validUrl!=='#'?`<a class="resource-detail-url" href="${esc(validUrl)}" target="_blank" rel="noopener noreferrer"><span>${esc(resource.url||validUrl)}</span>${icon('external',14)}</a>`:`<div class="resource-detail-description">当前资源没有有效的 HTTP/HTTPS 链接。请编辑资源并补充有效地址。</div>`}</section><div class="modal-actions resource-detail-actions"><button class="btn danger" data-action="delete-item" data-type="resource" data-id="${esc(resource.id)}">${icon('trash',14)} 删除资源</button><div><button class="btn" data-action="close-modal">关闭</button><button class="btn primary" data-action="edit-resource" data-id="${esc(resource.id)}">${icon('note',14)} 编辑资源</button></div></div></section></div>`;
 }
 function renderKnowledgeDetailModal(){const n=state.notes.find(x=>x.id===ui.noteId);if(!n){ui.modal=null;return '';}if(ui.noteMode==='edit')return `<div class="modal-backdrop"><section class="modal knowledge-detail-modal knowledge-editor-modal" role="dialog" aria-modal="true" aria-label="编辑知识卡片"><div class="modal-head"><div><h2>编辑知识卡片</h2><p>可调整字体、字号、标题等级和段落对齐；保存后格式会随卡片一起保留。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button></div><form data-form="note-edit" data-id="${esc(n.id)}"><div class="field"><label>标题 *</label><input name="title" required maxlength="160" value="${esc(n.title||'')}" /></div><div class="field"><label>分类 / 标签</label><input name="category" maxlength="80" value="${esc(n.category||'')}" placeholder="例如：排错经验、代码模式、项目复盘" /></div><div class="field"><label>正文与格式</label>${renderRichNoteEditor(n.content||'')}</div><div class="modal-actions"><button type="button" class="btn" data-action="view-note">返回阅读</button><button class="btn primary" type="submit">${icon('check',15)} 保存修改</button></div></form></section></div>`;const width=knowledgeDetailWidth;return `<div class="modal-backdrop"><section class="modal knowledge-detail-modal" style="--knowledge-detail-width:${width}px" role="dialog" aria-modal="true" aria-label="知识卡片详情"><div class="modal-head knowledge-detail-modal-head"><div class="knowledge-detail-heading"><span class="note-label">${esc(n.category||'MY NOTE')}</span><h2 title="${esc(n.title||'未命名知识卡片')}">${esc(n.title||'未命名知识卡片')}</h2><p>创建于 ${displayDate((n.createdAt||'').slice(0,10),{year:'numeric',month:'long',day:'numeric'})}</p></div><button class="modal-close knowledge-detail-close" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button></div><div class="knowledge-detail-body">${renderKnowledgeBody(n.content||'暂无内容')}</div><div class="modal-actions knowledge-detail-modal-footer"><div class="knowledge-detail-footer-delete"><button class="btn danger" data-action="delete-item" data-type="note" data-id="${esc(n.id)}">${icon('trash',14)} 删除卡片</button></div><div class="knowledge-width-footer-control" aria-label="知识卡片阅读宽度控制"><label for="knowledge-width-range">阅读宽度</label><input id="knowledge-width-range" type="range" min="${KNOWLEDGE_DETAIL_WIDTH_MIN}" max="${KNOWLEDGE_DETAIL_WIDTH_MAX}" step="1" value="${width}" style="--knowledge-width-progress:${((width-KNOWLEDGE_DETAIL_WIDTH_MIN)/(KNOWLEDGE_DETAIL_WIDTH_MAX-KNOWLEDGE_DETAIL_WIDTH_MIN))*100}%" data-knowledge-width data-avoid-modal-autofocus aria-label="调整知识卡片阅读宽度" aria-valuetext="${width} 像素" /><output id="knowledge-width-value">${width} px</output><button class="knowledge-width-reset-link" type="button" data-action="reset-knowledge-width" aria-label="恢复默认宽度" title="恢复默认宽度">默认</button></div><div class="knowledge-detail-footer-actions"><button class="btn" data-action="close-modal">关闭</button><button class="btn primary" data-action="edit-note" data-id="${esc(n.id)}">${icon('note',14)} 编辑内容</button></div></div></section></div>`;}
+function renderLedgerModal(type){
+ const tx=type==='ledger-entry'&&ui.ledgerTransactionId?state.ledgerTransactions.find(item=>item.id===ui.ledgerTransactionId):null;
+ const person=type==='ledger-person'&&ui.ledgerPersonId?state.ledgerPeople.find(item=>item.id===ui.ledgerPersonId):null;
+ const item=type==='ledger-item'&&ui.ledgerItemId?state.ledgerItems.find(entry=>entry.id===ui.ledgerItemId):null;
+ const category=type==='ledger-category'&&ui.ledgerCategoryId?state.ledgerCategories.find(entry=>entry.id===ui.ledgerCategoryId):null;
+ const inputType=tx?.type||ui.ledgerType||'expense';
+ const categoryOptions=(selectedId='',kind=inputType)=>state.ledgerCategories.filter(entry=>entry.type===kind).map(entry=>`<option value="${esc(entry.id)}" ${entry.id===selectedId?'selected':''}>${esc(entry.name)}</option>`).join('');
+ const peopleOptions=state.ledgerPeople.map(entry=>`<option value="${esc(entry.id)}" ${entry.id===(tx?.personId||'')?'selected':''}>${esc(entry.name)}</option>`).join('');
+ if(type==='ledger-entry'){
+  const canSave=state.ledgerPeople.length>0;
+  return `<div class="modal-backdrop"><section class="modal ledger-modal" role="dialog" aria-modal="true" aria-label="${tx?'编辑记账':'新增记账'}"><div class="modal-head"><div><span class="eyebrow">PERSONAL FINANCE</span><h2>${tx?'编辑记账':inputType==='income'?'记录收入':'记录支出'}</h2><p>金额按人民币记账，保存后会参与类别和记账人统计。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button></div>
+  ${canSave?`<form data-form="ledger-entry" data-id="${esc(tx?.id||'')}"><div class="field-row"><div class="field"><label>收支类型 *</label><select name="type" data-ledger-entry-type><option value="expense" ${inputType==='expense'?'selected':''}>支出</option><option value="income" ${inputType==='income'?'selected':''}>收入</option></select></div><div class="field"><label>记账日期 *</label><input type="date" name="date" required value="${esc(tx?.date||todayStr())}" /></div></div><div class="field-row"><div class="field"><label>记账人 *</label><select name="personId" required><option value="">请选择记账人</option>${peopleOptions}</select></div><div class="field"><label>金额（人民币） *</label><input name="amount" type="number" min="0.01" max="10000000000" step="0.01" required value="${tx?(tx.amountCents/100).toFixed(2):''}" placeholder="0.00" /></div></div><div class="field"><label>记账事项 *</label><input name="itemName" data-ledger-item-name list="ledger-item-suggestions" maxlength="120" required value="${esc(tx?.itemName||'')}" placeholder="例如：早餐、地铁、房租、工资" /><datalist id="ledger-item-suggestions">${state.ledgerItems.filter(entry=>entry.type===inputType).map(entry=>`<option value="${esc(entry.name)}"></option>`).join('')}</datalist></div><div class="field"><label>所属类别 *</label><select name="categoryId" data-ledger-category-select required>${categoryOptions(tx?.categoryId||'',inputType)}</select></div><div class="field"><label>备注</label><textarea name="note" maxlength="2000" placeholder="可填写商户、用途或其他说明">${esc(tx?.note||'')}</textarea></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit">${icon('check',15)} ${tx?'保存修改':'保存记账'}</button></div></form>`:`<div class="ledger-empty-chart"><strong>请先创建一位记账人</strong><p>记账记录必须关联到记账人，方便后续按人统计。</p><button class="btn primary" data-action="new-ledger-person">＋ 创建记账人</button></div>`}</section></div>`;
+ }
+ if(type==='ledger-person')return `<div class="modal-backdrop"><section class="modal ledger-modal" role="dialog" aria-modal="true" aria-label="${person?'编辑':'新增'}记账人"><div class="modal-head"><div><h2>${person?'编辑记账人':'新增记账人'}</h2><p>例如：我、配偶、孩子或家庭成员。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button></div><form data-form="ledger-person" data-id="${esc(person?.id||'')}"><div class="field"><label>记账人名称 *</label><input name="name" required maxlength="80" value="${esc(person?.name||'')}" placeholder="输入名称" /></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit">保存</button></div></form></section></div>`;
+ if(type==='ledger-item'){
+  const kind=item?.type||ui.ledgerType||'expense';
+  return `<div class="modal-backdrop"><section class="modal ledger-modal" role="dialog" aria-modal="true" aria-label="${item?'编辑':'新增'}记账事项"><div class="modal-head"><div><h2>${item?'编辑记账事项':'新增记账事项'}</h2><p>将常用事项保存为选项，录入时可快速选择。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button></div><form data-form="ledger-item" data-id="${esc(item?.id||'')}"><div class="field"><label>事项名称 *</label><input name="name" required maxlength="100" value="${esc(item?.name||'')}" placeholder="例如：早餐、公交、房租、工资" /></div><div class="field-row"><div class="field"><label>收支类型 *</label><select name="type" data-ledger-item-type><option value="expense" ${kind==='expense'?'selected':''}>支出</option><option value="income" ${kind==='income'?'selected':''}>收入</option></select></div><div class="field"><label>默认分类 *</label><select name="categoryId" data-ledger-category-select required>${categoryOptions(item?.categoryId||'',kind)}</select></div></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit">保存事项</button></div></form></section></div>`;
+ }
+ if(type==='ledger-category'){
+  const kind=category?.type||ui.ledgerType||'expense';
+  return `<div class="modal-backdrop"><section class="modal ledger-modal" role="dialog" aria-modal="true" aria-label="${category?'编辑':'新增'}收支类别"><div class="modal-head"><div><h2>${category?'编辑收支类别':'新增收支类别'}</h2><p>类别用于统计图表和每笔记账的归类。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button></div><form data-form="ledger-category" data-id="${esc(category?.id||'')}"><div class="field"><label>类别名称 *</label><input name="name" required maxlength="80" value="${esc(category?.name||'')}" placeholder="例如：宠物、旅行、保险" /></div><div class="field-row"><div class="field"><label>收支类型 *</label><select name="type"><option value="expense" ${kind==='expense'?'selected':''}>支出</option><option value="income" ${kind==='income'?'selected':''}>收入</option></select></div><div class="field"><label>图表颜色</label><input name="color" type="color" value="${esc(category?.color||'#82a58a')}" /></div></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit">保存分类</button></div></form></section></div>`;
+ }
+ return '';
+}
 function renderModal(){
- const type=ui.modal;if(type==='record')return renderRecordModal();if(type==='resource-detail')return renderResourceDetailModal();if(type==='knowledge-detail')return renderKnowledgeDetailModal();
+ const type=ui.modal;if(type==='record')return renderRecordModal();if(type==='resource-detail')return renderResourceDetailModal();if(type==='knowledge-detail')return renderKnowledgeDetailModal();if(['ledger-entry','ledger-person','ledger-item','ledger-category'].includes(type))return renderLedgerModal(type);
  const modalHead=({'record-create':['新增日常记录','选择所属领域，记下进展、收获或下一步。'],resource:['添加资源收藏','保存常用文档、文章、工具或项目链接。'],note:['新建知识卡片','写下经验、方法、想法或可复用的知识。']})[type];if(!modalHead)return '';
  let form='';
  if(type==='record-create')form=`<form data-form="record"><div class="field"><label>记录标题 *</label><input name="title" required maxlength="120" placeholder="例如：梳理本周项目计划" /></div><div class="field-row"><div class="field"><label>所属领域</label><select name="domain">${['工作','学习','生活'].map(d=>`<option ${((ui.recordDraftDomain||'学习')===d)?'selected':''}>${d}</option>`).join('')}</select></div><div class="field"><label>日期</label><input type="date" name="date" value="${esc(ui.recordDraftDate||ui.recordSelectedDate||todayStr())}" required /></div></div><div class="field-row"><div class="field"><label>用时（分钟，可选）</label><input type="number" name="minutes" min="0" max="1440" value="0" /></div><div class="field"><label>分类 / 标签</label><input name="category" maxlength="60" placeholder="如：项目推进 / 会议沟通" /></div></div><div class="field"><label>记录内容</label><textarea name="content" placeholder="记下进展、收获、感受或遇到的问题。"></textarea></div><div class="field"><label>下一步 / 待办</label><textarea name="next" style="min-height:78px" placeholder="下一步准备做什么？"></textarea></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit">${icon('check',15)} 保存记录</button></div></form>`;
@@ -1400,7 +1508,7 @@ function showToast(message){
   setTimeout(()=>node.remove(),180);
  },2600);
 }
-function navigate(page){if(!['dashboard','records','resources','knowledge','settings','search'].includes(page))page='dashboard';ui.page=page;ui.modal=null;renderApp();window.scrollTo({top:0,behavior:'smooth'});}
+function navigate(page){if(!['dashboard','records','ledger','resources','knowledge','settings','search'].includes(page))page='dashboard';ui.page=page;ui.modal=null;renderApp();window.scrollTo({top:0,behavior:'smooth'});}
 function openRecord(id){if(!state.records.some(r=>r.id===id))return;ui.recordId=id;ui.recordModalMode='view';ui.modal='record';renderApp();}
 function collectWorkspaceStorageMediaReferences(value,result=new Set()){
  if(typeof value==='string'){
@@ -1426,7 +1534,7 @@ function removeItem(type,id){
  renderApp();renderUndoToasts();
 }
 function downloadText(text,filename,mime='text/plain;charset=utf-8'){const blob=new Blob([text],{type:mime});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-function exportData(){if(workspaceRecovery.active){showToast('当前数据尚未恢复；请使用恢复页面中的“下载原始本地数据”。');return;}const payload={app:'zhixing-workspace',version:4,exportedAt:new Date().toISOString(),state:state};downloadText(JSON.stringify(payload,null,2),`zhixing-workspace-backup-${todayStr()}.json`,'application/json;charset=utf-8');showToast('备份文件已生成，请保存到安全位置。');}
+function exportData(){if(workspaceRecovery.active){showToast('当前数据尚未恢复；请使用恢复页面中的“下载原始本地数据”。');return;}const payload={app:'zhixing-workspace',version:5,exportedAt:new Date().toISOString(),state:state};downloadText(JSON.stringify(payload,null,2),`zhixing-workspace-backup-${todayStr()}.json`,'application/json;charset=utf-8');showToast('备份文件已生成，请保存到安全位置。');}
 function importData(text){try{
  if(typeof text!=='string')throw new Error('备份文件格式不正确。');
  const parsed=JSON.parse(text);
@@ -1706,6 +1814,7 @@ document.addEventListener('click',function(e){
  const undo=e.target.closest('[data-action="undo-delete"]');if(!undo)return;e.preventDefault();e.stopPropagation();undoLastDelete(undo.dataset.undoId||null);
 },true);
 document.addEventListener('click',function(e){if(e.target&&e.target.classList&&e.target.classList.contains('modal-backdrop')){e.preventDefault();e.stopPropagation();}},true);
+document.addEventListener('toggle',function(e){if(e.target&&e.target.matches&&e.target.matches('.ledger-manage-accordion'))ui.ledgerManageOpen=Boolean(e.target.open);},true);
 document.addEventListener('click',function(e){
  if(workspaceRecovery.active){
   const actionEl=e.target.closest('[data-action]');if(!actionEl)return;
@@ -1726,7 +1835,21 @@ document.addEventListener('click',function(e){
  if(a==='scan-storage'){scanStorageForCleanup();return;}
  if(a==='cleanup-storage'){cleanupStorageNow();return;}
  if(a&&a.startsWith('sync-')){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const calls={'sync-sign-out':()=>api.signOut(),'sync-upload-local':()=>api.uploadLocal(),'sync-restore-cloud':()=>api.restoreCloud(),'sync-force-upload':()=>api.forceUploadLocal(),'sync-conflict-remote':()=>api.resolveConflict('remote'),'sync-conflict-local':()=>api.resolveConflict('local'),'sync-now':()=>api.syncNow(),'sync-reconnect':()=>api.reinitialise(),'sync-reset-password':()=>api.resetPassword(document.getElementById('sync-email')?.value||'')};const call=calls[a];if(call)Promise.resolve().then(call).then(()=>{if(ui.page==='settings')renderApp();}).catch(err=>{if(ui.page==='settings')renderApp();showToast('云同步操作失败：'+(err.message||err));});return;}
- if(a==='close-modal'){ui.modal=null;ui.recordId=null;ui.resourceMode='view';renderApp();return;}
+ if(a==='close-modal'){ui.modal=null;ui.recordId=null;ui.resourceMode='view';ui.ledgerTransactionId=null;ui.ledgerPersonId=null;ui.ledgerItemId=null;ui.ledgerCategoryId=null;renderApp();return;}
+ if(a==='new-ledger-expense'||a==='new-ledger-income'){ui.ledgerType=a==='new-ledger-income'?'income':'expense';ui.ledgerTransactionId=null;ui.modal='ledger-entry';renderApp();return;}
+ if(a==='edit-ledger-entry'){ui.ledgerTransactionId=el.dataset.id;ui.ledgerType='expense';ui.modal='ledger-entry';renderApp();return;}
+ if(a==='new-ledger-person'){ui.ledgerPersonId=null;ui.modal='ledger-person';renderApp();return;}
+ if(a==='edit-ledger-person'){ui.ledgerPersonId=el.dataset.id;ui.modal='ledger-person';renderApp();return;}
+ if(a==='new-ledger-item'){ui.ledgerItemId=null;ui.ledgerType='expense';ui.modal='ledger-item';renderApp();return;}
+ if(a==='edit-ledger-item'){ui.ledgerItemId=el.dataset.id;ui.modal='ledger-item';renderApp();return;}
+ if(a==='new-ledger-category'){ui.ledgerCategoryId=null;ui.ledgerType='expense';ui.modal='ledger-category';renderApp();return;}
+ if(a==='edit-ledger-category'){ui.ledgerCategoryId=el.dataset.id;ui.modal='ledger-category';renderApp();return;}
+ if(a==='ledger-range'){ui.ledgerRange=el.dataset.range||'month';renderApp();return;}
+ if(a==='ledger-type-filter'){ui.ledgerTypeFilter=el.dataset.type||'all';renderApp();return;}
+ if(a==='delete-ledger-entry'){const tx=state.ledgerTransactions.find(item=>item.id===el.dataset.id);if(!tx)return;if(!confirm(`确定删除“${tx.itemName}”这笔${tx.type==='income'?'收入':'支出'}吗？`))return;const before=state.ledgerTransactions;state.ledgerTransactions=before.filter(item=>item.id!==tx.id);if(!save()){state.ledgerTransactions=before;return;}renderApp();showToast('记账记录已删除');return;}
+ if(a==='delete-ledger-person'){const person=state.ledgerPeople.find(item=>item.id===el.dataset.id);if(!person)return;if(state.ledgerTransactions.some(tx=>tx.personId===person.id)){showToast('该记账人已有历史记录，不能删除；可编辑名称或保留其历史归属。');return;}if(!confirm(`确定删除记账人“${person.name}”吗？`))return;const before=state.ledgerPeople;state.ledgerPeople=before.filter(item=>item.id!==person.id);if(!save()){state.ledgerPeople=before;return;}renderApp();showToast('记账人已删除');return;}
+ if(a==='delete-ledger-item'){const item=state.ledgerItems.find(entry=>entry.id===el.dataset.id);if(!item)return;if(!confirm(`确定删除事项模板“${item.name}”吗？已保存的历史记账不会受影响。`))return;const before=state.ledgerItems;state.ledgerItems=before.filter(entry=>entry.id!==item.id);if(!save()){state.ledgerItems=before;return;}renderApp();showToast('记账事项已删除');return;}
+ if(a==='delete-ledger-category'){const category=state.ledgerCategories.find(entry=>entry.id===el.dataset.id);if(!category)return;if(category.builtin){showToast('默认类别不能删除。');return;}if(state.ledgerTransactions.some(tx=>tx.categoryId===category.id)||state.ledgerItems.some(item=>item.categoryId===category.id)){showToast('该类别仍被记账记录或事项模板使用，不能删除。');return;}if(!confirm(`确定删除类别“${category.name}”吗？`))return;const before=state.ledgerCategories;state.ledgerCategories=before.filter(entry=>entry.id!==category.id);if(!save()){state.ledgerCategories=before;return;}renderApp();showToast('类别已删除');return;}
  if(a==='view-record'){const record=state.records.find(r=>r.id===el.dataset.id);if(record?.date){ui.recordSelectedDate=record.date;ui.recordMonth=record.date.slice(0,7);}openRecord(el.dataset.id);return;}
  if(a==='view-resource'){ui.resourceId=el.dataset.id;ui.resourceMode='view';ui.modal='resource-detail';renderApp();return;}
  if(a==='edit-resource'){ui.resourceId=el.dataset.id||ui.resourceId;ui.resourceMode='edit';ui.modal='resource-detail';renderApp();return;}
@@ -1743,7 +1866,7 @@ document.addEventListener('click',function(e){
  if(a==='resource-filter'){ui.resourceFilter=el.dataset.filter;renderApp();return;}
  if(a==='delete-item'){removeItem(el.dataset.type,el.dataset.id);return;}
  if(a==='export-data'){exportData();return;}
- if(a==='reset-data'){if(confirm('确定重置吗？当前工作区中的日常记录、知识卡片、资源收藏和个人偏好都会从此浏览器删除。请先导出备份。')){const previous=state;state=defaultState();if(!save()){state=previous;return;}ui={page:'dashboard',recordFilter:'全部',resourceFilter:'全部',knowledgeCategory:'',query:'',modal:null,recordId:null,recordModalMode:'view',recordDraftDomain:'学习',recordDraftDate:'',recordMonth:todayStr().slice(0,7),recordSelectedDate:todayStr()};renderApp();showToast('工作区已重置');}return;}
+ if(a==='reset-data'){if(confirm('确定重置吗？当前工作区中的日常记录、记账数据、知识卡片、资源收藏和个人偏好都会从此浏览器删除。请先导出备份。')){const previous=state;state=defaultState();if(!save()){state=previous;return;}ui={page:'dashboard',recordFilter:'全部',resourceFilter:'全部',knowledgeCategory:'',query:'',modal:null,recordId:null,recordModalMode:'view',recordDraftDomain:'学习',recordDraftDate:'',recordMonth:todayStr().slice(0,7),recordSelectedDate:todayStr()};renderApp();showToast('工作区已重置');}return;}
  if(a==='search-open'){const type=el.dataset.type,id=el.dataset.id;if(type==='note'){ui.noteId=id;ui.noteMode='view';ui.modal='knowledge-detail';renderApp();}else if(type==='resource'){ui.resourceId=id;ui.resourceMode='view';ui.modal='resource-detail';ui.resourceFilter='全部';renderApp();}else if(type==='record')openRecord(id);return;}
 });
 document.addEventListener('submit',function(e){
@@ -1756,6 +1879,48 @@ document.addEventListener('submit',function(e){
  if(type==='cloud-auth'){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const intent=e.submitter&&e.submitter.value==='signup'?'signup':'signin';api.signIn(val('email'),String(fd.get('password')||''),intent).then(()=>{renderApp();showToast(intent==='signup'?'注册流程已提交；如需邮箱验证请先查收邮件。':'登录请求已完成，正在检查云端数据。');}).catch(err=>{renderApp();showToast('账号操作失败：'+(err.message||err));});return;}
  if(type==='cloud-password-update'){const api=window.EmbeddedSync;if(!api){showToast('云同步模块尚未加载，请刷新页面后重试。');return;}const password=String(fd.get('password')||''),confirmPassword=String(fd.get('confirmPassword')||'');if(password!==confirmPassword){showToast('两次输入的新密码不一致。');return;}api.updatePassword(password).then(()=>{renderApp();showToast('密码已更新。');}).catch(err=>{renderApp();showToast('密码更新失败：'+(err.message||err));});return;}
  if(type==='settings'){const previous=state.profileName;state.profileName=val('profileName')||'朋友';if(!save()){state.profileName=previous;return;}renderApp();showToast('偏好已保存');return;}
+ if(type==='ledger-entry'){
+  const kind=val('type'),date=val('date'),person=state.ledgerPeople.find(entry=>entry.id===val('personId')),category=state.ledgerCategories.find(entry=>entry.id===val('categoryId'));
+  const itemName=val('itemName'),amount=Number(val('amount')),amountCents=Math.round(amount*100);
+  if(!['expense','income'].includes(kind)){showToast('请选择有效的收支类型。');return;}
+  if(!person){showToast('请先创建并选择记账人。');return;}
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)){showToast('请选择有效的记账日期。');return;}
+  if(!itemName){showToast('请填写记账事项。');return;}
+  if(!Number.isFinite(amount)||amount<=0||amountCents<1||amountCents>1000000000000){showToast('金额必须大于 0，且不能超过 100 亿元。');return;}
+  if(!category||category.type!==kind){showToast('请选择与收支类型相符的类别。');return;}
+  let catalogItem=state.ledgerItems.find(entry=>entry.type===kind&&entry.categoryId===category.id&&entry.name.trim().toLocaleLowerCase()===itemName.toLocaleLowerCase());
+  const previousItems=state.ledgerItems.map(entry=>({...entry}));
+  if(!catalogItem){catalogItem={id:uid('ledger-item'),name:itemName,type:kind,categoryId:category.id,categoryName:category.name,createdAt:new Date().toISOString()};state.ledgerItems.push(catalogItem);}
+  const id=form.dataset.id||'';const existing=id?state.ledgerTransactions.find(entry=>entry.id===id):null;
+  const now=new Date().toISOString();const next={id:existing?.id||uid('ledger-tx'),date,type:kind,amountCents,personId:person.id,personName:person.name,itemId:catalogItem.id,itemName,categoryId:category.id,categoryName:category.name,note:val('note'),...(existing?.createdAt?{createdAt:existing.createdAt}:{createdAt:now}),updatedAt:now};
+  if(existing){const previous={...existing};Object.assign(existing,next);if(!save()){Object.assign(existing,previous);state.ledgerItems=previousItems;return;}}
+  else{state.ledgerTransactions.push(next);if(!save()){state.ledgerTransactions.pop();state.ledgerItems=previousItems;return;}}
+  ui.modal=null;ui.ledgerTransactionId=null;ui.page='ledger';ui.ledgerTypeFilter='all';renderApp();showToast(existing?'记账记录已更新':'记账记录已保存');return;
+ }
+ if(type==='ledger-person'){
+  const name=val('name');if(!name){showToast('请填写记账人名称。');return;}
+  const id=form.dataset.id||'';if(state.ledgerPeople.some(person=>person.id!==id&&person.name.trim().toLocaleLowerCase()===name.toLocaleLowerCase())){showToast('该记账人已存在。');return;}
+  const existing=id?state.ledgerPeople.find(person=>person.id===id):null;const before=state.ledgerPeople.map(person=>({...person}));const next=existing?{...existing,name}:{id:uid('ledger-person'),name,createdAt:new Date().toISOString()};
+  if(existing)Object.assign(existing,next);else state.ledgerPeople.push(next);
+  if(!save()){state.ledgerPeople=before;return;}ui.modal=null;renderApp();showToast(existing?'记账人已更新':'记账人已创建');return;
+ }
+ if(type==='ledger-item'){
+  const name=val('name'),kind=val('type'),category=state.ledgerCategories.find(entry=>entry.id===val('categoryId'));
+  if(!name){showToast('请填写事项名称。');return;}if(!category||category.type!==kind){showToast('请选择与收支类型相符的默认类别。');return;}
+  const id=form.dataset.id||'';if(state.ledgerItems.some(entry=>entry.id!==id&&entry.type===kind&&entry.name.trim().toLocaleLowerCase()===name.toLocaleLowerCase())){showToast('相同收支类型下已存在同名事项。');return;}
+  const existing=id?state.ledgerItems.find(entry=>entry.id===id):null;const before=state.ledgerItems.map(entry=>({...entry}));const next=existing?{...existing,name,type:kind,categoryId:category.id,categoryName:category.name}:{id:uid('ledger-item'),name,type:kind,categoryId:category.id,categoryName:category.name,createdAt:new Date().toISOString()};
+  if(existing)Object.assign(existing,next);else state.ledgerItems.push(next);
+  if(!save()){state.ledgerItems=before;return;}ui.modal=null;renderApp();showToast(existing?'记账事项已更新':'记账事项已添加');return;
+ }
+ if(type==='ledger-category'){
+  const name=val('name'),kind=val('type'),color=val('color')||'#82a58a';if(!name){showToast('请填写类别名称。');return;}
+  const id=form.dataset.id||'';if(state.ledgerCategories.some(entry=>entry.id!==id&&entry.type===kind&&entry.name.trim().toLocaleLowerCase()===name.toLocaleLowerCase())){showToast('该收支类别已存在。');return;}
+  const existing=id?state.ledgerCategories.find(entry=>entry.id===id):null;
+  if(existing&&existing.type!==kind&&(state.ledgerTransactions.some(tx=>tx.categoryId===id)||state.ledgerItems.some(entry=>entry.categoryId===id))){showToast('该类别已有事项或历史记账，不能更改收支类型。');return;}
+  const before=state.ledgerCategories.map(entry=>({...entry}));const next=existing?{...existing,name,type:kind,color}:{id:uid('ledger-category'),name,type:kind,color};
+  if(existing)Object.assign(existing,next);else state.ledgerCategories.push(next);
+  if(!save()){state.ledgerCategories=before;return;}ui.modal=null;renderApp();showToast(existing?'收支类别已更新':'收支类别已添加');return;
+ }
  if(type==='record-edit'){
   const record=state.records.find(item=>item.id===form.dataset.id);if(!record){showToast('找不到这条记录，请刷新后重试');return;}const title=val('title');if(!title){showToast('请填写记录标题');return;}
   const previous={...record};Object.assign(record,{title,domain:['工作','学习','生活'].includes(val('domain'))?val('domain'):'学习',date:val('date')||todayStr(),minutes:Math.max(0,Math.min(1440,Number(val('minutes'))||0)),category:val('category'),content:val('content'),next:val('next'),updatedAt:new Date().toISOString()});
@@ -1784,6 +1949,25 @@ document.addEventListener('submit',function(e){
   const title=val('title');if(!title){showToast('请填写知识卡片标题');return;}const content=sanitizeKnowledgeHtml(val('content'));if(!content.trim()){showToast('请填写知识卡片正文');return;}
   const note={id:uid('note'),title,category:val('category')||'未分类',content,createdAt:new Date().toISOString(),custom:true};state.notes.push(note);if(!save()){state.notes.pop();return;}ui.modal=null;renderApp();showToast('知识卡片已保存');return;
  }
+});
+document.addEventListener('change',function(e){
+ const itemNameControl=e.target.closest('[data-ledger-item-name]');
+ if(itemNameControl){
+  const form=itemNameControl.closest('form');const kind=form?.querySelector('[data-ledger-entry-type]')?.value||'expense';
+  const catalogItem=state.ledgerItems.find(item=>item.type===kind&&item.name.trim().toLocaleLowerCase()===itemNameControl.value.trim().toLocaleLowerCase());
+  const categorySelect=form?.querySelector('[data-ledger-category-select]');
+  if(catalogItem&&categorySelect&&state.ledgerCategories.some(category=>category.id===catalogItem.categoryId&&category.type===kind))categorySelect.value=catalogItem.categoryId;
+  return;
+ }
+ const typeControl=e.target.closest('[data-ledger-entry-type],[data-ledger-item-type]');
+ if(!typeControl)return;
+ const form=typeControl.closest('form');const select=form?.querySelector('[data-ledger-category-select]');if(!select)return;
+ const kind=typeControl.value;const selected=state.ledgerCategories.find(category=>category.id===select.value&&category.type===kind);
+ const itemName=form.querySelector('[data-ledger-item-name]')?.value.trim()||'';
+ const catalogItem=itemName?state.ledgerItems.find(item=>item.type===kind&&item.name.trim().toLocaleLowerCase()===itemName.toLocaleLowerCase()):null;
+ select.innerHTML=state.ledgerCategories.filter(category=>category.type===kind).map(category=>`<option value="${esc(category.id)}">${esc(category.name)}</option>`).join('');
+ const preferredId=catalogItem?.categoryId||selected?.id||'';
+ if(preferredId&&Array.from(select.options).some(option=>option.value===preferredId))select.value=preferredId;
 });
 document.addEventListener('change',function(e){if(e.target.id==='recovery-import-file'&&e.target.files&&e.target.files[0]){if(typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported){showToast('请先下载原始本地数据，再导入备份。');e.target.value='';return;}const file=e.target.files[0];file.text().then(importData).catch(()=>showToast('无法读取该备份文件'));e.target.value='';return;}if(e.target.id==='record-date-jump'&&/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)){ui.recordSelectedDate=e.target.value;ui.recordMonth=e.target.value.slice(0,7);renderApp();return;}if(e.target.id==='record-filter'){ui.recordFilter=e.target.value;renderApp();return;}if(e.target.id==='import-file'&&e.target.files&&e.target.files[0]){const file=e.target.files[0];file.text().then(importData).catch(()=>showToast('无法读取该文件'));e.target.value='';}});
 document.addEventListener('keydown',function(e){const editingTarget=e.target&&e.target.closest&&e.target.closest('input,textarea,select,[contenteditable="true"],[data-rich-editor]');if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='z'&&!e.shiftKey&&pendingDeleteUndos.length&&!editingTarget&&!ui.modal){e.preventDefault();undoLastDelete();return;}if(e.key==='Escape'&&ui.modal){if(hasPendingRichUpload(document.querySelector('#modal-root')||document)){e.preventDefault();showToast('图片或附件仍在读取/上传，请等待插入完成后再关闭编辑窗口。');return;}ui.modal=null;ui.recordId=null;renderApp();e.preventDefault();return;}if(e.key==='Escape'&&document.getElementById('sidebar')?.classList.contains('open')){setMobileNav(false);e.preventDefault();return;}if(e.key==='Tab'&&ui.modal){const dialog=document.querySelector('#modal-root [role="dialog"]');if(dialog){const items=Array.from(dialog.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(!items.length){e.preventDefault();dialog.focus();return;}const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();return;}if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();return;}}}if(e.key==='Tab'&&!ui.modal&&document.getElementById('sidebar')?.classList.contains('open')&&window.matchMedia('(max-width: 900px)').matches){const sidebar=document.getElementById('sidebar');const items=Array.from(sidebar.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(items.length){const first=items[0],last=items[items.length-1];if(e.shiftKey&&(document.activeElement===first||!sidebar.contains(document.activeElement))){e.preventDefault();last.focus();return;}if(!e.shiftKey&&(document.activeElement===last||!sidebar.contains(document.activeElement))){e.preventDefault();first.focus();return;}}}if(e.key!=='Enter'&&e.key!==' ')return;const el=e.target.closest('[role="button"][tabindex="0"][data-action]');if(el&&e.target===el&&!el.matches('button,a,input,textarea,select')){e.preventDefault();el.click();return;}const resourceCard=e.target.closest('.resource-card[data-resource-id]');if(resourceCard&&e.target===resourceCard){e.preventDefault();ui.resourceId=resourceCard.dataset.resourceId;ui.resourceMode='view';ui.modal='resource-detail';renderApp();}});

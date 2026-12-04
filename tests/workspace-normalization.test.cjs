@@ -21,7 +21,7 @@ function createNormalizer() {
   return (value, strict = false) => JSON.parse(JSON.stringify(context.normalizeWorkspaceState(value, strict)));
 }
 
-test('v4 normalizer keeps only the supported workspace collections and preferences', () => {
+test('v5 normalizer keeps the supported workspace collections and preferences', () => {
   const normalize = createNormalizer();
   const clean = normalize({
     version: 3,
@@ -38,10 +38,13 @@ test('v4 normalizer keeps only the supported workspace collections and preferenc
     undo: [{ type: 'lesson-delete' }],
   });
 
-  assert.deepEqual(Object.keys(clean).sort(), ['notes', 'profileName', 'records', 'resourceFilter', 'resources', 'version']);
-  assert.equal(clean.version, 4);
+  assert.deepEqual(Object.keys(clean).sort(), ['ledgerCategories', 'ledgerItems', 'ledgerPeople', 'ledgerTransactions', 'notes', 'profileName', 'records', 'resourceFilter', 'resources', 'version']);
+  assert.equal(clean.version, 5);
   assert.equal(clean.profileName, '知行者');
   assert.equal(clean.records[0].domain, '学习', 'older records without a domain remain classified as study');
+  assert.equal(clean.ledgerPeople.length, 0);
+  assert.equal(clean.ledgerTransactions.length, 0);
+  assert.ok(clean.ledgerCategories.some(category => category.name === '餐饮' && category.type === 'expense'), 'v4 data receives default expense categories');
   assert.equal(Object.hasOwn(clean.records[0], 'lessonId'), false);
   assert.equal(Object.hasOwn(clean.resources[0], 'legacyCourseId'), false);
   assert.equal(Object.hasOwn(clean.notes[0], 'lessonBody'), false);
@@ -51,7 +54,7 @@ test('v4 normalizer keeps only the supported workspace collections and preferenc
   assert.equal(Object.hasOwn(clean, 'readingPosition'), false);
 });
 
-test('strict current-backup import strips retired fields while preserving valid work, study and life records', () => {
+test('strict v4 backup import migrates to v5 while preserving existing records and media references', () => {
   const normalize = createNormalizer();
   const input = {
     version: 4,
@@ -132,4 +135,22 @@ test('strict normalization still rejects unrelated structural errors after domai
     resources: [],
     notes: [],
   }, true), /records\[0\]\.title/);
+});
+
+
+test('v4 workspaces migrate to v5 and preserve all valid ledger collections', () => {
+  const normalize = createNormalizer();
+  const clean = normalize({
+    version: 4, profileName: '家庭', records: [], resources: [], notes: [],
+    ledgerPeople: [{ id: 'p1', name: '我' }],
+    ledgerCategories: [{ id: 'c1', name: '宠物', type: 'expense', color: '#123456' }],
+    ledgerItems: [{ id: 'i1', name: '猫粮', type: 'expense', categoryId: 'c1', categoryName: '宠物' }],
+    ledgerTransactions: [{ id: 't1', date: '2026-12-04', type: 'expense', amountCents: 3699, personId: 'p1', personName: '我', itemId: 'i1', itemName: '猫粮', categoryId: 'c1', categoryName: '宠物', note: '月度采购' }]
+  }, true);
+  assert.equal(clean.version, 5);
+  assert.equal(clean.ledgerPeople[0].name, '我');
+  assert.equal(clean.ledgerCategories[0].name, '宠物');
+  assert.equal(clean.ledgerItems[0].name, '猫粮');
+  assert.equal(clean.ledgerTransactions[0].amountCents, 3699);
+  assert.equal(clean.ledgerTransactions[0].note, '月度采购');
 });

@@ -92,6 +92,45 @@
       for (const key of ['category', 'content', 'createdAt', 'updatedAt']) optionalString(item, key, path);
     });
 
+    // Ledger v5 collections are optional when validating older v4 workspaces;
+    // the application normalizer supplies empty collections and default categories.
+    validateArray('ledgerPeople', (item, path) => {
+      requiredString(item, 'id', path, 200);
+      requiredString(item, 'name', path, 80);
+      optionalString(item, 'createdAt', path, 100);
+    });
+    validateArray('ledgerCategories', (item, path) => {
+      requiredString(item, 'id', path, 200);
+      requiredString(item, 'name', path, 80);
+      if (!['expense', 'income'].includes(item.type)) issue(`${path}.type`, '必须是 expense 或 income。');
+      if (item.color !== undefined && (!isString(item.color) || !/^#[0-9a-f]{6}$/i.test(item.color))) issue(`${path}.color`, '必须是六位十六进制颜色。');
+      if (item.builtin !== undefined && typeof item.builtin !== 'boolean') issue(`${path}.builtin`, '必须是布尔值。');
+      optionalString(item, 'createdAt', path, 100);
+    });
+    validateArray('ledgerItems', (item, path) => {
+      requiredString(item, 'id', path, 200);
+      requiredString(item, 'name', path, 100);
+      requiredString(item, 'categoryId', path, 200);
+      if (!['expense', 'income'].includes(item.type)) issue(`${path}.type`, '必须是 expense 或 income。');
+      optionalString(item, 'categoryName', path, 80);
+      optionalString(item, 'createdAt', path, 100);
+    });
+    validateArray('ledgerTransactions', (item, path) => {
+      requiredString(item, 'id', path, 200);
+      if (!isString(item.date) || !validDate(item.date)) issue(`${path}.date`, '必须是 YYYY-MM-DD 格式的有效日期。');
+      if (!['expense', 'income'].includes(item.type)) issue(`${path}.type`, '必须是 expense 或 income。');
+      if (!Number.isSafeInteger(item.amountCents) || item.amountCents <= 0 || item.amountCents > 1000000000000) issue(`${path}.amountCents`, '必须是 1 到 1,000,000,000,000 之间的安全整数。');
+      requiredString(item, 'personId', path, 200);
+      requiredString(item, 'personName', path, 80);
+      requiredString(item, 'itemName', path, 120);
+      requiredString(item, 'categoryId', path, 200);
+      requiredString(item, 'categoryName', path, 80);
+      optionalString(item, 'itemId', path, 200);
+      optionalString(item, 'note', path, 2000);
+      optionalString(item, 'createdAt', path, 100);
+      optionalString(item, 'updatedAt', path, 100);
+    });
+
     // Unknown properties are deliberately ignored by the normalizer. This also
     // means obsolete module-specific backup payloads are never rehydrated.
     return errors;
