@@ -1,6 +1,6 @@
 # 知行台 · 工作学习生活
 
-**当前版本：V21.0.5（富文本字号保持、即时确认删除与草稿附件回收）**
+**当前版本：V21.0.6（Supabase Free 单文件上传限制 50 MB）**
 
 知行台是一个无需构建步骤的个人工作台，用于统一记录工作进展、学习收获与生活事项，并沉淀可复用的知识和外部资源。工程采用原生 HTML、CSS 与 JavaScript，可直接部署到 GitHub Pages；数据默认保存在当前浏览器，也可选接入 Supabase 实现跨设备同步。
 
@@ -65,7 +65,7 @@ python -m http.server 8000
 
 云同步为可选功能。不配置 Supabase 时，知行台仍可在当前浏览器本地使用。配置并登录后，工作区数据可在同一账号的多台设备间同步。
 
-1. 在 Supabase Dashboard → SQL Editor 中依次运行 `supabase/sql/workspace-schema.sql` 和 `supabase/sql/storage-media.sql`。前者创建/升级工作区表并配置每用户 RLS/Realtime；后者创建私有 `knowledge-media` Bucket，并配置按 Auth 用户 UUID 目录隔离的 Storage 策略。
+1. 在 Supabase Dashboard → Storage → Settings，将 **Global file size limit** 设置为 **50 MB**（Free 套餐允许的最大单文件大小）。再到 SQL Editor 中依次运行 `supabase/sql/workspace-schema.sql` 和 `supabase/sql/storage-media.sql`。前者创建/升级工作区表并配置每用户 RLS/Realtime；后者创建私有 `knowledge-media` Bucket，并配置按 Auth 用户 UUID 目录隔离的 Storage 策略及 **50 MiB（52,428,800 字节）** 的 Bucket 单文件限制。
 2. 在 Supabase Project Connect / API Keys 页面获取 Project URL 和 **publishable key**（旧项目 anon key 也可使用）。
 3. 在知行台 **设置与数据 → 云端同步 → Supabase 连接配置** 中填写 URL 和 key，保存并登录。
 4. 首次迁移本机数据、恢复云端或处理冲突时，按页面提示明确选择操作。覆盖数据前建议先导出当前工作区 JSON。
@@ -77,13 +77,15 @@ python -m http.server 8000
 
 ## 图片与附件存储
 
-知识卡片富文本支持图片、文件附件和丰富文本格式。登录 Supabase 后，二进制文件上传到私有 `knowledge-media` Bucket，工作区正文只保存 `supabase-storage://knowledge-media/<user-id>/<object-name>` 稳定引用；查看时由客户端生成短时 signed URL。signed URL 不会写回工作区。
+知识卡片富文本支持图片、文件附件和丰富文本格式。**单张图片或单个附件最大为 50 MB（按 50 MiB，即 52,428,800 字节执行）**，对登录云端和未登录离线两种模式均在选择后立即校验；云端客户端与 Storage Bucket 还会再次限制，旧 Base64 媒体迁移也受同一限制。登录 Supabase 后，二进制文件上传到私有 `knowledge-media` Bucket，工作区正文只保存 `supabase-storage://knowledge-media/<user-id>/<object-name>` 稳定引用；查看时由客户端生成短时 signed URL。signed URL 不会写回工作区。
 
-未登录或离线时，媒体可能暂存在浏览器的 Data URL 中，登录同步时再迁移到 Storage。JSON 备份保存工作区内容和对象引用，不包含 Storage 二进制文件；跨 Supabase 项目迁移时需要另外保留媒体对象。
+未登录或离线时，符合大小限制的媒体可能暂存在浏览器的 Data URL 中，登录同步时再迁移到 Storage。JSON 备份保存工作区内容和对象引用，不包含 Storage 二进制文件；跨 Supabase 项目迁移时需要另外保留媒体对象。
 
 编辑知识卡片并保存时，系统会比较保存前后的附件引用；先将新正文同步到云端，再清理已经不再被任何知识卡片、工作区项目、当前编辑器或撤销记录引用的 Storage 对象。若同一附件仍被其他内容引用，会保留该对象；若同步尚未完成或网络不可用，则不会冒险删除，之后可在“设置与数据 → Supabase Storage 清理”中再次处理。离线 Data URL 附件则随已保存的正文一起从本地工作区和后续云端状态中移除。
 
 **清除旧模块遗留的 Storage 文件：** 状态归一化和云端同步会删除旧字段引用，但不会未经确认就永久删除 Storage 对象。完成云端同步后，在 **设置与数据 → Supabase Storage 清理** 中点击“扫描未引用文件”，检查报告，再确认清理孤儿对象。该功能只扫描当前登录用户的 UUID 目录，并会复核当前本机、云端、编辑器和撤销队列的引用。Storage 永久删除不可撤销。
+
+单文件上传上限及 Supabase Dashboard 的全局配置步骤见 [`supabase/STORAGE-UPLOAD-LIMITS.md`](supabase/STORAGE-UPLOAD-LIMITS.md)。
 
 ## 数据保存、备份与恢复
 

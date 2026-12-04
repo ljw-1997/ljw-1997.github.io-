@@ -47,9 +47,9 @@ test('draft media is tracked per editor and only cleaned after the editor is det
   assert.match(app, /session\?\.uploadedRefs\?\.forEach\(reference=>refs\.add\(reference\)\)/);
 });
 
-test('V21.0.5 cache-busts the modified app assets and documents the fixes', () => {
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.5'/);
-  assert.match(html, /styles\.css\?v=21\.0\.5/);
-  assert.match(html, /app\.js\?v=21\.0\.5/);
-  assert.match(readme, /V21\.0\.5（富文本字号保持、即时确认删除与草稿附件回收）/);
+test('V21.0.6 cache-busts the modified app assets and documents the Storage upload cap', () => {
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.6'/);
+  assert.match(html, /styles\.css\?v=21\.0\.6/);
+  assert.match(html, /app\.js\?v=21\.0\.6/);
+  assert.match(readme, /V21\.0\.6（Supabase Free 单文件上传限制 50 MB）/);
 });

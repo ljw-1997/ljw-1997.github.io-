@@ -225,5 +225,27 @@ with sync_playwright() as p:
     assert not page_errors, page_errors
     page.close()
 
+    # Case 6: a file over the 50 MiB Free-plan cap is rejected before upload.
+    page, page_errors = boot_page(browser, with_sync=True)
+    page.locator('.nav-item[data-action="navigate"][data-page="knowledge"]').click()
+    page.locator('[data-action="edit-note"][data-id="note-format"]').click()
+    rejected = page.evaluate("""() => {
+      const input = document.querySelector('#modal-root [data-rich-file-input="file"]');
+      const file = new File(['x'], 'over-limit.txt', { type: 'text/plain' });
+      Object.defineProperty(file, 'size', { configurable: true, value: 50 * 1024 * 1024 + 1 });
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return { size: file.size, limit: window.ZHIXING_STORAGE_LIMITS?.maxFileBytes || 50 * 1024 * 1024 };
+    }""")
+    assert rejected['size'] == rejected['limit'] + 1, rejected
+    assert page.evaluate('window.__uploadCalls.length') == 0
+    assert page.locator('#modal-root .rich-editor-surface a.rich-attachment').count() == 0
+    assert '超过单文件上传上限 50 MB' in page.locator('#toast-root').inner_text()
+    assert page.locator('#modal-root [data-rich-upload-status]').get_attribute('data-state') == 'error'
+    assert not page_errors, page_errors
+    page.close()
+
     browser.close()
-    print('PASS: Chromium verified six-size block-format preservation, immediate deletion, draft-media cancellation cleanup, saved-media retention and modal-close cleanup.')
+    print('PASS: Chromium verified six-size block-format preservation, immediate deletion, draft-media cleanup, saved-media retention, modal-close cleanup and the 50 MiB upload cap.')

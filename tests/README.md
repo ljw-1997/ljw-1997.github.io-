@@ -54,3 +54,7 @@ python3 tests/bugfix-regressions-chromium.py
 ```
 
 该测试在 Chromium 中验证：六段文字分别设置不同字号后切换 H1/H2/H3/H4/引用/预格式块时字号保持；撤销提示中的“立即删除”无需等待撤销窗口到期；已上传但未提交的草稿附件在取消编辑或关闭弹窗（等待退出动画完成）后清理；成功保存的媒体引用不会被误删；
+
+## V21.0.6 Storage 上传上限测试
+
+`storage-upload-limit.test.cjs` 检查前端、同步客户端、旧媒体迁移与 Storage Bucket SQL 是否统一使用 50 MiB（52,428,800 字节）上限；`bugfix-regressions-chromium.py` 新增超限文件在上传前被拒绝的浏览器用例。

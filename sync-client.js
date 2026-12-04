@@ -4,6 +4,15 @@
 
   const TABLE = 'embedded_learning_workspaces';
   const STORAGE_BUCKET = 'knowledge-media';
+  const STORAGE_MAX_FILE_BYTES = Number(window.ZHIXING_STORAGE_LIMITS && window.ZHIXING_STORAGE_LIMITS.maxFileBytes) || (50 * 1024 * 1024);
+  const STORAGE_MAX_FILE_LABEL = String(window.ZHIXING_STORAGE_LIMITS && window.ZHIXING_STORAGE_LIMITS.maxFileLabel || '50 MB');
+  function assertStorageFileSize(file) {
+    const size = Number(file && file.size);
+    if (Number.isFinite(size) && size > STORAGE_MAX_FILE_BYTES) {
+      const name = String(file && file.name || '附件');
+      throw new Error('文件“' + name + '”超过单文件上传上限 ' + STORAGE_MAX_FILE_LABEL + '（' + STORAGE_MAX_FILE_BYTES.toLocaleString('en-US') + ' 字节）。请压缩或拆分文件后重试。');
+    }
+  }
   const SIGNED_URL_TTL = 900;
   const mediaUrlCache = new Map();
   const mediaMigrationInFlight = new Map();
@@ -134,6 +143,7 @@
     return 'f' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 18);
   }
     async function uploadBlobToStorage(blob, mime, filename) {
+    assertStorageFileSize(blob);
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API，请检查 SDK 是否加载成功。');
     const safeMime = String(mime || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
@@ -148,6 +158,7 @@
   }
   async function uploadMediaFile(file, contentType, options = {}) {
     if (!file || typeof file !== 'object') throw new Error('没有选择有效的附件文件。');
+    assertStorageFileSize(file);
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     const config = readConfig();
     const { data: sessionData, error: sessionError } = await client.auth.getSession();
@@ -1025,6 +1036,8 @@
     syncNow,
     getProjectUsage,
     uploadMediaFile,
+    maxUploadBytes: STORAGE_MAX_FILE_BYTES,
+    maxUploadLabel: STORAGE_MAX_FILE_LABEL,
     resolveMediaUrl,
     scanStorageCleanup,
     cleanupOrphanedStorage,
