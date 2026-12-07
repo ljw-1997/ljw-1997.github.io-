@@ -16,7 +16,9 @@ with sync_playwright() as p:
     page.add_style_tag(path=str(ROOT / 'styles.css'))
     page.evaluate("""() => {
       const data = { version: 4, profileName: '测试用户', records: [], resources: [
-        { id: 'test-resource-1', title: '测试资源文档', url: 'https://example.com/docs', category: '官方文档', tag: 'TEST', desc: '资源详情内容', createdAt: '2026-12-01T09:00:00.000Z' }
+        { id: 'test-resource-1', title: '测试资源文档', url: 'https://example.com/docs', category: '官方文档', tag: 'TEST', desc: '资源详情内容', createdAt: '2026-12-01T09:00:00.000Z' },
+        { id: 'test-resource-2', title: '共享标签资源二', url: 'https://example.com/two', category: '工作工具', tag: 'SHARED', desc: '共享标签测试', createdAt: '2026-12-02T09:00:00.000Z' },
+        { id: 'test-resource-3', title: '共享标签资源三', url: 'https://example.com/three', category: '资料与教程', tag: 'SHARED', desc: '共享标签测试', createdAt: '2026-12-03T09:00:00.000Z' }
       ], notes: [], resourceFilter: '全部' };
       const store = new Map([['embedded-lab-workspace-v1', JSON.stringify(data)]]);
       Object.defineProperty(window, 'localStorage', { configurable: true, value: {
@@ -34,6 +36,10 @@ with sync_playwright() as p:
     page.add_script_tag(content=(ROOT / 'app.js').read_text(encoding='utf-8'))
 
     page.locator('.nav-item[data-action="navigate"][data-page="resources"]').click()
+    assert page.locator('[data-action="resource-tag-filter"][data-tag="TEST"]').count() == 1
+    assert page.locator('[data-action="resource-tag-filter"][data-tag="SHARED"]').count() == 1
+    page.locator('[data-action="resource-tag-filter"][data-tag="TEST"]').click()
+    assert page.locator('.resource-grid .resource-card').count() == 1
     page.locator('[data-action="view-resource"][data-id="test-resource-1"]').click()
     page.locator('#modal-root [role="dialog"]').wait_for()
     assert page.locator('#modal-root [role="dialog"]').count() == 1
@@ -51,7 +57,11 @@ with sync_playwright() as p:
     page.locator('#modal-root [data-action="delete-item"][data-type="resource"]').click()
     page.locator('#modal-root [role="dialog"]').wait_for(state='detached', timeout=3000)
     assert page.locator('#modal-root [role="dialog"]').count() == 0
-    assert page.locator('.resource-grid .resource-card').count() == 0
+    assert page.locator('.resource-grid .resource-card').count() == 2, 'deleting a tag owner clears the stale filter and reveals surviving resources'
+    assert page.locator('[data-action="resource-tag-filter"][data-tag="TEST"]').count() == 0, 'orphan tag must disappear after its last resource is deleted'
+    assert page.locator('[data-action="resource-tag-filter"][data-tag="SHARED"]').count() == 1, 'tag used by other resources must remain'
+    page.locator('[data-action="resource-tag-filter"][data-tag="SHARED"]').click()
+    assert page.locator('.resource-grid .resource-card').count() == 2
     assert not page_errors, page_errors
-    print('PASS: Chromium verified resource view, URL, edit/save, delete, and no runtime errors.')
+    print('PASS: Chromium verified resource CRUD, tag filtering, orphan-tag cleanup, shared-tag retention, and no runtime errors.')
     browser.close()

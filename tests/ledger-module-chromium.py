@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chromium end-to-end smoke tests for the V21.0.8 personal ledger module."""
+"""Chromium end-to-end smoke tests for the V21.0.9 personal ledger filters."""
 from pathlib import Path
 import re
 from playwright.sync_api import sync_playwright
@@ -69,6 +69,15 @@ with sync_playwright() as p:
     close_modal(page)
     assert page.evaluate("window.EmbeddedLearningApp.getState().ledgerPeople.map(p => p.name)") == ['小林']
 
+    # Add a second bookkeeper so aggregate and per-person views can be checked.
+    page.locator('[data-action="new-ledger-person"]').first.click()
+    second_person_form = page.locator('#modal-root form[data-form="ledger-person"]')
+    second_person_form.locator('input[name="name"]').fill('小周')
+    page.locator('#modal-root button[type="submit"]').click()
+    close_modal(page)
+    people = page.evaluate("window.EmbeddedLearningApp.getState().ledgerPeople.map(p => ({id:p.id,name:p.name}))")
+    assert [p['name'] for p in people] == ['小林', '小周']
+
     # Open low-frequency management only when maintaining templates and categories.
     page.locator('.ledger-manage-accordion > summary').click()
 
@@ -122,21 +131,68 @@ with sync_playwright() as p:
     assert '¥8,000.00' in page.locator('.ledger-stats').inner_text()
     assert page.locator('.ledger-month-chart .ledger-month-col').count() == 6
 
+    # Add an expense and income for the second bookkeeper.
+    page.locator('[data-action="new-ledger-expense"]').click()
+    second_expense = page.locator('#modal-root form[data-form="ledger-entry"]')
+    second_expense.locator('select[name="personId"]').select_option(label='小周')
+    second_expense.locator('input[name="amount"]').fill('18.50')
+    second_expense.locator('input[name="itemName"]').fill('猫粮')
+    second_expense.locator('select[name="categoryId"]').select_option(category_id)
+    page.locator('#modal-root button[type="submit"]').click()
+    close_modal(page)
+    page.locator('[data-action="new-ledger-income"]').click()
+    second_income = page.locator('#modal-root form[data-form="ledger-entry"]')
+    second_income.locator('select[name="personId"]').select_option(label='小周')
+    second_income.locator('input[name="amount"]').fill('3200.00')
+    second_income.locator('input[name="itemName"]').fill('奖金')
+    second_income.locator('select[name="categoryId"]').select_option('ledger-inc-bonus')
+    page.locator('#modal-root button[type="submit"]').click()
+    close_modal(page)
+
+    # The default view combines both bookkeepers. Type filters must then isolate
+    # every dashboard component (stats, category, person, trend and detail rows).
+    assert page.locator('[data-action="ledger-person-filter"][data-person-id="all"].active').count() == 1
+    assert page.locator('.ledger-table tbody tr').count() == 4
+    assert '¥11,200.00' in page.locator('.ledger-stats').inner_text()
+    page.locator('[data-action="ledger-type-filter"][data-type="income"]').click()
+    assert page.locator('.ledger-table tbody tr').count() == 2
+    assert page.locator('.ledger-stat-income').count() == 1
+    assert page.locator('.ledger-stat-expense').count() == 0
+    income_categories = page.locator('.ledger-table .ledger-category-pill').all_text_contents()
+    assert '宠物' not in income_categories
+    assert page.locator('.ledger-person-stat').count() == 2
+    page.locator('[data-action="ledger-type-filter"][data-type="expense"]').click()
+    assert page.locator('.ledger-table tbody tr').count() == 2
+    assert page.locator('.ledger-stat-expense').count() == 1
+    assert page.locator('.ledger-stat-income').count() == 0
+    expense_categories = page.locator('.ledger-table .ledger-category-pill').all_text_contents()
+    assert all(category == '宠物' for category in expense_categories)
+
+    # The shortcut in the bookkeeper statistics and the toolbar both select an
+    # individual ledger; switching back to all restores the combined totals.
+    page.locator('[data-action="ledger-type-filter"][data-type="all"]').click()
+    page.locator('[aria-label="只查看小周的记账"]').click()
+    assert page.locator('.ledger-table tbody tr').count() == 2
+    assert all('小周' in row for row in page.locator('.ledger-table tbody tr').all_text_contents())
+    assert page.locator('[data-action="ledger-person-filter"][data-person-id="all"]:not(.active)').count() == 1
+    page.locator('[data-action="ledger-person-filter"][data-person-id="all"]').click()
+    assert page.locator('.ledger-table tbody tr').count() == 4
+
     # Filter by income, then edit the expense and verify amounts.
     page.locator('[data-action="ledger-type-filter"][data-type="income"]').click()
-    assert page.locator('.ledger-table tbody tr').count() == 1
+    assert page.locator('.ledger-table tbody tr').count() == 2
     page.locator('[data-action="ledger-type-filter"][data-type="all"]').click()
-    expense_row = page.locator('.ledger-table tbody tr').filter(has_text='猫粮')
+    expense_row = page.locator('.ledger-table tbody tr').filter(has_text='猫粮').filter(has_text='小林')
     expense_row.locator('[data-action="edit-ledger-entry"]').click()
     edit_form = page.locator('#modal-root form[data-form="ledger-entry"]')
     edit_form.locator('input[name="amount"]').fill('40.00')
     page.locator('#modal-root button[type="submit"]').click()
     close_modal(page)
-    assert page.evaluate("window.EmbeddedLearningApp.getState().ledgerTransactions.find(t => t.itemName === '猫粮').amountCents") == 4000
+    assert page.evaluate("window.EmbeddedLearningApp.getState().ledgerTransactions.find(t => t.itemName === '猫粮' && t.personName === '小林').amountCents") == 4000
 
     # Used bookkeepers cannot be deleted because historical transactions depend on them.
     page.locator('[data-action="delete-ledger-person"]').first.click()
-    assert page.evaluate("window.EmbeddedLearningApp.getState().ledgerPeople.length") == 1
+    assert page.evaluate("window.EmbeddedLearningApp.getState().ledgerPeople.length") == 2
     assert '不能删除' in page.locator('#toast-root').inner_text()
 
     # All changes survive a reload through the workspace persistence layer.
@@ -155,5 +211,5 @@ with sync_playwright() as p:
     viewport_width = page.evaluate('window.innerWidth')
     assert page_width <= viewport_width + 1, f'ledger page should not cause horizontal overflow: {page_width} > {viewport_width}'
     assert not errors and not reload_errors, errors + reload_errors
-    print('PASS: Chromium verified v4 migration, collapsed management, bookkeepers, custom categories/items and item defaults, expenses, income, analytics, filtering, editing, guarded deletion, reload persistence, and mobile layout.')
+    print('PASS: Chromium verified v4 migration, multi-bookkeeper aggregate and individual views, isolated income/expense dashboards, custom categories/items, editing, guarded deletion, persistence, and mobile layout.')
     browser.close()

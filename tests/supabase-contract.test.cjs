@@ -139,11 +139,11 @@ test('public site branding and navigation use the Zhixing work-study-life concep
 });
 
 
-test('V21.0.8 versions local asset URLs to prevent mixed cached application and schema scripts', () => {
+test('V21.0.9 versions local asset URLs to prevent mixed cached application and schema scripts', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(html, /workspace-schema\.js\?v=21\.0\.8/);
-  assert.match(html, /app\.js\?v=21\.0\.8/);
-  assert.match(html, /sync-client\.js\?v=21\.0\.8/);
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.8'/);
-  assert.match(app, /发布说明 · V21\.0\.8/);
+  assert.match(html, /workspace-schema\.js\?v=21\.0\.9/);
+  assert.match(html, /app\.js\?v=21\.0\.9/);
+  assert.match(html, /sync-client\.js\?v=21\.0\.9/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.9'/);
+  assert.match(app, /发布说明 · V21\.0\.9/);
 });

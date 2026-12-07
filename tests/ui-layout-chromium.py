@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Responsive layout and progressive-disclosure checks for V21.0.8."""
+"""Responsive layout and progressive-disclosure checks for V21.0.9."""
 from pathlib import Path
 import re
 from playwright.sync_api import sync_playwright
@@ -90,7 +90,7 @@ with sync_playwright() as p:
     assert page.locator('.release-notes-details[open]').count() == 0
     assert not errors, errors
 
-    print('PASS: V21.0.8 layout checks verified compact empty states, folded low-frequency settings, balanced two-column desktop ledger, single-column mobile ledger, and zero horizontal overflow.')
+    print('PASS: V21.0.9 layout checks verified compact empty states, folded low-frequency settings, balanced two-column desktop ledger, single-column mobile ledger, and zero horizontal overflow.')
     print('Desktop heights:', {k: v['height'] for k, v in desktop.items()})
     print('Mobile heights:', {k: v['height'] for k, v in mobile.items()})
     browser.close()

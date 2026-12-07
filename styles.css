@@ -2918,3 +2918,30 @@ button:disabled{cursor:not-allowed}
 /* Keep the six-month panel compact until it has real data to plot. */
 .ledger-month-chart.is-empty{height:auto;min-height:0;display:block;padding-top:0}
 .ledger-month-chart.is-empty .ledger-month-empty{min-height:44px}
+
+
+/* V21.0.9 — resource tag lifecycle and ledger filter consistency. */
+.resource-filter-stack{display:grid;gap:4px;margin-bottom:14px}
+.resource-filter-stack>.filter-row{margin-bottom:6px}
+.resource-tag-filter-row{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.resource-tag-filter-caption,.ledger-filter-caption{flex:none;padding:7px 0;font-size:10px;color:var(--muted);font-weight:700}
+.resource-tag-filter-row .filter-row{margin:0;gap:6px;min-width:0}
+.ledger-toolbar{align-items:flex-start}
+.ledger-person-filter-row{display:flex;align-items:flex-start;gap:10px;min-width:0;flex:1}
+.ledger-person-filter-row .filter-row{margin:0;gap:6px;min-width:0}
+.ledger-stats.is-filtered{grid-template-columns:repeat(2,minmax(0,1fr))}
+.ledger-person-stat{width:100%;padding:0;border:0;background:transparent;color:inherit;text-align:left;font:inherit;cursor:pointer;border-radius:9px}
+.ledger-person-stat-copy{display:flex;align-items:center;gap:8px;font-size:11px}
+.ledger-person-stat-copy strong{flex:1;min-width:0}
+.ledger-person-stat-copy>span{font-size:10px;color:var(--muted)}
+.ledger-person-stat-copy b{font-variant-numeric:tabular-nums}
+.ledger-person-stat.active .ledger-person-stat-copy strong{color:var(--green);font-weight:800}
+.ledger-person-stat.active .ledger-bar-track{outline:1px solid #9bb69d;outline-offset:2px}
+.ledger-person-stat:focus-visible{outline:2px solid var(--green);outline-offset:4px}
+.ledger-month-chart.is-income .ledger-month-bar-wrap span{background:linear-gradient(180deg,#91bca8,#4d8c72)}
+@media(max-width:740px){
+ .ledger-person-filter-row{width:100%;}
+ .ledger-person-filter-row .filter-row,.resource-tag-filter-row .filter-row{max-width:100%;overflow-x:auto;flex-wrap:nowrap;padding-bottom:3px}
+ .ledger-person-filter-row .filter-chip,.resource-tag-filter-row .filter-chip{flex:none}
+}
+@media(max-width:520px){.ledger-stats.is-filtered{grid-template-columns:repeat(2,minmax(0,1fr))}.resource-tag-filter-row{gap:7px}}
