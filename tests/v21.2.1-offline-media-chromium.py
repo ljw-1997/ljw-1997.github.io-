@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chromium checks for undo restoration and V21.2.0 offline IndexedDB media."""
+"""Chromium checks for undo restoration and V21.2.1 offline IndexedDB media."""
 from pathlib import Path
 import re
 from playwright.sync_api import sync_playwright
@@ -15,7 +15,7 @@ APP = (ROOT / 'app.js').read_text(encoding='utf-8')
 
 BASE_STATE = {
     'version': 5,
-    'profileName': 'V21.2.0 离线附件测试',
+    'profileName': 'V21.2.1 离线附件测试',
     'records': [],
     'resources': [],
     'notes': [{
