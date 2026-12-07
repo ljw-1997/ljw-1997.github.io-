@@ -214,6 +214,39 @@
     });
     return 'supabase-storage://' + STORAGE_BUCKET + '/' + path;
   }
+  async function restoreMediaFile(file, contentType) {
+    // Backup restoration uses the Supabase JS Storage SDK directly rather than
+    // the editor's XHR progress uploader. The SDK returns the canonical object
+    // path, which is then checked against the current authenticated user's
+    // UUID folder before a stable reference is returned.
+    if (!file || typeof file !== 'object') throw new Error('没有可恢复的媒体文件。');
+    assertStorageFileSize(file);
+    if (!client || !user) throw new Error('请先登录 Supabase 账号，再恢复图片和附件。');
+    if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API。');
+    const { data: sessionData, error: sessionError } = await client.auth.getSession();
+    if (sessionError) throw sessionError;
+    const session = sessionData && sessionData.session;
+    if (!session || !session.access_token || !session.user || String(session.user.id).toLowerCase() !== String(user.id).toLowerCase()) {
+      throw new Error('Supabase 登录会话已失效，请重新登录后恢复附件。');
+    }
+    const safeMime = String(contentType || file.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
+    const requestedPath = String(user.id).toLowerCase() + '/' + makeMediaId() + '.' + extensionForMime(safeMime, file.name || 'attachment.bin');
+    const { data, error } = await client.storage.from(STORAGE_BUCKET).upload(requestedPath, file, {
+      cacheControl: '3600',
+      contentType: safeMime,
+      upsert: false
+    });
+    if (error) throw error;
+    const storedPath = String(data && data.path || requestedPath).replace(/^\/+|\/+$/g, '');
+    const reference = 'supabase-storage://' + STORAGE_BUCKET + '/' + storedPath;
+    if (!mediaReferenceToOwnedPath(reference)) {
+      // A malformed response must never become a persisted workspace reference.
+      try { await client.storage.from(STORAGE_BUCKET).remove([storedPath]); } catch (_) {}
+      throw new Error('Supabase Storage 返回了不属于当前账号的附件路径，已拒绝写入工作区。');
+    }
+    return reference;
+  }
+
   async function downloadMediaFile(reference) {
     if (!client || !user) throw new Error('请登录 Supabase 账号后导出云端图片和附件。');
     const match = /^supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/([a-z0-9][a-z0-9._-]{0,159})$/i.exec(String(reference || ''));
@@ -1078,6 +1111,7 @@
     syncNow,
     getProjectUsage,
     uploadMediaFile,
+    restoreMediaFile,
     downloadMediaFile,
     updateMediaFileContentType,
     removeUploadedMediaReferences,

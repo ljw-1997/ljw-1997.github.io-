@@ -100,3 +100,15 @@ python3 tests/ui-layout-chromium.py
 - 不同账号不得引用来源账号的私有 Storage 对象，必须上传到目标账号。
 - V21.1.0 旧 ZIP 缺少来源路径时，通过大小和 SHA-256 与当前工作区媒体去重。
 - 图片 MIME 以文件签名为准，测试覆盖 Storage 返回 `application/octet-stream` 的错误元数据。
+
+
+## V21.1.2 Storage 恢复集成测试
+
+执行：
+
+```bash
+python3 tests/complete-backup-storage-sdk-chromium.py
+python3 tests/complete-backup-chromium.py
+```
+
+前者加载工程真实 `sync-client.js`，通过隔离的 HTTP Storage API fixture 验证上传、认证读回、Signed URL HEAD/GET、PNG 实际解码、PDF 二进制下载，以及失败回滚；后者验证同账号复用、跨账号重新上传、旧版 ZIP 指纹去重。该 fixture 不连接生产 Supabase。

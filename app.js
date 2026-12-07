@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.1.1';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.1.2';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -1180,7 +1180,7 @@ function renderSettings(){
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、记账、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length+state.ledgerTransactions.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>完整 ZIP 备份包含工作区数据、图片和普通附件；旧版 JSON 仍可导入，但不包含媒体二进制。</p><div class="setting-actions"><button class="btn primary" data-action="export-data">${icon('download',15)} 导出完整备份 ZIP</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入 ZIP / JSON 备份</label><input id="import-file" type="file" accept=".zip,.json,application/zip,application/json" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>导入数据会替换当前本机工作区。云端与本机同时修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、记账数据、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}<details class="settings-advanced"><summary><span>容量监控与附件维护</span><small>项目用量 · 孤儿文件清理</small></summary><div class="settings-advanced-body">${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}</div></details><details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.1.1</strong><small>当前版本：备份媒体去重与图片 MIME 修复</small></span></summary><div class="release-notes-body"><p>V21.1.1：完整备份恢复按来源项目、账号和 SHA-256 复用已有媒体；图片 MIME 根据文件签名校准，错误元数据在原 Storage 路径修复，避免重复占用。</p><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
+ <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.1.2</strong><small>当前版本：备份恢复上传读回验证</small></span></summary><div class="release-notes-body"><p>V21.1.2：完整备份恢复改用 Supabase Storage SDK 上传，逐个读回校验文件大小、SHA-256、MIME，并验证图片预览和附件下载签名 URL；全部验证通过后才提交工作区。</p><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1608,6 +1608,47 @@ async function backupReadExistingStorageMedia(sync,reference,archiveApi){
  const mime=backupDetectMediaMime(bytes,blob.type,'');const sha256=await archiveApi.sha256Hex(bytes);
  return {reference,bytes,size:bytes.byteLength,sha256,mime,storedMime:String(blob.type||'').toLowerCase().split(';')[0].trim()};
 }
+async function backupVerifyRestoredCloudMedia(sync,reference,item,archiveApi,userId){
+ const owner=backupReadStorageOwner(reference);
+ if(!owner||owner!==String(userId||'').toLowerCase())throw new Error('恢复后的附件引用不属于当前登录账号：'+item.filename);
+ if(!sync||typeof sync.downloadMediaFile!=='function'||typeof sync.resolveMediaUrl!=='function')throw new Error('同步客户端缺少附件读回或签名 URL 验证能力，请刷新到最新版本后重试。');
+ let blob;
+ try{blob=await sync.downloadMediaFile(reference);}catch(error){throw new Error('附件「'+item.filename+'」已提交上传，但 Storage 读回失败；工作区尚未恢复。请检查 Storage 读取权限（SELECT/RLS）后重试。'+String(error&&error.message||error));}
+ if(!blob||typeof blob.arrayBuffer!=='function')throw new Error('附件「'+item.filename+'」上传后未能从 Storage 读回有效文件。');
+ const bytes=new Uint8Array(await blob.arrayBuffer());
+ if(bytes.byteLength!==item.size)throw new Error('附件「'+item.filename+'」上传后大小不一致，已阻止恢复。');
+ const digest=await archiveApi.sha256Hex(bytes);
+ if(digest.toLowerCase()!==String(item.sha256||'').toLowerCase())throw new Error('附件「'+item.filename+'」上传后 SHA-256 不一致，已阻止恢复。');
+ const actualMime=backupDetectMediaMime(bytes,blob.type,item.filename);
+ if(actualMime!==item.mimeType)throw new Error('附件「'+item.filename+'」上传后的 MIME 类型不一致（'+actualMime+' / '+item.mimeType+'），已阻止恢复。');
+ let inlineUrl='',downloadUrl='';
+ try{
+  inlineUrl=await sync.resolveMediaUrl(reference,false,undefined,true);
+  downloadUrl=await sync.resolveMediaUrl(reference,true,item.filename,true);
+  const validSignedUrl=value=>{try{return ['https:','http:'].includes(new URL(String(value||'')).protocol);}catch(_){return false;}};
+  if(!validSignedUrl(inlineUrl)||!validSignedUrl(downloadUrl))throw new Error('Storage 未返回有效的预览或下载签名 URL。');
+  if(!new URL(downloadUrl).searchParams.has('download'))throw new Error('Storage 下载链接缺少 download 参数，附件可能只会被预览而无法按文件下载。');
+  // createSignedUrl only proves that the API returned a URL. It does not prove
+  // that this URL can actually retrieve the private object from the browser.
+  // Supabase Storage supports HEAD on signed object URLs; checking both links
+  // validates policy, token, CORS and metadata without downloading the full file
+  // a second time (important for 50 MiB attachments).
+  const verifySignedHead=async(url,label)=>{
+   let response;
+   try{response=await fetch(url,{method:'HEAD',cache:'no-store',credentials:'omit',redirect:'follow'});}
+   catch(fetchError){throw new Error(label+'链接无法从浏览器访问：'+String(fetchError&&fetchError.message||fetchError)+'。请检查 Storage CORS 和 SELECT/RLS 策略。');}
+   if(!response||!response.ok)throw new Error(label+'链接返回 HTTP '+(response&&response.status||'未知')+'，对象暂不可访问。');
+   const responseMime=String(response.headers&&response.headers.get('content-type')||'').toLowerCase().split(';')[0].trim();
+   if(responseMime&&responseMime!==item.mimeType)throw new Error(label+'链接返回的 MIME 类型不正确：'+responseMime+'，预期 '+item.mimeType+'。');
+   const disposition=String(response.headers&&response.headers.get('content-disposition')||'').toLowerCase();
+   if(label==='下载'&&disposition&&!disposition.startsWith('attachment'))throw new Error('下载链接没有返回 attachment Content-Disposition。');
+   return true;
+  };
+  await verifySignedHead(inlineUrl,'预览');
+  await verifySignedHead(downloadUrl,'下载');
+ }catch(error){throw new Error('附件「'+item.filename+'」已写入 Storage，但预览/下载链路验证失败；工作区尚未恢复。请检查 Storage 读取策略、签名 URL 和 CORS 配置。'+String(error&&error.message||error));}
+ return {reference,size:bytes.byteLength,sha256:digest,mime:actualMime,inlineUrl,downloadUrl};
+}
 async function backupRewriteHtmlForExport(html,mediaContext){
  const tagPattern=/<(img|a)\b[^>]*>/gi;let output='';let cursor=0;let match;
  while((match=tagPattern.exec(html))){
@@ -1658,7 +1699,7 @@ async function exportData(){
    if(prepared.media.length>1)showToast('正在备份附件 '+(index+1)+' / '+prepared.media.length+'…');
   }
   const sync=window.EmbeddedSync;const syncStatus=sync&&typeof sync.getStatus==='function'?sync.getStatus():null;const syncConfig=sync&&typeof sync.getConfig==='function'?sync.getConfig():null;
-  const manifest={format:COMPLETE_BACKUP_FORMAT,formatVersion:1,appVersion:'21.1.1',workspaceVersion:5,exportedAt:new Date().toISOString(),origin:syncStatus&&syncStatus.user&&syncConfig&&syncConfig.url?{projectUrl:backupNormalizeProjectUrl(syncConfig.url),userId:String(syncStatus.user.id||'').toLowerCase()}:null,workspace:{path:'workspace.json',size:workspaceBytes.byteLength,sha256:await archiveApi.sha256Hex(workspaceBytes)},media:mediaManifest,externalAssets:prepared.externalAssets};
+  const manifest={format:COMPLETE_BACKUP_FORMAT,formatVersion:1,appVersion:'21.1.2',workspaceVersion:5,exportedAt:new Date().toISOString(),origin:syncStatus&&syncStatus.user&&syncConfig&&syncConfig.url?{projectUrl:backupNormalizeProjectUrl(syncConfig.url),userId:String(syncStatus.user.id||'').toLowerCase()}:null,workspace:{path:'workspace.json',size:workspaceBytes.byteLength,sha256:await archiveApi.sha256Hex(workspaceBytes)},media:mediaManifest,externalAssets:prepared.externalAssets};
   files.unshift({name:'manifest.json',data:backupTextEncoder.encode(JSON.stringify(manifest,null,2))});const zipBytes=archiveApi.createZip(files);
   downloadBlob(new Blob([zipBytes],{type:'application/zip'}),`zhixing-complete-backup-${todayStr()}.zip`);
   const externalNote=prepared.externalAssets.length?'；另有 '+prepared.externalAssets.length+' 个外部网址媒体仍依赖原网站':'；图片和附件已一并打包';showToast('完整备份已生成，共 '+prepared.media.length+' 个媒体文件'+externalNote+'。');
@@ -1705,15 +1746,16 @@ async function importCompleteBackupFile(file){
  const missingTokens=Array.from(mediaFiles.keys()).filter(id=>!referencedTokens.has(id));if(missingTokens.length)throw new Error('备份中存在未被工作区引用的媒体文件，已拒绝恢复以避免隐藏数据丢失。');
  const totalMediaBytes=Array.from(mediaFiles.values()).reduce((sum,item)=>sum+item.size,0);const sync=window.EmbeddedSync;
  const syncStatus=sync&&typeof sync.getStatus==='function'?sync.getStatus():null;const syncConfig=sync&&typeof sync.getConfig==='function'?sync.getConfig():null;
- const uploadToCloud=Boolean(syncStatus&&syncStatus.user&&sync&&typeof sync.uploadMediaFile==='function');
+ const uploadToCloud=Boolean(syncStatus&&syncStatus.user);
+ if(uploadToCloud&&(!sync||typeof sync.restoreMediaFile!=='function'||typeof sync.downloadMediaFile!=='function'||typeof sync.resolveMediaUrl!=='function'))throw new Error('检测到 Supabase 登录账号，但当前同步客户端缺少完整备份恢复所需的上传、读回或签名链接接口。请刷新到同一版本的完整工程后重试；为避免附件丢失，已禁止静默降级为离线恢复。');
  if(mediaFiles.size&&!uploadToCloud&&totalMediaBytes>BACKUP_OFFLINE_RESTORE_MAX_BYTES)throw new Error('当前未登录 Supabase，浏览器本地存储容量有限。该备份包含 '+(totalMediaBytes/1024/1024).toFixed(2)+' MiB 图片/附件，超过离线恢复安全上限 1 MiB。请先登录 Supabase，再导入完整备份；小型离线备份可在媒体总大小不超过 1 MiB 时恢复。');
  const previousStorageReferences=uploadToCloud?Array.from(collectWorkspaceStorageMediaReferences(state)):[];
  let confirmMessage='将从完整 ZIP 备份恢复工作区及 '+mediaFiles.size+' 个图片/附件（'+(totalMediaBytes/1024/1024).toFixed(2)+' MiB），并覆盖当前本机数据。';
- if(uploadToCloud)confirmMessage+='\n\n恢复时会先校验并复用当前账号中内容相同的附件；仅缺失或不同的文件才会重新上传。';
+ if(uploadToCloud)confirmMessage+='\n\n恢复时会先校验并复用当前账号中内容相同的附件；需要上传的文件通过 Supabase SDK 写入，并逐个读回校验 SHA-256，同时验证预览和下载签名链接。所有媒体验证通过后才会保存工作区。';
  if(mediaFiles.size&&!uploadToCloud)confirmMessage+='\n\n当前未登录 Supabase，媒体将恢复为本地 Data URL；浏览器存储配额因设备而异。';
  if(manifest.externalAssets&&manifest.externalAssets.length)confirmMessage+='\n\n备份还包含 '+manifest.externalAssets.length+' 个外部网址媒体，这些文件未被打包，恢复后仍依赖原网址。';
  if(!confirm(confirmMessage+'\n是否继续？'))return;
- const uploadedReferences=[];let reusedCount=0,uploadedCount=0,offlineCount=0;
+ const uploadedReferences=[];let reusedCount=0,uploadedCount=0,offlineCount=0,verifiedCount=0;
  try{
   const replacements=new Map();const restoredByFingerprint=new Map();const existingIndex=new Map();const loadedExistingRefs=new Map();let existingIndexBuilt=false;
   const sourceOrigin=manifest.origin&&typeof manifest.origin==='object'?manifest.origin:null;
@@ -1767,12 +1809,23 @@ async function importCompleteBackupFile(file){
    if(replacement){reusedCount++;}
    else if(uploadToCloud){
     const fileToUpload=new File([item.bytes],backupSafeFilename(item.filename,item.id+'.'+backupExtensionForMime(item.mimeType)),{type:item.mimeType||'application/octet-stream'});
-    replacement=await sync.uploadMediaFile(fileToUpload,item.mimeType||'application/octet-stream');uploadedReferences.push(replacement);uploadedCount++;
+    if(typeof sync.restoreMediaFile!=='function')throw new Error('当前同步客户端不支持经过验证的完整备份恢复上传，请将网站全部文件更新到 V21.1.2 后重试。');
+    replacement=await sync.restoreMediaFile(fileToUpload,item.mimeType||'application/octet-stream');uploadedReferences.push(replacement);uploadedCount++;
    }else{replacement=backupBytesToDataUrl(item.bytes,item.mimeType||'application/octet-stream');offlineCount++;}
+   if(uploadToCloud){
+    await backupVerifyRestoredCloudMedia(sync,replacement,item,archiveApi,syncStatus.user.id);
+    verifiedCount++;
+   }
    replacements.set(id,replacement);restoredByFingerprint.set(fingerprint,replacement);
   }
   const restored=backupWalkStrings(incoming,value=>value.replace(/zhixing-backup-media:\/\/([a-z0-9-]+)/gi,(token,id)=>{if(!replacements.has(id))throw new Error('找不到媒体恢复映射：'+id);return replacements.get(id);}));
+  let unresolvedToken='';backupWalkStrings(restored,value=>{const match=/zhixing-backup-media:\/\/[a-z0-9-]+/i.exec(value);if(match)unresolvedToken=match[0];return value;});
+  if(unresolvedToken)throw new Error('工作区仍残留未解析的备份媒体引用：'+unresolvedToken+'，已阻止提交。');
   const normalized=normalizeWorkspaceState(restored,true);const previousState=state;
+  if(uploadToCloud){
+   const normalizedRefs=collectWorkspaceStorageMediaReferences(normalized);
+   for(const reference of replacements.values())if(String(reference).startsWith('supabase-storage://')&&!normalizedRefs.has(reference))throw new Error('数据归一化后丢失了媒体引用：'+reference+'，已阻止提交。');
+  }
   if(workspaceRecovery.active){
    try{localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));}catch(storageError){throw new Error('媒体已恢复，但浏览器无法写入工作区；原始数据仍保留。'+String(storageError&&storageError.message||storageError));}
    state=normalized;workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};clearPendingDeleteUndo();notifyEmbeddedSyncLocalSave();
@@ -1784,7 +1837,7 @@ async function importCompleteBackupFile(file){
    if(obsolete.length){try{const cleanup=await sync.cleanupRemovedMedia(obsolete);if(cleanup&&cleanup.deletedObjects)cleanupMessage='；清理旧媒体 '+cleanup.deletedObjects+' 个';}
     catch(cleanupError){console.warn('[Zhixing Backup] previous media cleanup deferred.',cleanupError);cleanupMessage='；旧附件已标记为待清理，可稍后在 Storage 清理中回收';}}
   }
-  const mediaResult=uploadToCloud?('，复用 '+reusedCount+' 个，新增上传 '+uploadedCount+' 个'+cleanupMessage):('，恢复本地媒体 '+offlineCount+' 个');
+  const mediaResult=uploadToCloud?('，复用 '+reusedCount+' 个，新增上传 '+uploadedCount+' 个，Storage 读回及预览/下载验证 '+verifiedCount+' 个'+cleanupMessage):('，恢复本地媒体 '+offlineCount+' 个');
   showToast('完整备份恢复成功：工作区及 '+mediaFiles.size+' 个媒体引用已恢复'+mediaResult+'。');
  }catch(error){
   if(uploadedReferences.length&&sync&&typeof sync.removeUploadedMediaReferences==='function'){

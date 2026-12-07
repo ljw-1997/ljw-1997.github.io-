@@ -147,6 +147,7 @@ with sync_playwright() as p:
           window.EmbeddedSync = {
             getStatus: () => ({ user: { id: userId }, mode: 'linked', configured: true, sdkReady: true, message: '云端已连接' }),
             getConfig: () => ({ url: 'https://mock.supabase.co', publishableKey: 'mock-key' }),
+            restoreMediaFile: async file => 'supabase-storage://knowledge-media/' + userId + '/unexpected-duplicate.png',
             downloadMediaFile: async () => new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' })
           };
         }""", {'userId': user_id, 'bytes': list(IMAGE_BYTES)})
@@ -166,15 +167,17 @@ with sync_playwright() as p:
         # Same account + same exact content + correct metadata: a literal no-op
         # import must perform neither an upload nor a Storage update.
         no_change_target, no_change_errors = boot(browser, cloud_state)
+        no_change_target.route('https://mock.supabase.co/signed.png**', lambda route: route.fulfill(status=200, body=IMAGE_BYTES, content_type='image/png', headers={'Access-Control-Allow-Origin':'*','Access-Control-Expose-Headers':'Content-Disposition,Content-Type','Content-Disposition':'attachment; filename="sample.pdf"'}))
         no_change_target.evaluate("""({userId, bytes, imageData}) => {
           window.__uploadedMedia = []; window.__updatedMedia = [];
           window.EmbeddedSync = {
             getStatus: () => ({ user: { id: userId }, mode: 'linked', configured: true, sdkReady: true, message: '云端已连接' }),
             getConfig: () => ({ url: 'https://mock.supabase.co', publishableKey: 'mock-key' }),
+            restoreMediaFile: async file => 'supabase-storage://knowledge-media/' + userId + '/unexpected-duplicate.png',
             downloadMediaFile: async () => new Blob([new Uint8Array(bytes)], {type:'image/png'}),
             updateMediaFileContentType: async (reference, file, contentType) => { window.__updatedMedia.push({reference,contentType}); return reference; },
             uploadMediaFile: async file => { window.__uploadedMedia.push({name:file.name,type:file.type,size:file.size}); return 'supabase-storage://knowledge-media/' + userId + '/unexpected-noop-duplicate.png'; },
-            resolveMediaUrl: async () => imageData,
+            resolveMediaUrl: async (reference, forceDownload, downloadName) => 'https://mock.supabase.co/signed.png' + (forceDownload ? '?download=' + encodeURIComponent(downloadName || 'file') : ''),
             cleanupRemovedMedia: async refs => ({deletedObjects:refs.length}),
             removeUploadedMediaReferences: async refs => ({deletedObjects:refs.length})
           };
@@ -195,14 +198,16 @@ with sync_playwright() as p:
           window.EmbeddedSync = {
             getStatus: () => ({ user: { id: userId }, mode: 'linked', configured: true, sdkReady: true, message: '云端已连接' }),
             getConfig: () => ({ url: 'https://mock.supabase.co', publishableKey: 'mock-key' }),
+            restoreMediaFile: async file => 'supabase-storage://knowledge-media/' + userId + '/unexpected-duplicate.png',
             downloadMediaFile: async () => new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' }),
             updateMediaFileContentType: async (reference, file, contentType) => { window.__updatedMedia.push({reference, fileType:file.type, contentType, size:file.size}); return reference; },
             uploadMediaFile: async file => { window.__uploadedMedia.push({name:file.name,type:file.type,size:file.size}); return 'supabase-storage://knowledge-media/' + userId + '/unexpected-duplicate.png'; },
-            resolveMediaUrl: async () => imageData,
+            resolveMediaUrl: async (reference, forceDownload, downloadName) => 'https://mock.supabase.co/signed.png' + (forceDownload ? '?download=' + encodeURIComponent(downloadName || 'file') : ''),
             cleanupRemovedMedia: async refs => ({deletedObjects:refs.length}),
             removeUploadedMediaReferences: async refs => ({deletedObjects:refs.length})
           };
         }""", {'userId': user_id, 'bytes': list(IMAGE_BYTES), 'imageData': IMAGE_DATA})
+        cloud_target.route('https://mock.supabase.co/signed.png**', lambda route: route.fulfill(status=200, body=IMAGE_BYTES, content_type='image/png', headers={'Access-Control-Allow-Origin':'*','Access-Control-Expose-Headers':'Content-Disposition,Content-Type','Content-Disposition':'attachment; filename="sample.pdf"'}))
         cloud_target.locator('.nav-item[data-page="settings"]').click()
         cloud_target.locator('#import-file').set_input_files(str(cloud_archive_path))
         cloud_target.wait_for_function("document.querySelector('#toast-root')?.innerText.includes('完整备份恢复成功')", timeout=15000)
@@ -225,15 +230,17 @@ with sync_playwright() as p:
           window.EmbeddedSync = {
             getStatus: () => ({ user: { id: userId }, mode: 'linked', configured: true, sdkReady: true, message: '云端已连接' }),
             getConfig: () => ({ url: 'https://mock.supabase.co', publishableKey: 'mock-key' }),
-            uploadMediaFile: async file => { window.__uploadedMedia.push({name:file.name,type:file.type,size:file.size}); return 'supabase-storage://knowledge-media/' + userId + '/cross-account.png'; },
-            resolveMediaUrl: async () => imageData,
+            restoreMediaFile: async file => { window.__uploadedMedia.push({name:file.name,type:file.type,size:file.size}); window.__restoredCloudBytes = new Uint8Array(await file.arrayBuffer()); return 'supabase-storage://knowledge-media/' + userId + '/cross-account.png'; },
+            downloadMediaFile: async () => new Blob([window.__restoredCloudBytes], {type:'image/png'}),
+            resolveMediaUrl: async (reference, forceDownload, downloadName) => 'https://mock.supabase.co/signed.png' + (forceDownload ? '?download=' + encodeURIComponent(downloadName || 'file') : ''),
             removeUploadedMediaReferences: async refs => ({deletedObjects:refs.length})
           };
         }""", {'userId': other_user_id, 'imageData': IMAGE_DATA})
+        cross_target.route('https://mock.supabase.co/signed.png**', lambda route: route.fulfill(status=200, body=IMAGE_BYTES, content_type='image/png', headers={'Access-Control-Allow-Origin':'*','Access-Control-Expose-Headers':'Content-Disposition,Content-Type','Content-Disposition':'attachment; filename="sample.pdf"'}))
         cross_target.locator('.nav-item[data-page="settings"]').click()
         cross_target.locator('#import-file').set_input_files(str(cloud_archive_path))
         cross_target.wait_for_function("document.querySelector('#toast-root')?.innerText.includes('完整备份恢复成功')", timeout=15000)
-        assert cross_target.evaluate('window.__uploadedMedia') == [{'name':'cloud.png','type':'image/png','size':len(IMAGE_BYTES)}]
+        assert cross_target.evaluate('window.__uploadedMedia') == [{'name':'cloud.png','type':'image/png','size':len(IMAGE_BYTES)}], cross_target.evaluate('window.__uploadedMedia')
         cross_target.locator('.nav-item[data-page="knowledge"]').click()
         cross_target.locator('[data-action="open-note"]').first.click()
         cross_target.wait_for_function("document.querySelector('.knowledge-rich-content img')?.naturalWidth === 1", timeout=10000)
@@ -251,15 +258,17 @@ with sync_playwright() as p:
                     content_bytes = json.dumps(legacy_manifest, ensure_ascii=False).encode('utf-8') if name == 'manifest.json' else source_zip.read(name)
                     legacy_zip.writestr(name, content_bytes)
         legacy_target, legacy_errors = boot(browser, cloud_state)
+        legacy_target.route('https://mock.supabase.co/signed.png**', lambda route: route.fulfill(status=200, body=IMAGE_BYTES, content_type='image/png', headers={'Access-Control-Allow-Origin':'*','Access-Control-Expose-Headers':'Content-Disposition,Content-Type','Content-Disposition':'attachment; filename="sample.pdf"'}))
         legacy_target.evaluate("""({userId, bytes, imageData}) => {
           window.__uploadedMedia = []; window.__updatedMedia = [];
           window.EmbeddedSync = {
             getStatus: () => ({ user: { id: userId }, mode: 'linked', configured: true, sdkReady: true, message: '云端已连接' }),
             getConfig: () => ({ url: 'https://mock.supabase.co', publishableKey: 'mock-key' }),
+            restoreMediaFile: async file => 'supabase-storage://knowledge-media/' + userId + '/unexpected-duplicate.png',
             downloadMediaFile: async () => new Blob([new Uint8Array(bytes)], {type:'application/octet-stream'}),
             updateMediaFileContentType: async (reference, file, contentType) => { window.__updatedMedia.push({reference,contentType}); return reference; },
             uploadMediaFile: async file => { window.__uploadedMedia.push({name:file.name,type:file.type,size:file.size}); return 'supabase-storage://knowledge-media/' + userId + '/unexpected-legacy-duplicate.png'; },
-            resolveMediaUrl: async () => imageData,
+            resolveMediaUrl: async (reference, forceDownload, downloadName) => 'https://mock.supabase.co/signed.png' + (forceDownload ? '?download=' + encodeURIComponent(downloadName || 'file') : ''),
             cleanupRemovedMedia: async refs => ({deletedObjects:refs.length}),
             removeUploadedMediaReferences: async refs => ({deletedObjects:refs.length})
           };

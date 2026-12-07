@@ -1,6 +1,6 @@
 # 知行台 · 工作学习生活
 
-**当前版本：V21.1.1（备份媒体去重与图片恢复修复）**
+**当前版本：V21.1.2（完整备份导入链路验证与修复）**
 
 知行台是一个无需构建步骤的个人工作台，用于统一记录工作进展、学习收获与生活事项，并沉淀可复用的知识和外部资源。工程采用原生 HTML、CSS 与 JavaScript，可直接部署到 GitHub Pages；数据默认保存在当前浏览器，也可选接入 Supabase 实现跨设备同步。
 
@@ -178,3 +178,14 @@ Node 测试和浏览器脚本不能替代真实 Supabase 项目中的账号 RLS 
 
 - 若旧版本导入已留下未引用的重复对象，修复本身不会盲目删除文件；可在“设置 → Supabase Storage 清理”先扫描，再由用户确认清理已不被工作区、撤销队列或活动编辑器引用的孤儿对象。
 - 该修复不要求数据库迁移；`supabase/sql/storage-media.sql` 已定义仅允许当前用户更新其 UUID 目录对象的 `knowledge_media_update_own` RLS 策略。
+
+
+## V21.1.2 完整备份导入链路验证与修复
+
+- 备份导入以当前登录用户判断云端恢复，不再错误依赖编辑器上传接口 `uploadMediaFile()`；登录后缺少 `restoreMediaFile()` 等恢复能力会明确报错，禁止静默改走本地 Data URL。
+- 备份导入不再把 Storage SDK 上传成功或生成 Signed URL 当成恢复成功。
+- 云端恢复后通过当前账号的 Storage SDK 读回对象，校验文件大小、SHA-256 和真实 MIME。
+- 分别对图片预览与附件下载 Signed URL 发起 HEAD 请求，验证私有对象确实可访问；下载 URL 必须包含 `download` 参数，并检查可见的 `Content-Disposition`。
+- 任一读回、预览或下载链路验证失败时，不提交工作区状态，并回滚本次新上传的对象。
+- 新增真实 `sync-client.js` + HTTP Storage SDK fixture 的 Chromium 集成测试，验证图片实际解码、PDF 实际下载字节以及权限失败回滚。
+- 测试使用隔离的 Storage HTTP fixture，不连接生产 Supabase；部署后仍需用实际项目进行账号权限与 CORS 验收。

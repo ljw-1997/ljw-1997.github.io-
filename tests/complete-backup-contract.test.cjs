@@ -12,7 +12,7 @@ test('settings export complete ZIP and accept both complete ZIP and legacy JSON'
   assert.match(app, /导出完整备份 ZIP/);
   assert.match(app, /导入 ZIP \/ JSON 备份/);
   assert.match(app, /accept="\.zip,\.json,application\/zip,application\/json"/);
-  assert.match(index, /backup-archive\.js\?v=21\.1\.1/);
+  assert.match(index, /backup-archive\.js\?v=21\.1\.2/);
 });
 
 test('complete backup includes inline and private Storage media with a manifest and integrity hashes', () => {
@@ -31,8 +31,14 @@ test('complete backup includes inline and private Storage media with a manifest 
 test('ZIP restore verifies every media reference and restores to cloud or local Data URLs', () => {
   assert.match(app, /readZip\(await file\.arrayBuffer\(\)\)/);
   assert.match(app, /verify|sha256Hex/);
-  assert.match(app, /uploadToCloud/);
-  assert.match(app, /uploadMediaFile\(fileToUpload/);
+  assert.match(app, /uploadToCloud=Boolean\(syncStatus&&syncStatus\.user\)/);
+  assert.match(app, /typeof sync\.restoreMediaFile!=='function'/);
+  assert.match(app, /禁止静默降级为离线恢复/);
+  assert.match(app, /restoreMediaFile\(fileToUpload/);
+  assert.match(app, /backupVerifyRestoredCloudMedia/);
+  assert.match(app, /Storage 读回及预览\/下载验证/);
+  assert.match(app, /fetch\(url,\{method:'HEAD'/);
+  assert.match(app, /searchParams\.has\('download'\)/);
   assert.match(app, /backupBytesToDataUrl/);
   assert.match(app, /removeUploadedMediaReferences/);
   assert.match(app, /mediaFiles\.has\(id\)/);
@@ -50,6 +56,9 @@ test('sync client downloads only authenticated user-owned media and can roll bac
   assert.match(sync, /match\[1\]\.toLowerCase\(\) !== String\(user\.id\)/);
   assert.match(sync, /async function removeUploadedMediaReferences\(references\)/);
   assert.match(sync, /downloadMediaFile,/);
+  assert.match(sync, /async function restoreMediaFile\(file, contentType\)/);
+  assert.match(sync, /client\.storage\.from\(STORAGE_BUCKET\)\.upload\(requestedPath/);
+  assert.match(sync, /restoreMediaFile,/);
   assert.match(sync, /removeUploadedMediaReferences,/);
   assert.match(sync, /async function updateMediaFileContentType\(reference, fileBody, contentType\)/);
   assert.match(sync, /client\.storage\.from\(STORAGE_BUCKET\)\.update\(path, fileBody/);
