@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.1.2';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.0.9';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -317,7 +317,7 @@ normalizeModalChrome.sequence=0;
 function renderWorkspaceRecovery(){
  const hasRaw=typeof workspaceRecovery.raw==='string';
  const resetDisabled=hasRaw&&!workspaceRecovery.originalExported;
- return `<section class="workspace-recovery" role="alert" aria-labelledby="workspace-recovery-title"><div class="workspace-recovery-mark">DATA RECOVERY MODE</div><h1 id="workspace-recovery-title">本地工作区无法安全读取</h1><p>检测到当前浏览器中的工作区数据无法通过完整性校验。为避免把临时空白数据写回并覆盖原始内容，应用已进入只读恢复模式，普通编辑和云同步均已暂停。</p><div class="workspace-recovery-reason"><strong>检测信息</strong><span>${esc(workspaceRecovery.reason||'无法读取本地工作区。')}</span></div><div class="workspace-recovery-actions"><button class="btn primary" type="button" data-action="recovery-export-original" ${hasRaw?'':'disabled'}>${icon('download',15)} 下载原始本地数据</button><label class="btn recovery-import-label" for="recovery-import-file">${icon('upload',15)} 导入完整 ZIP / JSON 备份<input id="recovery-import-file" type="file" accept=".zip,.json,application/zip,application/json" /></label><button class="btn danger" type="button" data-action="recovery-reset" ${resetDisabled?'disabled':''}>放弃损坏数据并初始化空工作区</button></div><p class="workspace-recovery-help">建议先下载原始数据文件，再尝试导入最近一次备份。重置会用初始工作区覆盖当前浏览器中的损坏数据；如果没有可用备份，请先保留下载的原始文件。</p></section>`;
+ return `<section class="workspace-recovery" role="alert" aria-labelledby="workspace-recovery-title"><div class="workspace-recovery-mark">DATA RECOVERY MODE</div><h1 id="workspace-recovery-title">本地工作区无法安全读取</h1><p>检测到当前浏览器中的工作区数据无法通过完整性校验。为避免把临时空白数据写回并覆盖原始内容，应用已进入只读恢复模式，普通编辑和云同步均已暂停。</p><div class="workspace-recovery-reason"><strong>检测信息</strong><span>${esc(workspaceRecovery.reason||'无法读取本地工作区。')}</span></div><div class="workspace-recovery-actions"><button class="btn primary" type="button" data-action="recovery-export-original" ${hasRaw?'':'disabled'}>${icon('download',15)} 下载原始本地数据</button><label class="btn recovery-import-label" for="recovery-import-file">${icon('upload',15)} 导入有效 JSON 备份<input id="recovery-import-file" type="file" accept="application/json,.json" /></label><button class="btn danger" type="button" data-action="recovery-reset" ${resetDisabled?'disabled':''}>放弃损坏数据并初始化空工作区</button></div><p class="workspace-recovery-help">建议先下载原始数据文件，再尝试导入最近一次备份。重置会用初始工作区覆盖当前浏览器中的损坏数据；如果没有可用备份，请先保留下载的原始文件。</p></section>`;
 }
 function renderApp(){
  const previousRichEditorSessions=captureRichEditorMediaSessions();
@@ -337,11 +337,11 @@ function renderApp(){
  const topDate=document.getElementById('top-date');if(topDate)topDate.textContent=new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'short'}).format(new Date());
  const avatar=document.getElementById('avatar-initial');if(avatar)avatar.textContent=(state.profileName||'我').trim().slice(0,1);
  document.querySelectorAll('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===ui.page));
- if(main){main.dataset.page=ui.page;main.innerHTML=({dashboard:renderDashboard,records:renderRecords,ledger:renderLedger,resources:renderResources,knowledge:renderKnowledge,settings:renderSettings,search:renderSearch})[ui.page]?.()||renderDashboard();resolveRichStorageReferences(main);}
+ if(main){main.dataset.page=ui.page;main.innerHTML=({dashboard:renderDashboard,records:renderRecords,ledger:renderLedger,resources:renderResources,knowledge:renderKnowledge,settings:renderSettings,search:renderSearch})[ui.page]?.()||renderDashboard();}
  if(pageChanged)pageEnterTimer=setTimeout(()=>{if(main&&main.classList.contains('is-page-entering'))main.classList.remove('is-page-entering');pageEnterTimer=null;},430);
  if(ui.page==='settings')startUsageMonitor();else stopUsageMonitor();
  const modalRoot=document.getElementById('modal-root');const hadModal=Boolean(modalRoot.querySelector('[role="dialog"]'));
- if(ui.modal){if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}modalClosing=false;modalRoot.classList.remove('is-closing');if(!hadModal)modalReturnFocus=document.activeElement;modalRoot.innerHTML=renderModal();normalizeModalChrome(modalRoot);resolveRichStorageReferences(modalRoot);const dialog=modalRoot.querySelector('[role="dialog"]');if(dialog){document.body.classList.add('modal-open');dialog.setAttribute('tabindex','-1');const target=dialog.querySelector('input:not([type="hidden"]):not([data-avoid-modal-autofocus]),textarea,select,[contenteditable="true"]')||dialog.querySelector('button:not([disabled])')||dialog;requestAnimationFrame(()=>{if(dialog.isConnected&&!modalClosing)target.focus({preventScroll:true});});}else document.body.classList.remove('modal-open');}
+ if(ui.modal){if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}modalClosing=false;modalRoot.classList.remove('is-closing');if(!hadModal)modalReturnFocus=document.activeElement;modalRoot.innerHTML=renderModal();normalizeModalChrome(modalRoot);const dialog=modalRoot.querySelector('[role="dialog"]');if(dialog){document.body.classList.add('modal-open');dialog.setAttribute('tabindex','-1');const target=dialog.querySelector('input:not([type="hidden"]):not([data-avoid-modal-autofocus]),textarea,select,[contenteditable="true"]')||dialog.querySelector('button:not([disabled])')||dialog;requestAnimationFrame(()=>{if(dialog.isConnected&&!modalClosing)target.focus({preventScroll:true});});}else document.body.classList.remove('modal-open');}
  else if(hadModal){if(!modalClosing){modalClosing=true;modalRoot.classList.add('is-closing');const backdrop=modalRoot.querySelector('.modal-backdrop'),dialog=modalRoot.querySelector('[role="dialog"]');backdrop?.classList.add('is-closing');if(dialog){dialog.classList.add('is-closing');dialog.setAttribute('aria-hidden','true');if('inert' in dialog)dialog.inert=true;}const reducedMotion=Boolean(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);const closeDelay=reducedMotion?0:190;if(closeDelay===0)finishModalClose(modalRoot);else modalCloseTimer=setTimeout(()=>finishModalClose(modalRoot),closeDelay);}}
  else{if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}modalClosing=false;modalRoot.classList.remove('is-closing');modalRoot.innerHTML='';document.body.classList.remove('modal-open');}
  setMobileNav(false,false);
@@ -1178,9 +1178,9 @@ function renderSettings(){
  }else if(ss.configured)cloudActions=`<form class="sync-auth-form" data-form="cloud-auth"><div class="field-row"><div class="field"><label for="sync-email">邮箱地址</label><input id="sync-email" name="email" type="email" autocomplete="username" required placeholder="you@example.com" /></div><div class="field"><label for="sync-password">密码（至少 8 位）</label><input id="sync-password" name="password" type="password" autocomplete="current-password" minlength="8" required placeholder="输入账号密码" /></div></div><div class="sync-auth-actions"><button class="btn primary" type="submit" name="intent" value="signin">${icon('check',14)} 登录并同步</button><button class="btn" type="submit" name="intent" value="signup">创建账号</button><button class="btn soft" type="button" data-action="sync-reset-password">忘记密码</button></div></form><p class="sync-help">若新账号启用了邮箱验证，请先完成邮件验证，再返回这里登录。</p>`;
  else cloudActions=`<div class="sync-action-block"><p>填写 Supabase 项目的 Project URL 和 publishable key（旧版 anon key 也可以），然后注册或登录。新项目需先初始化工作区数据表与 RLS 安全策略。</p><ol class="sync-steps"><li>从 Project Connect / API Keys 页面复制 URL 和 publishable key。</li><li>配置 Authentication 允许的站点地址与登录方式。</li><li>保存连接配置后，创建账号或登录。</li></ol></div>`;
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、记账、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length+state.ledgerTransactions.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
- <section class="setting-card"><h3>数据备份与迁移</h3><p>完整 ZIP 备份包含工作区数据、图片和普通附件；旧版 JSON 仍可导入，但不包含媒体二进制。</p><div class="setting-actions"><button class="btn primary" data-action="export-data">${icon('download',15)} 导出完整备份 ZIP</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入 ZIP / JSON 备份</label><input id="import-file" type="file" accept=".zip,.json,application/zip,application/json" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>导入数据会替换当前本机工作区。云端与本机同时修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
+ <section class="setting-card"><h3>数据备份与迁移</h3><p>可随时导出 JSON 备份；启用云同步后，也会保存到账号云端工作区。</p><div class="setting-actions"><button class="btn primary" data-action="export-data">${icon('download',15)} 导出工作区 JSON</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入备份 JSON</label><input id="import-file" type="file" accept="application/json,.json" style="display:none" /></div><div class="notice"><strong>数据保护：</strong>导入数据会替换当前本机工作区。云端与本机同时修改时，系统会暂停自动上传并让你选择版本。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、记账数据、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}<details class="settings-advanced"><summary><span>容量监控与附件维护</span><small>项目用量 · 孤儿文件清理</small></summary><div class="settings-advanced-body">${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}</div></details><details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.1.2</strong><small>当前版本：备份恢复上传读回验证</small></span></summary><div class="release-notes-body"><p>V21.1.2：完整备份恢复改用 Supabase Storage SDK 上传，逐个读回校验文件大小、SHA-256、MIME，并验证图片预览和附件下载签名 URL；全部验证通过后才提交工作区。</p><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
+ <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.0.9</strong><small>当前版本：资源标签联动与记账筛选优化</small></span></summary><div class="release-notes-body"><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1559,152 +1559,8 @@ function removeItem(type,id){
  if(patch){adjustUndoPatchArrayIndexes(patch,before,pendingDeleteUndos);showUndoToast({id:uid('undo'),type,label,createdAt:Date.now(),expiresAt:Date.now()+UNDO_DELETE_WINDOW_MS,patch,mediaCandidates});}
  renderApp();renderUndoToasts();
 }
-function downloadText(text,filename,mime='text/plain;charset=utf-8'){const blob=new Blob([text],{type:mime});downloadBlob(blob,filename);}
-function downloadBlob(blob,filename){const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
-const COMPLETE_BACKUP_FORMAT='zhixing-workspace-complete-backup';
-const BACKUP_MEDIA_TOKEN_PREFIX='zhixing-backup-media://';
-const BACKUP_MEDIA_MAX_BYTES=50*1024*1024;
-const BACKUP_OFFLINE_RESTORE_MAX_BYTES=1024*1024;
-const BACKUP_ALLOWED_MEDIA_MIMES=new Set(['image/png','image/jpeg','image/gif','image/webp','image/avif','image/bmp','application/pdf','text/plain','text/csv','text/markdown','application/json','application/zip','application/x-zip-compressed','application/x-zip','multipart/x-zip','application/gzip','application/octet-stream','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','application/msword','application/vnd.ms-excel','application/vnd.ms-powerpoint']);
-const backupTextEncoder=new TextEncoder();
-const backupTextDecoder=new TextDecoder('utf-8',{fatal:true});
-function backupReadAttribute(tag,name){const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');const match=new RegExp("\\b"+escaped+"\\s*=\\s*([\"'])(.*?)\\1","i").exec(tag);return match?match[2]:'';}
-function backupSafeFilename(value,fallback){const safe=String(value||'').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').replace(/^\.+/,'').slice(0,180).trim();return safe||fallback;}
-function backupExtensionForMime(mime){const map={'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp','image/avif':'avif','image/bmp':'bmp','application/pdf':'pdf','application/zip':'zip','application/gzip':'gz','application/json':'json','application/octet-stream':'bin','text/plain':'txt','text/csv':'csv','text/markdown':'md','application/msword':'doc','application/vnd.openxmlformats-officedocument.wordprocessingml.document':'docx','application/vnd.ms-excel':'xls','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'xlsx','application/vnd.ms-powerpoint':'ppt','application/vnd.openxmlformats-officedocument.presentationml.presentation':'pptx'};return map[String(mime||'').toLowerCase()]||'bin';}
-function backupDataUrlToBytes(value){const match=/^data:([^;,]+);base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(String(value||''));if(!match)throw new Error('发现无法识别的图片或附件 Data URL，完整备份已中止。');const binary=atob(match[2].replace(/\s/g,''));const bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return {bytes,mime:match[1].toLowerCase()};}
-function backupBytesToBase64(bytes){let binary='';const chunk=0x8000;for(let offset=0;offset<bytes.length;offset+=chunk)binary+=String.fromCharCode(...bytes.subarray(offset,Math.min(offset+chunk,bytes.length)));return btoa(binary);}
-function backupBytesToDataUrl(bytes,mime){return 'data:'+(mime||'application/octet-stream')+';base64,'+backupBytesToBase64(bytes);}
-function backupWalkStrings(value,visitor){if(typeof value==='string')return visitor(value);if(Array.isArray(value))return value.map(item=>backupWalkStrings(item,visitor));if(value&&typeof value==='object'){const output={};for(const key of Object.keys(value))output[key]=backupWalkStrings(value[key],visitor);return output;}return value;}
-function backupSniffMediaMime(bytes){
- const data=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes||[]);
- const starts=(values)=>values.every((value,index)=>data[index]===value);
- if(starts([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]))return 'image/png';
- if(starts([0xff,0xd8,0xff]))return 'image/jpeg';
- if(data.length>=6&&String.fromCharCode(...data.subarray(0,3))==='GIF'&&['87a','89a'].includes(String.fromCharCode(...data.subarray(3,6))))return 'image/gif';
- if(data.length>=12&&String.fromCharCode(...data.subarray(0,4))==='RIFF'&&String.fromCharCode(...data.subarray(8,12))==='WEBP')return 'image/webp';
- if(starts([0x42,0x4d]))return 'image/bmp';
- if(data.length>=12&&String.fromCharCode(...data.subarray(4,8))==='ftyp'){
-  const brands=String.fromCharCode(...data.subarray(8,12));
-  if(['avif','avis','mif1','msf1'].includes(brands))return 'image/avif';
- }
- if(data.length>=5&&String.fromCharCode(...data.subarray(0,5))==='%PDF-')return 'application/pdf';
- return '';
-}
-function backupDetectMediaMime(bytes,declaredMime,filename){
- const sniffed=backupSniffMediaMime(bytes);if(sniffed)return sniffed;
- const declared=String(declaredMime||'').toLowerCase().split(';')[0].trim();
- const extension=String(filename||'').toLowerCase().match(/\.([a-z0-9]{1,10})$/)?.[1]||'';
- const extensionMimes={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif',bmp:'image/bmp',pdf:'application/pdf',txt:'text/plain',csv:'text/csv',md:'text/markdown',json:'application/json',zip:'application/zip',gz:'application/gzip',doc:'application/msword',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',xls:'application/vnd.ms-excel',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',ppt:'application/vnd.ms-powerpoint',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation'};
- if((!declared||declared==='application/octet-stream'||declared==='binary/octet-stream')&&extensionMimes[extension])return extensionMimes[extension];
- return declared||extensionMimes[extension]||'application/octet-stream';
-}
-function backupNormalizeProjectUrl(value){try{return new URL(String(value||'')).origin.toLowerCase();}catch(_){return '';}}
-function backupMediaFingerprint(size,sha256){return String(size)+':'+String(sha256||'').toLowerCase();}
-function backupReadStorageOwner(reference){const match=/^supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/[a-z0-9][a-z0-9._-]{0,159}$/i.exec(String(reference||''));return match?match[1].toLowerCase():'';}
-function backupIsStorageNotFound(error){const status=Number(error&&((error.statusCode)||(error.status)||(error.context&&error.context.status)));return status===404||/object\s+not\s+found|not\s+found/i.test(String(error&&error.message||error||''));}
-async function backupReadExistingStorageMedia(sync,reference,archiveApi){
- const blob=await sync.downloadMediaFile(reference);if(!blob||typeof blob.arrayBuffer!=='function')throw new Error('Storage 未返回有效媒体对象。');
- const bytes=new Uint8Array(await blob.arrayBuffer());if(bytes.byteLength>BACKUP_MEDIA_MAX_BYTES)throw new Error('当前 Storage 对象超过单文件备份上限。');
- const mime=backupDetectMediaMime(bytes,blob.type,'');const sha256=await archiveApi.sha256Hex(bytes);
- return {reference,bytes,size:bytes.byteLength,sha256,mime,storedMime:String(blob.type||'').toLowerCase().split(';')[0].trim()};
-}
-async function backupVerifyRestoredCloudMedia(sync,reference,item,archiveApi,userId){
- const owner=backupReadStorageOwner(reference);
- if(!owner||owner!==String(userId||'').toLowerCase())throw new Error('恢复后的附件引用不属于当前登录账号：'+item.filename);
- if(!sync||typeof sync.downloadMediaFile!=='function'||typeof sync.resolveMediaUrl!=='function')throw new Error('同步客户端缺少附件读回或签名 URL 验证能力，请刷新到最新版本后重试。');
- let blob;
- try{blob=await sync.downloadMediaFile(reference);}catch(error){throw new Error('附件「'+item.filename+'」已提交上传，但 Storage 读回失败；工作区尚未恢复。请检查 Storage 读取权限（SELECT/RLS）后重试。'+String(error&&error.message||error));}
- if(!blob||typeof blob.arrayBuffer!=='function')throw new Error('附件「'+item.filename+'」上传后未能从 Storage 读回有效文件。');
- const bytes=new Uint8Array(await blob.arrayBuffer());
- if(bytes.byteLength!==item.size)throw new Error('附件「'+item.filename+'」上传后大小不一致，已阻止恢复。');
- const digest=await archiveApi.sha256Hex(bytes);
- if(digest.toLowerCase()!==String(item.sha256||'').toLowerCase())throw new Error('附件「'+item.filename+'」上传后 SHA-256 不一致，已阻止恢复。');
- const actualMime=backupDetectMediaMime(bytes,blob.type,item.filename);
- if(actualMime!==item.mimeType)throw new Error('附件「'+item.filename+'」上传后的 MIME 类型不一致（'+actualMime+' / '+item.mimeType+'），已阻止恢复。');
- let inlineUrl='',downloadUrl='';
- try{
-  inlineUrl=await sync.resolveMediaUrl(reference,false,undefined,true);
-  downloadUrl=await sync.resolveMediaUrl(reference,true,item.filename,true);
-  const validSignedUrl=value=>{try{return ['https:','http:'].includes(new URL(String(value||'')).protocol);}catch(_){return false;}};
-  if(!validSignedUrl(inlineUrl)||!validSignedUrl(downloadUrl))throw new Error('Storage 未返回有效的预览或下载签名 URL。');
-  if(!new URL(downloadUrl).searchParams.has('download'))throw new Error('Storage 下载链接缺少 download 参数，附件可能只会被预览而无法按文件下载。');
-  // createSignedUrl only proves that the API returned a URL. It does not prove
-  // that this URL can actually retrieve the private object from the browser.
-  // Supabase Storage supports HEAD on signed object URLs; checking both links
-  // validates policy, token, CORS and metadata without downloading the full file
-  // a second time (important for 50 MiB attachments).
-  const verifySignedHead=async(url,label)=>{
-   let response;
-   try{response=await fetch(url,{method:'HEAD',cache:'no-store',credentials:'omit',redirect:'follow'});}
-   catch(fetchError){throw new Error(label+'链接无法从浏览器访问：'+String(fetchError&&fetchError.message||fetchError)+'。请检查 Storage CORS 和 SELECT/RLS 策略。');}
-   if(!response||!response.ok)throw new Error(label+'链接返回 HTTP '+(response&&response.status||'未知')+'，对象暂不可访问。');
-   const responseMime=String(response.headers&&response.headers.get('content-type')||'').toLowerCase().split(';')[0].trim();
-   if(responseMime&&responseMime!==item.mimeType)throw new Error(label+'链接返回的 MIME 类型不正确：'+responseMime+'，预期 '+item.mimeType+'。');
-   const disposition=String(response.headers&&response.headers.get('content-disposition')||'').toLowerCase();
-   if(label==='下载'&&disposition&&!disposition.startsWith('attachment'))throw new Error('下载链接没有返回 attachment Content-Disposition。');
-   return true;
-  };
-  await verifySignedHead(inlineUrl,'预览');
-  await verifySignedHead(downloadUrl,'下载');
- }catch(error){throw new Error('附件「'+item.filename+'」已写入 Storage，但预览/下载链路验证失败；工作区尚未恢复。请检查 Storage 读取策略、签名 URL 和 CORS 配置。'+String(error&&error.message||error));}
- return {reference,size:bytes.byteLength,sha256:digest,mime:actualMime,inlineUrl,downloadUrl};
-}
-async function backupRewriteHtmlForExport(html,mediaContext){
- const tagPattern=/<(img|a)\b[^>]*>/gi;let output='';let cursor=0;let match;
- while((match=tagPattern.exec(html))){
-  output+=html.slice(cursor,match.index);const tag=match[0];const tagName=match[1].toLowerCase();const className=backupReadAttribute(tag,'class').split(/\s+/);
-  const isManagedMedia=(tagName==='img'&&backupReadAttribute(tag,'src'))||(tagName==='a'&&className.includes('rich-attachment')&&backupReadAttribute(tag,'href'));
-  if(!isManagedMedia){output+=tag;cursor=tagPattern.lastIndex;continue;}
-  const attributeName=tagName==='img'?'src':'href';const attrPattern=new RegExp(`\\b(${attributeName})\\s*=\\s*([\"'])(.*?)\\2`,'i');const attr=attrPattern.exec(tag);
-  if(!attr){output+=tag;cursor=tagPattern.lastIndex;continue;}
-  const source=attr[3];
-  if(!/^data:/i.test(source)&&!/^supabase-storage:\/\/knowledge-media\//i.test(source)){
-   if(/^https?:\/\//i.test(source))mediaContext.externalAssets.set(source,{url:source,kind:tagName==='img'?'image':'attachment',filename:backupReadAttribute(tag,'download')||backupReadAttribute(tag,'alt')||''});
-   output+=tag;cursor=tagPattern.lastIndex;continue;
-  }
-  let entry=mediaContext.bySource.get(source);
-  if(!entry){
-   const id='m'+String(mediaContext.media.length+1).padStart(6,'0');let bytes,mime,filename,sourceType,sourceReference='';
-   if(/^data:/i.test(source)){
-    const decoded=backupDataUrlToBytes(source);bytes=decoded.bytes;filename=tagName==='a'?backupReadAttribute(tag,'download'):backupReadAttribute(tag,'alt');mime=backupDetectMediaMime(bytes,decoded.mime,filename);sourceType='inline';
-   }else{
-    const sync=window.EmbeddedSync;if(!sync||typeof sync.downloadMediaFile!=='function')throw new Error('工作区包含 Supabase 云端附件，但当前同步客户端不可用。请刷新页面后重试。');
-    const blob=await sync.downloadMediaFile(source);bytes=new Uint8Array(await blob.arrayBuffer());filename=tagName==='a'?backupReadAttribute(tag,'download'):backupReadAttribute(tag,'alt');mime=backupDetectMediaMime(bytes,blob.type,filename);sourceType='supabase';sourceReference=source;
-   }
-   if(!BACKUP_ALLOWED_MEDIA_MIMES.has(mime))throw new Error('不支持备份该附件类型：'+mime+'。请先将文件转换为常见图片或文档格式。');
-   if(bytes.byteLength>BACKUP_MEDIA_MAX_BYTES)throw new Error('附件超过 50 MiB 备份安全上限：'+(filename||source.slice(-40)));
-   filename=backupSafeFilename(filename,(tagName==='img'?'image-':'attachment-')+id+'.'+backupExtensionForMime(mime));
-   entry={id,bytes,mime,filename,sourceType,sourceReference};mediaContext.bySource.set(source,entry);mediaContext.media.push(entry);
-  }
-  const portable=BACKUP_MEDIA_TOKEN_PREFIX+entry.id;const replacement=tag.slice(0,attr.index)+attributeName+'='+attr[2]+portable+attr[2]+tag.slice(attr.index+attr[0].length);
-  output+=replacement;cursor=tagPattern.lastIndex;
- }
- output+=html.slice(cursor);return output;
-}
-async function backupRewriteStateForExport(source){
- const mediaContext={bySource:new Map(),media:[],externalAssets:new Map()};
- async function visit(value){if(typeof value==='string')return backupRewriteHtmlForExport(value,mediaContext);if(Array.isArray(value)){const output=[];for(const item of value)output.push(await visit(item));return output;}if(value&&typeof value==='object'){const output={};for(const key of Object.keys(value))output[key]=await visit(value[key]);return output;}return value;}
- const rewritten=await visit(source);return {state:rewritten,media:mediaContext.media,externalAssets:Array.from(mediaContext.externalAssets.values())};
-}
-async function exportData(){
- if(workspaceRecovery.active){showToast('当前数据尚未恢复；请使用恢复页面中的“下载原始本地数据”。');return;}
- try{
-  const archiveApi=window.EmbeddedBackupArchive;if(!archiveApi)throw new Error('完整备份模块尚未加载，请刷新页面后重试。');
-  showToast('正在整理工作区和图片/附件…');const snapshot=JSON.parse(JSON.stringify(state));const prepared=await backupRewriteStateForExport(snapshot);
-  const workspaceBytes=backupTextEncoder.encode(JSON.stringify({app:'zhixing-workspace',version:5,exportedAt:new Date().toISOString(),state:prepared.state},null,2));
-  const files=[{name:'workspace.json',data:workspaceBytes}];const mediaManifest=[];
-  for(let index=0;index<prepared.media.length;index++){
-   const item=prepared.media[index];const path='media/'+item.id+'.'+backupExtensionForMime(item.mime);const digest=await archiveApi.sha256Hex(item.bytes);
-   files.push({name:path,data:item.bytes});mediaManifest.push({id:item.id,path,mimeType:item.mime,filename:item.filename,size:item.bytes.byteLength,sha256:digest,sourceType:item.sourceType,...(item.sourceReference?{sourceReference:item.sourceReference}:{})});
-   if(prepared.media.length>1)showToast('正在备份附件 '+(index+1)+' / '+prepared.media.length+'…');
-  }
-  const sync=window.EmbeddedSync;const syncStatus=sync&&typeof sync.getStatus==='function'?sync.getStatus():null;const syncConfig=sync&&typeof sync.getConfig==='function'?sync.getConfig():null;
-  const manifest={format:COMPLETE_BACKUP_FORMAT,formatVersion:1,appVersion:'21.1.2',workspaceVersion:5,exportedAt:new Date().toISOString(),origin:syncStatus&&syncStatus.user&&syncConfig&&syncConfig.url?{projectUrl:backupNormalizeProjectUrl(syncConfig.url),userId:String(syncStatus.user.id||'').toLowerCase()}:null,workspace:{path:'workspace.json',size:workspaceBytes.byteLength,sha256:await archiveApi.sha256Hex(workspaceBytes)},media:mediaManifest,externalAssets:prepared.externalAssets};
-  files.unshift({name:'manifest.json',data:backupTextEncoder.encode(JSON.stringify(manifest,null,2))});const zipBytes=archiveApi.createZip(files);
-  downloadBlob(new Blob([zipBytes],{type:'application/zip'}),`zhixing-complete-backup-${todayStr()}.zip`);
-  const externalNote=prepared.externalAssets.length?'；另有 '+prepared.externalAssets.length+' 个外部网址媒体仍依赖原网站':'；图片和附件已一并打包';showToast('完整备份已生成，共 '+prepared.media.length+' 个媒体文件'+externalNote+'。');
- }catch(error){console.error('[Zhixing Backup] export failed',error);showToast('完整备份失败：'+String(error&&error.message||error));}
-}
+function downloadText(text,filename,mime='text/plain;charset=utf-8'){const blob=new Blob([text],{type:mime});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function exportData(){if(workspaceRecovery.active){showToast('当前数据尚未恢复；请使用恢复页面中的“下载原始本地数据”。');return;}const payload={app:'zhixing-workspace',version:5,exportedAt:new Date().toISOString(),state:state};downloadText(JSON.stringify(payload,null,2),`zhixing-workspace-backup-${todayStr()}.json`,'application/json;charset=utf-8');showToast('备份文件已生成，请保存到安全位置。');}
 function importData(text){try{
  if(typeof text!=='string')throw new Error('备份文件格式不正确。');
  const parsed=JSON.parse(text);
@@ -1714,139 +1570,19 @@ function importData(text){try{
  if(!isPlainObject(incoming))throw new Error('文件结构不匹配');
  if(workspaceRecovery.active&&typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported)throw new Error('请先下载原始本地数据，再导入备份。');
  const normalized=normalizeWorkspaceState(incoming,true);
- if(!confirm('导入旧版 JSON 会覆盖当前工作区。旧 JSON 不含图片和附件二进制；建议优先使用完整 ZIP 备份。是否继续？'))return;
+ if(!confirm('导入备份会覆盖当前浏览器中的工作区数据，建议先导出当前数据。是否继续？'))return;
  const wasRecovery=workspaceRecovery.active;
- if(wasRecovery){try{localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));}catch(storageError){throw new Error('备份已通过结构校验，但浏览器无法写入本地存储；原始数据仍保留。'+String(storageError&&storageError.message||storageError));}state=normalized;workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};clearPendingDeleteUndo();notifyEmbeddedSyncLocalSave();}
- else{const previousState=state;state=normalized;if(!save()){state=previousState;return;}}
- ui={...ui,page:'dashboard',modal:null};renderApp();showToast('JSON 工作区数据导入成功；该旧格式不包含媒体二进制。');
+ if(wasRecovery){
+  try{localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));}
+  catch(storageError){throw new Error('备份已通过结构校验，但浏览器无法写入本地存储；原始数据仍保留。'+String(storageError&&storageError.message||storageError));}
+  state=normalized;workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};clearPendingDeleteUndo();
+  notifyEmbeddedSyncLocalSave();
+ }else{
+  const previousState=state;state=normalized;
+  if(!save()){state=previousState;return;}
+ }
+ ui={...ui,page:'dashboard',modal:null};renderApp();showToast('数据导入成功');
  }catch(e){showToast('导入失败：'+String(e&&e.message||'备份结构无效；当前原始数据未被覆盖。'));}}
-async function importCompleteBackupFile(file){
- const archiveApi=window.EmbeddedBackupArchive;if(!archiveApi)throw new Error('完整备份模块尚未加载，请刷新页面后重试。');
- if(workspaceRecovery.active&&typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported)throw new Error('请先下载原始本地数据，再导入完整备份。');
- const archive=archiveApi.readZip(await file.arrayBuffer());const manifestBytes=archive.get('manifest.json');const workspaceBytes=archive.get('workspace.json');
- if(!manifestBytes||!workspaceBytes)throw new Error('完整备份缺少 manifest.json 或 workspace.json。');
- const manifest=JSON.parse(backupTextDecoder.decode(manifestBytes));
- if(!manifest||manifest.format!==COMPLETE_BACKUP_FORMAT||manifest.formatVersion!==1)throw new Error('不支持该完整备份格式或版本。');
- if(!manifest.workspace||manifest.workspace.path!=='workspace.json'||manifest.workspace.size!==workspaceBytes.byteLength||await archiveApi.sha256Hex(workspaceBytes)!==manifest.workspace.sha256)throw new Error('工作区数据完整性校验失败，未执行恢复。');
- if(!Array.isArray(manifest.media))throw new Error('完整备份中的媒体清单无效。');
- const mediaFiles=new Map();const archivePaths=new Set(['manifest.json','workspace.json']);
- for(const item of manifest.media){
-  if(!item||!/^m\d{6}$/.test(item.id)||typeof item.path!=='string'||item.path!==('media/'+item.id+'.'+backupExtensionForMime(item.mimeType))||mediaFiles.has(item.id)||archivePaths.has(item.path))throw new Error('备份媒体清单包含无效或重复的媒体 ID/路径。');
-  const bytes=archive.get(item.path);if(!bytes||bytes.byteLength!==item.size||bytes.byteLength>BACKUP_MEDIA_MAX_BYTES)throw new Error('备份媒体缺失或大小异常：'+item.filename);
-  if(await archiveApi.sha256Hex(bytes)!==item.sha256)throw new Error('媒体文件完整性校验失败：'+item.filename);
-  const mime=backupDetectMediaMime(bytes,item.mimeType,item.filename);if(!BACKUP_ALLOWED_MEDIA_MIMES.has(mime))throw new Error('备份包含不支持的媒体类型：'+mime);
-  const sourceReference=item.sourceReference?String(item.sourceReference):'';if(sourceReference&&!/^supabase-storage:\/\/knowledge-media\/[0-9a-f-]{36}\/[a-z0-9][a-z0-9._-]{0,159}$/i.test(sourceReference))throw new Error('备份媒体包含无效的原始 Storage 引用。');
-  archivePaths.add(item.path);mediaFiles.set(item.id,{...item,mimeType:mime,sourceReference,bytes});
- }
- if(Array.from(archive.keys()).some(path=>!archivePaths.has(path)))throw new Error('ZIP 包含未列入清单的额外文件，已拒绝恢复。');
- const parsed=JSON.parse(backupTextDecoder.decode(workspaceBytes));const incoming=window.EmbeddedWorkspaceSchema&&typeof window.EmbeddedWorkspaceSchema.unwrapBackup==='function'?window.EmbeddedWorkspaceSchema.unwrapBackup(parsed):(parsed&&parsed.state)||parsed;
- if(!isPlainObject(incoming))throw new Error('完整备份中的工作区数据结构无效。');normalizeWorkspaceState(incoming,true);
- const referencedTokens=new Set();backupWalkStrings(incoming,value=>{const pattern=/zhixing-backup-media:\/\/([a-z0-9-]+)/gi;let match;while((match=pattern.exec(value)))referencedTokens.add(match[1]);return value;});
- for(const id of referencedTokens)if(!mediaFiles.has(id))throw new Error('工作区引用了缺失的媒体文件：'+id);
- const missingTokens=Array.from(mediaFiles.keys()).filter(id=>!referencedTokens.has(id));if(missingTokens.length)throw new Error('备份中存在未被工作区引用的媒体文件，已拒绝恢复以避免隐藏数据丢失。');
- const totalMediaBytes=Array.from(mediaFiles.values()).reduce((sum,item)=>sum+item.size,0);const sync=window.EmbeddedSync;
- const syncStatus=sync&&typeof sync.getStatus==='function'?sync.getStatus():null;const syncConfig=sync&&typeof sync.getConfig==='function'?sync.getConfig():null;
- const uploadToCloud=Boolean(syncStatus&&syncStatus.user);
- if(uploadToCloud&&(!sync||typeof sync.restoreMediaFile!=='function'||typeof sync.downloadMediaFile!=='function'||typeof sync.resolveMediaUrl!=='function'))throw new Error('检测到 Supabase 登录账号，但当前同步客户端缺少完整备份恢复所需的上传、读回或签名链接接口。请刷新到同一版本的完整工程后重试；为避免附件丢失，已禁止静默降级为离线恢复。');
- if(mediaFiles.size&&!uploadToCloud&&totalMediaBytes>BACKUP_OFFLINE_RESTORE_MAX_BYTES)throw new Error('当前未登录 Supabase，浏览器本地存储容量有限。该备份包含 '+(totalMediaBytes/1024/1024).toFixed(2)+' MiB 图片/附件，超过离线恢复安全上限 1 MiB。请先登录 Supabase，再导入完整备份；小型离线备份可在媒体总大小不超过 1 MiB 时恢复。');
- const previousStorageReferences=uploadToCloud?Array.from(collectWorkspaceStorageMediaReferences(state)):[];
- let confirmMessage='将从完整 ZIP 备份恢复工作区及 '+mediaFiles.size+' 个图片/附件（'+(totalMediaBytes/1024/1024).toFixed(2)+' MiB），并覆盖当前本机数据。';
- if(uploadToCloud)confirmMessage+='\n\n恢复时会先校验并复用当前账号中内容相同的附件；需要上传的文件通过 Supabase SDK 写入，并逐个读回校验 SHA-256，同时验证预览和下载签名链接。所有媒体验证通过后才会保存工作区。';
- if(mediaFiles.size&&!uploadToCloud)confirmMessage+='\n\n当前未登录 Supabase，媒体将恢复为本地 Data URL；浏览器存储配额因设备而异。';
- if(manifest.externalAssets&&manifest.externalAssets.length)confirmMessage+='\n\n备份还包含 '+manifest.externalAssets.length+' 个外部网址媒体，这些文件未被打包，恢复后仍依赖原网址。';
- if(!confirm(confirmMessage+'\n是否继续？'))return;
- const uploadedReferences=[];let reusedCount=0,uploadedCount=0,offlineCount=0,verifiedCount=0;
- try{
-  const replacements=new Map();const restoredByFingerprint=new Map();const existingIndex=new Map();const loadedExistingRefs=new Map();let existingIndexBuilt=false;
-  const sourceOrigin=manifest.origin&&typeof manifest.origin==='object'?manifest.origin:null;
-  const sameSourceAccount=Boolean(uploadToCloud&&sourceOrigin&&backupNormalizeProjectUrl(sourceOrigin.projectUrl)===backupNormalizeProjectUrl(syncConfig&&syncConfig.url)&&String(sourceOrigin.userId||'').toLowerCase()===String(syncStatus.user.id||'').toLowerCase());
-  async function readExistingReference(reference){
-   if(loadedExistingRefs.has(reference))return loadedExistingRefs.get(reference);
-   const task=backupReadExistingStorageMedia(sync,reference,archiveApi);loadedExistingRefs.set(reference,task);
-   try{return await task;}catch(error){loadedExistingRefs.delete(reference);throw error;}
-  }
-  async function buildExistingIndex(){
-   if(existingIndexBuilt)return;existingIndexBuilt=true;
-   for(let index=0;index<previousStorageReferences.length;index++){
-    const reference=previousStorageReferences[index];showToast('正在比对已有附件 '+(index+1)+' / '+previousStorageReferences.length+'，避免重复占用空间…');
-    try{const existing=await readExistingReference(reference);const key=backupMediaFingerprint(existing.size,existing.sha256);if(!existingIndex.has(key))existingIndex.set(key,existing);}
-    catch(error){console.warn('[Zhixing Backup] existing media could not be indexed; it will not be reused.',reference,error);}
-   }
-  }
-  async function reuseExistingReference(existing,item){
-   if(!existing||existing.size!==item.size||existing.sha256.toLowerCase()!==String(item.sha256).toLowerCase()||existing.mime!==item.mimeType)return '';
-   // Keep the existing Storage path. If its metadata is stale (for example
-   // image/png bytes stored as application/octet-stream), repair Content-Type
-   // in place instead of uploading a second object under a random new path.
-   if(existing.storedMime!==item.mimeType){
-    if(typeof sync.updateMediaFileContentType!=='function')return '';
-    try{
-     await sync.updateMediaFileContentType(existing.reference,new Blob([item.bytes],{type:item.mimeType}),item.mimeType);
-    }catch(error){
-     console.warn('[Zhixing Backup] in-place media metadata repair failed; a verified replacement will be uploaded.',existing.reference,error);
-     return '';
-    }
-   }
-   return existing.reference;
-  }
-  let mediaIndex=0;
-  for(const [id,item] of mediaFiles){
-   mediaIndex++;showToast('正在恢复图片/附件 '+mediaIndex+' / '+mediaFiles.size+'：'+item.filename);
-   const fingerprint=backupMediaFingerprint(item.size,item.sha256);let replacement=restoredByFingerprint.get(fingerprint)||'';
-   if(!replacement&&uploadToCloud){
-    if(sameSourceAccount&&item.sourceReference&&backupReadStorageOwner(item.sourceReference)===String(syncStatus.user.id||'').toLowerCase()){
-     try{
-      const existing=await readExistingReference(item.sourceReference);
-      replacement=await reuseExistingReference(existing,item);
-     }catch(error){
-      if(!backupIsStorageNotFound(error))throw new Error('无法核验原 Supabase 附件「'+item.filename+'」。为避免重复上传，请检查网络和 Storage 权限后重试。'+String(error&&error.message||error));
-     }
-    }
-    if(!replacement){
-     await buildExistingIndex();const existing=existingIndex.get(fingerprint);if(existing)replacement=await reuseExistingReference(existing,item);
-    }
-   }
-   if(replacement){reusedCount++;}
-   else if(uploadToCloud){
-    const fileToUpload=new File([item.bytes],backupSafeFilename(item.filename,item.id+'.'+backupExtensionForMime(item.mimeType)),{type:item.mimeType||'application/octet-stream'});
-    if(typeof sync.restoreMediaFile!=='function')throw new Error('当前同步客户端不支持经过验证的完整备份恢复上传，请将网站全部文件更新到 V21.1.2 后重试。');
-    replacement=await sync.restoreMediaFile(fileToUpload,item.mimeType||'application/octet-stream');uploadedReferences.push(replacement);uploadedCount++;
-   }else{replacement=backupBytesToDataUrl(item.bytes,item.mimeType||'application/octet-stream');offlineCount++;}
-   if(uploadToCloud){
-    await backupVerifyRestoredCloudMedia(sync,replacement,item,archiveApi,syncStatus.user.id);
-    verifiedCount++;
-   }
-   replacements.set(id,replacement);restoredByFingerprint.set(fingerprint,replacement);
-  }
-  const restored=backupWalkStrings(incoming,value=>value.replace(/zhixing-backup-media:\/\/([a-z0-9-]+)/gi,(token,id)=>{if(!replacements.has(id))throw new Error('找不到媒体恢复映射：'+id);return replacements.get(id);}));
-  let unresolvedToken='';backupWalkStrings(restored,value=>{const match=/zhixing-backup-media:\/\/[a-z0-9-]+/i.exec(value);if(match)unresolvedToken=match[0];return value;});
-  if(unresolvedToken)throw new Error('工作区仍残留未解析的备份媒体引用：'+unresolvedToken+'，已阻止提交。');
-  const normalized=normalizeWorkspaceState(restored,true);const previousState=state;
-  if(uploadToCloud){
-   const normalizedRefs=collectWorkspaceStorageMediaReferences(normalized);
-   for(const reference of replacements.values())if(String(reference).startsWith('supabase-storage://')&&!normalizedRefs.has(reference))throw new Error('数据归一化后丢失了媒体引用：'+reference+'，已阻止提交。');
-  }
-  if(workspaceRecovery.active){
-   try{localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));}catch(storageError){throw new Error('媒体已恢复，但浏览器无法写入工作区；原始数据仍保留。'+String(storageError&&storageError.message||storageError));}
-   state=normalized;workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};clearPendingDeleteUndo();notifyEmbeddedSyncLocalSave();
-  }else{state=normalized;if(!save()){state=previousState;throw new Error('浏览器未能保存恢复后的工作区；原有工作区已保留。');}}
-  ui={...ui,page:'dashboard',modal:null};renderApp();resolveRichStorageReferences(document);
-  let cleanupMessage='';
-  if(uploadToCloud&&previousStorageReferences.length&&typeof sync.cleanupRemovedMedia==='function'){
-   const currentRefs=collectWorkspaceStorageMediaReferences(normalized);const obsolete=previousStorageReferences.filter(reference=>!currentRefs.has(reference));
-   if(obsolete.length){try{const cleanup=await sync.cleanupRemovedMedia(obsolete);if(cleanup&&cleanup.deletedObjects)cleanupMessage='；清理旧媒体 '+cleanup.deletedObjects+' 个';}
-    catch(cleanupError){console.warn('[Zhixing Backup] previous media cleanup deferred.',cleanupError);cleanupMessage='；旧附件已标记为待清理，可稍后在 Storage 清理中回收';}}
-  }
-  const mediaResult=uploadToCloud?('，复用 '+reusedCount+' 个，新增上传 '+uploadedCount+' 个，Storage 读回及预览/下载验证 '+verifiedCount+' 个'+cleanupMessage):('，恢复本地媒体 '+offlineCount+' 个');
-  showToast('完整备份恢复成功：工作区及 '+mediaFiles.size+' 个媒体引用已恢复'+mediaResult+'。');
- }catch(error){
-  if(uploadedReferences.length&&sync&&typeof sync.removeUploadedMediaReferences==='function'){
-   try{await sync.removeUploadedMediaReferences(uploadedReferences);}catch(cleanupError){console.warn('[Zhixing Backup] rollback of uploaded media failed',cleanupError);}
-  }
-  throw error;
- }
-}
-async function importBackupFile(file){try{if(!file) return;const header=new Uint8Array(await file.slice(0,4).arrayBuffer());const isZip=header.length>=4&&header[0]===0x50&&header[1]===0x4b&&(header[2]===0x03||header[2]===0x05||header[2]===0x07);if(isZip){await importCompleteBackupFile(file);return;}importData(await file.text());}catch(error){console.error('[Zhixing Backup] import failed',error);showToast('备份导入失败：'+String(error&&error.message||error));}}
 function resetWorkspaceFromRecovery(){
  if(!workspaceRecovery.active)return;
  if(typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported){showToast('请先下载原始本地数据，再执行重置。');return;}
@@ -2261,7 +1997,7 @@ document.addEventListener('change',function(e){
  const preferredId=catalogItem?.categoryId||selected?.id||'';
  if(preferredId&&Array.from(select.options).some(option=>option.value===preferredId))select.value=preferredId;
 });
-document.addEventListener('change',function(e){if(e.target.id==='recovery-import-file'&&e.target.files&&e.target.files[0]){if(typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported){showToast('请先下载原始本地数据，再导入备份。');e.target.value='';return;}const file=e.target.files[0];importBackupFile(file);e.target.value='';return;}if(e.target.id==='record-date-jump'&&/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)){ui.recordSelectedDate=e.target.value;ui.recordMonth=e.target.value.slice(0,7);renderApp();return;}if(e.target.id==='record-filter'){ui.recordFilter=e.target.value;renderApp();return;}if(e.target.id==='import-file'&&e.target.files&&e.target.files[0]){const file=e.target.files[0];importBackupFile(file);e.target.value='';}});
+document.addEventListener('change',function(e){if(e.target.id==='recovery-import-file'&&e.target.files&&e.target.files[0]){if(typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported){showToast('请先下载原始本地数据，再导入备份。');e.target.value='';return;}const file=e.target.files[0];file.text().then(importData).catch(()=>showToast('无法读取该备份文件'));e.target.value='';return;}if(e.target.id==='record-date-jump'&&/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)){ui.recordSelectedDate=e.target.value;ui.recordMonth=e.target.value.slice(0,7);renderApp();return;}if(e.target.id==='record-filter'){ui.recordFilter=e.target.value;renderApp();return;}if(e.target.id==='import-file'&&e.target.files&&e.target.files[0]){const file=e.target.files[0];file.text().then(importData).catch(()=>showToast('无法读取该文件'));e.target.value='';}});
 document.addEventListener('keydown',function(e){const editingTarget=e.target&&e.target.closest&&e.target.closest('input,textarea,select,[contenteditable="true"],[data-rich-editor]');if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='z'&&!e.shiftKey&&pendingDeleteUndos.length&&!editingTarget&&!ui.modal){e.preventDefault();undoLastDelete();return;}if(e.key==='Escape'&&ui.modal){if(hasPendingRichUpload(document.querySelector('#modal-root')||document)){e.preventDefault();showToast('图片或附件仍在读取/上传，请等待插入完成后再关闭编辑窗口。');return;}ui.modal=null;ui.recordId=null;renderApp();e.preventDefault();return;}if(e.key==='Escape'&&document.getElementById('sidebar')?.classList.contains('open')){setMobileNav(false);e.preventDefault();return;}if(e.key==='Tab'&&ui.modal){const dialog=document.querySelector('#modal-root [role="dialog"]');if(dialog){const items=Array.from(dialog.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(!items.length){e.preventDefault();dialog.focus();return;}const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();return;}if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();return;}}}if(e.key==='Tab'&&!ui.modal&&document.getElementById('sidebar')?.classList.contains('open')&&window.matchMedia('(max-width: 900px)').matches){const sidebar=document.getElementById('sidebar');const items=Array.from(sidebar.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.offsetWidth||el.offsetHeight||el.getClientRects().length);if(items.length){const first=items[0],last=items[items.length-1];if(e.shiftKey&&(document.activeElement===first||!sidebar.contains(document.activeElement))){e.preventDefault();last.focus();return;}if(!e.shiftKey&&(document.activeElement===last||!sidebar.contains(document.activeElement))){e.preventDefault();first.focus();return;}}}if(e.key!=='Enter'&&e.key!==' ')return;const el=e.target.closest('[role="button"][tabindex="0"][data-action]');if(el&&e.target===el&&!el.matches('button,a,input,textarea,select')){e.preventDefault();el.click();return;}const resourceCard=e.target.closest('.resource-card[data-resource-id]');if(resourceCard&&e.target===resourceCard){e.preventDefault();ui.resourceId=resourceCard.dataset.resourceId;ui.resourceMode='view';ui.modal='resource-detail';renderApp();}});
 window.EmbeddedLearningApp={
  getState:()=>JSON.parse(JSON.stringify(state)),

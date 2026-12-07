@@ -123,19 +123,3 @@ test('rejects invalid ledger amounts, dates, and transaction types', () => {
   assert.ok(issues.some(message => message.includes('ledgerTransactions[0].type')));
   assert.ok(issues.some(message => message.includes('ledgerTransactions[0].amountCents')));
 });
-
-test('allows rich-text content up to 2 MB for bounded offline media Data URLs', () => {
-  const content = 'x'.repeat(1500000);
-  assert.deepEqual(schema.validate(validWorkspace({
-    records: [{ id: 'r-media', title: '离线媒体正文', date: '2026-12-07', content }],
-    notes: [{ id: 'n-media', title: '离线媒体卡片', content }],
-  })), []);
-});
-
-test('rejects rich-text content exceeding the 2 MB safety ceiling', () => {
-  const content = 'x'.repeat(2000001);
-  const issues = schema.validate(validWorkspace({
-    notes: [{ id: 'n-too-large', title: '过大正文', content }],
-  }));
-  assert.ok(issues.some(message => message.includes('notes[0].content')));
-});

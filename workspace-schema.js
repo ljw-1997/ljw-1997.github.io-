@@ -70,11 +70,7 @@
       // labels or non-string values. The app normalizer canonicalizes it to one of
       // 工作 / 学习 / 生活 before strict validation and persistence. Do not reject
       // an otherwise recoverable workspace here, including during mixed-cache deploys.
-      for (const key of ['category', 'next', 'createdAt', 'updatedAt']) optionalString(item, key, path);
-      // Rich-text HTML may contain small offline Data URLs after restoring a ZIP backup.
-      // The backup importer separately caps offline media payloads to stay within
-      // browser localStorage quotas; cloud-restored media remains a short Storage ref.
-      optionalString(item, 'content', path, 2000000);
+      for (const key of ['category', 'content', 'next', 'createdAt', 'updatedAt']) optionalString(item, key, path);
     });
 
     validateArray('resources', (item, path) => {
@@ -93,9 +89,7 @@
     validateArray('notes', (item, path) => {
       requiredString(item, 'id', path, 200);
       requiredString(item, 'title', path, 1000);
-      for (const key of ['category', 'createdAt', 'updatedAt']) optionalString(item, key, path);
-      // Allow the Base64 expansion of the bounded offline media restore path.
-      optionalString(item, 'content', path, 2000000);
+      for (const key of ['category', 'content', 'createdAt', 'updatedAt']) optionalString(item, key, path);
     });
 
     // Ledger v5 collections are optional when validating older v4 workspaces;
