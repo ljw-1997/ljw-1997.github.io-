@@ -84,3 +84,10 @@ python3 tests/ui-layout-chromium.py
 - `resource-library-chromium.py` 通过 Chromium 验证资源删除、孤儿标签清理、共享标签保留和筛选恢复。
 - `ledger-filtering.test.cjs` 验证默认全部记账人合计、单人筛选、人员与收入/支出组合筛选及过期人员筛选回退。
 - `ledger-module-chromium.py` 通过两名记账人、收入和支出实测，检查统计卡片、分类分布、记账人统计、月度趋势和明细的筛选一致性。
+
+
+## V21.1.0 完整图片与附件备份测试
+
+- `backup-archive.test.cjs` 验证 ZIP 二进制往返、UTF-8 路径、CRC32 损坏检测、路径穿越拒绝、压缩方式检查及 SHA-256。
+- `complete-backup-contract.test.cjs` 检查完整备份 UI、媒体导出/恢复、Supabase 用户归属校验和旧 JSON 兼容。
+- `complete-backup-chromium.py` 在 Chromium 中执行完整闭环：导出含去重图片与 PDF 的 ZIP、校验媒体原始字节和清单，再导入空工作区；同时模拟 Supabase 私有 Storage 下载和恢复上传，并验证超出 1 MiB 的离线恢复被提前阻止。
