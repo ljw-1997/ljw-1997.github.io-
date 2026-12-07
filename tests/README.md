@@ -9,7 +9,8 @@ node --test tests/*.test.cjs
 当前回归测试覆盖：
 
 - v5 工作区 Schema、v4 到 v5 迁移、旧数据白名单归一化、学习地图遗留字段剔除和损坏数据恢复保护；
-- 同标签页刷新后的未过期删除撤销队列恢复、离线 Data URL 附件 256 KiB/正文/工作区容量预检，以及同步指数退避、联网恢复和标签页唤醒契约；
+- IndexedDB 媒体引用格式、ZIP32 完整备份读写、CRC32 校验、ZIP 路径穿越拒绝和备份清单完整性；
+- 同标签页刷新后的未过期删除撤销队列恢复、离线 IndexedDB Blob 附件 50 MiB/正文容量预检、旧 Data URL 迁移，以及同步指数退避、联网恢复和标签页唤醒契约；
 - 记账人、收支分类、可复用事项模板、整数分金额、历史名称快照及交易数据校验；
 - 资源收藏列表筛选、详情弹窗、编辑/保存/删除、外部链接和旧分类兼容；
 - 日常记录、资源收藏与知识卡片的创建、编辑、撤销和本地保存失败回滚；
@@ -79,13 +80,13 @@ python3 tests/ui-layout-chromium.py
 该测试验证六个主页面在桌面及 390px 手机视口下无横向溢出，记账页桌面采用双列、移动端自动单列，记账管理/设置高级区/发布说明默认折叠，知识库空状态只有一个创建入口，空记账趋势不渲染空柱图，并对关键空状态的页面内容高度设置回归阈值。
 
 
-## V21.1.0 数据安全回归
+## V21.2.0 离线附件与删除撤销 Chromium 回归
 
 ```bash
-python3 tests/v21.1.0-safety-chromium.py
+python3 tests/v21.2.0-offline-media-chromium.py
 ```
 
-该测试通过 Chromium 实际验证删除撤销队列在同标签页重新初始化后仍可恢复、离线附件超过 256 KiB 时在创建 FileReader 前被拒绝，以及 256 KiB 边界附件保存后仍通过 v5 Schema 校验。
+该测试验证删除撤销队列在同标签页重新初始化后仍可恢复，并在 Chromium 编辑器中插入 320 KiB 的 PDF 附件，确认二进制进入 IndexedDB API 存储、工作区只保存 `indexeddb-media://` 稳定引用，且 Schema 校验通过。当前执行沙箱使用异步 IndexedDB API 适配器；真实浏览器持久化仍需 localhost/HTTPS 验收。
 
 ## V21.0.9 资源标签与记账筛选回归
 
@@ -103,3 +104,14 @@ python3 tests/phase1-editor-race-chromium.py
 ```
 
 该阶段增加记账人/类别/事项之间的引用完整性校验，并通过 Chromium 实测当前编辑草稿存在时拒绝自动应用远端工作区；只有显式选择云端版本并确认后才重载编辑表单。附件测试确认 `supabase-storage://` 稳定对象引用在 Schema 验证和工作区归一化后仍保留。真实 Supabase 双设备验收仍需在部署项目中单独执行。
+
+
+## V21.2.0 IndexedDB 附件与完整备份回归
+
+```bash
+node --test tests/*.test.cjs
+python3 tests/phase2-media-backup-chromium.py
+python3 tests/v21.2.0-offline-media-chromium.py
+```
+
+覆盖旧 Data URL 迁移、320 KiB 离线附件 Blob 写入、IndexedDB API 适配器下的 Blob 读写、对象 URL 渲染、完整 ZIP 导出/导入、CRC32 与附件引用重映射，并回归删除撤销恢复。当前浏览器执行沙箱禁止导航到 localhost/file origin，因此该脚本用异步内存适配器模拟 IndexedDB API；真实浏览器 IndexedDB 持久化需在正常 localhost/HTTPS 部署环境验收。真实 Supabase Storage 下载/上传仍需配置对应项目账号执行端到端验收。

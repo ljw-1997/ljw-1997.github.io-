@@ -16,6 +16,9 @@
   const SIGNED_URL_TTL = 900;
   const mediaUrlCache = new Map();
   const mediaMigrationInFlight = new Map();
+  // Keep a per-user mapping while the local workspace is still being edited.
+  // A later push can reuse the uploaded object instead of creating duplicates.
+  const uploadedLocalMediaReferences = new Map();
   const CONFIG_KEY = 'embedded-learning-hub-supabase-config-v1';
   const META_KEY = 'embedded-learning-hub-sync-meta-v1';
   const SDK = window.supabase;
@@ -233,6 +236,16 @@
     mediaUrlCache.set(cacheKey, { url: data.signedUrl, expiresAt: Date.now() + SIGNED_URL_TTL * 1000 });
     return data.signedUrl;
   }
+  async function downloadMediaBlob(reference) {
+    if (!client || !user) throw new Error('请先登录 Supabase 账号，再导出云端附件。');
+    const path = mediaReferenceToOwnedPath(reference);
+    if (!path) throw new Error('附件不属于当前登录账号，已拒绝下载。');
+    const { data, error } = await client.storage.from(STORAGE_BUCKET).download(path);
+    if (error) throw error;
+    if (!(data instanceof Blob)) throw new Error('Supabase Storage 未返回有效的附件二进制。');
+    return { blob: data, name: path.split('/').pop(), type: data.type || 'application/octet-stream', size: data.size };
+  }
+
   function collectStorageMediaReferences(value, result = new Set()) {
     if (typeof value === 'string') {
       const pattern = /supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/([a-z0-9][a-z0-9._-]{0,159})/ig;
@@ -400,35 +413,67 @@
     if (value && typeof value === 'object') return Object.keys(value).some(key => containsInlineMedia(value[key]));
     return false;
   }
-  async function migrateInlineMediaString(value, cache) {
-    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+)\2/gi;
+  function collectIndexedDbMediaReferences(value, result = new Set()) {
+    if (typeof value === 'string') {
+      const pattern = /indexeddb-media:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/ig;
+      let match;
+      while ((match = pattern.exec(value))) result.add(match[0]);
+    } else if (Array.isArray(value)) {
+      value.forEach(item => collectIndexedDbMediaReferences(item, result));
+    } else if (value && typeof value === 'object') {
+      Object.keys(value).forEach(key => collectIndexedDbMediaReferences(value[key], result));
+    }
+    return result;
+  }
+  async function migrateInlineMediaString(value, cache, options = {}) {
+    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+|indexeddb-media:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\2/gi;
     const matches = Array.from(value.matchAll(pattern));
     if (!matches.length) return { value, changed: false };
     let output = value;
     for (const match of matches) {
-      const dataUrl = match[3];
-      let reference = cache.get(dataUrl);
+      const source = match[3];
+      const localCacheKey = /^indexeddb-media:\/\//i.test(source) ? String(user && user.id || '') + ':' + source : '';
+      let reference = cache.get(source) || (localCacheKey ? uploadedLocalMediaReferences.get(localCacheKey) : '');
       if (!reference) {
-        const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(dataUrl);
-        if (!parts) throw new Error('发现无法识别的旧版 Base64 附件；为防止数据丢失，已停止本次云端写入。');
-        const response = await fetch(dataUrl);
-        if (!response.ok) throw new Error('读取旧版 Base64 附件失败，未修改云端工作区。');
-        const blob = await response.blob();
-        let legacyMime = parts[1].toLowerCase();
-        if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
-        reference = await uploadBlobToStorage(blob, legacyMime, 'legacy.' + extensionForMime(legacyMime));
-        cache.set(dataUrl, reference);
+        let blob;
+        let mime = 'application/octet-stream';
+        let filename = 'attachment.bin';
+        if (/^indexeddb-media:\/\//i.test(source)) {
+          if (options.includeIndexedDb !== true) throw new Error('云端工作区包含本地 IndexedDB 附件引用，当前设备无法确认其二进制内容。为防止丢失，已停止云端写入。');
+          const store = window.EmbeddedMediaStore;
+          if (!store || typeof store.get !== 'function') throw new Error('本地 IndexedDB 附件库不可用，已停止云端写入。');
+          const record = await store.get(source);
+          if (!record || !(record.blob instanceof Blob)) throw new Error('本机缺少附件二进制：' + source + '。已停止云端写入以防止生成失效引用。');
+          blob = record.blob;
+          mime = String(record.type || blob.type || mime).toLowerCase().split(';')[0].trim();
+          filename = String(record.name || filename);
+        } else {
+          const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(source);
+          if (!parts) throw new Error('发现无法识别的旧版 Base64 附件；为防止数据丢失，已停止本次云端写入。');
+          const response = await fetch(source);
+          if (!response.ok) throw new Error('读取旧版 Base64 附件失败，未修改云端工作区。');
+          blob = await response.blob();
+          mime = parts[1].toLowerCase();
+          if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(mime)) mime = 'application/zip';
+          filename = 'legacy.' + extensionForMime(mime);
+        }
+        reference = await uploadBlobToStorage(blob, mime, filename);
+        cache.set(source, reference);
+        if (localCacheKey) {
+          uploadedLocalMediaReferences.set(localCacheKey, reference);
+          if (uploadedLocalMediaReferences.size > 10000) uploadedLocalMediaReferences.delete(uploadedLocalMediaReferences.keys().next().value);
+        }
       }
       output = output.replace(match[0], match[1] + match[2] + reference + match[2]);
     }
     return { value: output, changed: true };
   }
-  async function migrateStateInlineMedia(state) {
+  async function migrateStateInlineMedia(state, options = {}) {
     const cache = new Map();
     let changed = false;
     async function visit(value) {
       if (typeof value === 'string') {
-        const result = await migrateInlineMediaString(value, cache);
+        const result = await migrateInlineMediaString(value, cache, options);
         changed = changed || result.changed;
         return result.value;
       }
@@ -446,19 +491,27 @@
     }
     return { state: await visit(state), changed };
   }
+
   async function prepareStateForStorage(snapshot) {
     const originalFingerprint = fingerprint(snapshot);
-    const result = await migrateStateInlineMedia(snapshot);
+    const localMediaReferences = Array.from(collectIndexedDbMediaReferences(snapshot));
+    const result = await migrateStateInlineMedia(snapshot, { includeIndexedDb: true });
     if (result.changed) {
       // Persist the smaller state locally only when the live workspace has not
-      // changed while the binary uploads were in flight.
+      // changed while the binary uploads were in flight. Then reclaim local Blobs
+      // only after the app adapter has rechecked workspace, undo and editor refs.
       try {
         if (fingerprint(getAppStateOrThrow()) === originalFingerprint) {
           const a = app();
-          if (a && typeof a.applyRemoteState === 'function') a.applyRemoteState(result.state);
+          if (a && typeof a.applyRemoteState === 'function') {
+            a.applyRemoteState(result.state, { preserveUndo: true });
+            if (localMediaReferences.length && typeof a.cleanupLocalMediaReferences === 'function') {
+              await a.cleanupLocalMediaReferences(localMediaReferences);
+            }
+          }
         }
       } catch (error) {
-        console.warn('[EmbeddedSync] Storage migration completed, but local reference update was deferred.', error);
+        console.warn('[EmbeddedSync] Storage migration completed, but local reference update or safe cleanup was deferred.', error);
       }
     }
     return result.state;
@@ -476,7 +529,7 @@
     const key = String(user && user.id || '') + ':' + row.revision;
     if (mediaMigrationInFlight.has(key)) return mediaMigrationInFlight.get(key);
     const task = (async () => {
-      const result = await migrateStateInlineMedia(sourceState);
+      const result = await migrateStateInlineMedia(sourceState, { includeIndexedDb: false });
       if (!result.changed) return row;
       const { data, error } = await client.from(TABLE)
         .update({ state: result.state, revision: row.revision + 1, updated_at: new Date().toISOString() })
@@ -1065,6 +1118,7 @@
     maxUploadBytes: STORAGE_MAX_FILE_BYTES,
     maxUploadLabel: STORAGE_MAX_FILE_LABEL,
     resolveMediaUrl,
+    downloadMediaBlob,
     scanStorageCleanup,
     cleanupOrphanedStorage,
     cleanupRemovedMedia,

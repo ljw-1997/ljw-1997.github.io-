@@ -1,6 +1,6 @@
 # 知行台 · 工作学习生活
 
-**当前版本：V21.1.1（草稿安全同步、记账关系校验与附件引用保护）**
+**当前版本：V21.2.0（IndexedDB 本地附件与完整 ZIP 备份）**
 
 知行台是一个无需构建步骤的个人工作台，用于统一记录工作进展、学习收获与生活事项，并沉淀可复用的知识和外部资源。工程采用原生 HTML、CSS 与 JavaScript，可直接部署到 GitHub Pages；数据默认保存在当前浏览器，也可选接入 Supabase 实现跨设备同步。
 
@@ -43,7 +43,9 @@
 | `index.html` | 页面入口、主导航与脚本加载。 |
 | `styles.css` | 全局样式、响应式布局、富文本编辑器和交互状态。 |
 | `app.js` | 页面渲染、交互、记录/资源/知识卡片/记账管理、本地存储与备份。 |
-| `workspace-schema.js` | v5 工作区结构校验、记账数据校验与备份包解包。 |
+| `workspace-schema.js` | v5 工作区结构校验与记账关系校验。 |
+| `media-store.js` | IndexedDB 本地附件 Blob 存储、稳定引用和对象 URL 解析。 |
+| `backup-archive.js` | 无运行依赖的 ZIP32 完整备份读写、CRC32 校验与路径安全验证。 |
 | `sync-config.js` | 可选 Supabase Project URL 与公开 publishable/anon key 配置。 |
 | `sync-client.js` | Supabase Auth、工作区同步、冲突处理、媒体迁移及 Storage 清理。 |
 | `supabase/` | 工作区 SQL、Storage 私有 Bucket/RLS、容量监控 SQL 和 Edge Function。 |
@@ -84,9 +86,9 @@ python -m http.server 8000
 
 知识卡片富文本支持图片、文件附件和丰富文本格式。**云端模式下，单张图片或单个附件最大为 50 MiB（52,428,800 字节）**，前端、云端客户端和 Storage Bucket 会分别校验；旧 Base64 媒体迁移也受相同的云端单文件限制。登录 Supabase 后，二进制文件上传到私有 `knowledge-media` Bucket，工作区正文只保存 `supabase-storage://knowledge-media/<user-id>/<object-name>` 稳定引用；查看时由客户端生成短时 signed URL。signed URL 不会写回工作区。
 
-未登录时，媒体仍沿用旧版 Data URL 内嵌格式。由于 v5 Schema 将单张知识卡片正文限制为 1,000,000 个字符，且 localStorage 的容量因浏览器而异，V21.1.0 将**离线单文件限制为 256 KiB**，并在读取文件前预检正文长度和工作区序列化体量（保守预算 1,500,000 个字符）。这是保护旧存储格式的临时限制，不等同于 IndexedDB 附件存储；较大文件应登录 Supabase Storage 上传。登录同步时，旧 Data URL 媒体仍可按原有迁移流程转为 Storage 引用。JSON 备份保存工作区内容和对象引用，不包含 Storage 二进制文件；跨 Supabase 项目迁移时需要另外保留媒体对象。
+未登录时，图片与附件保存在浏览器 **IndexedDB**，工作区正文只记录 `indexeddb-media://<uuid>` 稳定引用；附件二进制不再进入 localStorage，也不再受旧 Data URL 的 256 KiB 离线限制。离线附件单文件仍采用 50 MiB 前端安全上限，实际可用空间取决于浏览器站点存储配额。旧版 Data URL 会在启动后迁移到 IndexedDB：迁移成功前原始工作区不被覆盖，若浏览器不支持 IndexedDB 或写入失败，会保留旧数据并提示稍后重试。登录云同步时，上传前会读取本地 Blob 并转存私有 Supabase Storage，云端工作区只保存 `supabase-storage://...` 稳定引用，不同步本地 IndexedDB ID。
 
-编辑知识卡片并保存时，系统会比较保存前后的附件引用；先将新正文同步到云端，再清理已经不再被任何知识卡片、工作区项目、当前编辑器或撤销记录引用的 Storage 对象。若同一附件仍被其他内容引用，会保留该对象；若同步尚未完成或网络不可用，则不会冒险删除，之后可在“设置与数据 → Supabase Storage 清理”中再次处理。离线 Data URL 附件则随已保存的正文一起从本地工作区和后续云端状态中移除。
+编辑知识卡片并保存时，系统会比较保存前后的附件引用；先将新正文同步到云端，再清理已经不再被任何知识卡片、工作区项目、当前编辑器或撤销记录引用的 Storage 对象。若同一附件仍被其他内容引用，会保留该对象；若同步尚未完成或网络不可用，则不会冒险删除，之后可在“设置与数据 → Supabase Storage 清理”中再次处理。离线 IndexedDB 附件仅在不再被工作区、其他知识卡片、活动编辑器或撤销记录引用后清理；旧版 Data URL 仅用于启动迁移，不再用于新附件写入。
 
 **清除旧模块遗留的 Storage 文件：** 状态归一化和云端同步会删除旧字段引用，但不会未经确认就永久删除 Storage 对象。完成云端同步后，在 **设置与数据 → Supabase Storage 清理** 中点击“扫描未引用文件”，检查报告，再确认清理孤儿对象。该功能只扫描当前登录用户的 UUID 目录，并会复核当前本机、云端、编辑器和撤销队列的引用。Storage 永久删除不可撤销。
 
@@ -103,8 +105,9 @@ python -m http.server 8000
 ## 数据保存、备份与恢复
 
 - 本地状态保存在当前浏览器的 `localStorage`；切换浏览器或清除站点数据前应先备份。
-- 可在 **设置与数据** 中导出 JSON 工作区备份或导入当前格式备份；记账人、事项、类别与收支明细也包含在备份中。
-- 备份的业务数据包含日常记录、资源收藏、知识卡片、记账人、记账事项、收支类别、收支明细和当前偏好；不含附件二进制。
+- **完整备份 ZIP** 包含工作区 JSON、IndexedDB 本地附件及可访问的 Supabase Storage 附件二进制；导入时附件会写入当前设备 IndexedDB，并将工作区引用重映射为新的本地稳定 ID。
+- **JSON 备份**保留文本工作区和附件引用，但不包含二进制；它适合保留文本快照，不适合作为跨设备/跨 Supabase 项目的完整迁移包。若 JSON 引用当前设备不存在的 IndexedDB 附件，导入会被拒绝并提示使用 ZIP。
+- ZIP 完整备份最大 512 MiB、最多 10,000 个文件；为避免引入构建依赖，当前使用 ZIP32 无压缩条目，并对每个条目执行 CRC32 校验。
 - 应用检测到本地 JSON 损坏或无法读取时会进入恢复保护模式，不会用临时空数据覆盖原始内容；恢复页提供原始数据下载、有效备份导入和明确的空工作区初始化入口。
 
 ## 自动化测试
@@ -142,6 +145,17 @@ Node 测试和浏览器脚本不能替代真实 Supabase 项目中的账号 RLS 
 - 不更改工作区 v5 字段结构、Supabase SQL、RLS、Storage Bucket 或对象路径；不引入新运行依赖、构建步骤或回收站功能。
 
 本阶段验证：`node --check` 三个核心 JavaScript 文件通过；Node 自动化测试 **210/210 通过**；Chromium 验证编辑草稿防覆盖、显式接收云端版本后的重新渲染，以及 Storage 稳定引用保留。由于未连接实际 Supabase 项目，本阶段仍未对真实双设备 Realtime、RLS 和 Storage 对象可读性进行端到端验收。
+
+## V21.2.0 第二阶段：IndexedDB 本地附件与完整备份
+
+- 离线知识卡片附件从 Data URL 内嵌改为 IndexedDB Blob 存储，工作区仅保存 `indexeddb-media://<uuid>` 稳定引用；离线单文件采用 50 MiB 安全上限，具体可用空间由浏览器站点配额决定。
+- 旧版 Data URL 在启动后迁移至 IndexedDB；迁移流程先写入 Blob、再写入新的工作区 JSON，失败时保留原始工作区，并清理本次未提交的 Blob。
+- 云同步上传前将 IndexedDB Blob 转存私有 Supabase Storage，云端只保存 Supabase 稳定引用；不会将设备本地 IndexedDB ID 上传给其他设备。
+- 新增完整 ZIP 备份：将工作区及本地/可访问云端附件打包；ZIP 导入会校验清单、路径、文件大小和 CRC32，重新存入当前设备 IndexedDB，并重映射附件引用。
+- JSON 导出保留为轻量文本备份，明确标注不包含附件二进制；引用了当前设备不存在的 IndexedDB 附件的 JSON 导入会被拒绝，避免产生静默失效的附件。
+- 不增加 Supabase 表、不改变 RLS 或 Storage Bucket/路径协议、不引入 npm 运行依赖或构建步骤，也不新增回收站。
+
+本阶段自动化验证覆盖 ZIP 读写和 CRC32、旧 Data URL 迁移、附件引用重映射、云端上传转换与旧离线附件限制回归。Chromium 集成脚本在当前运行沙箱中使用 IndexedDB API 兼容的异步内存适配器验证 DOM/Blob/ZIP 流程；真实浏览器 IndexedDB 持久化需在正常站点源（localhost/HTTPS）部署验收。
 
 ## V21.1.0 数据安全与同步可靠性修复
 

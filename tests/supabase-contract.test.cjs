@@ -73,7 +73,7 @@ test('legacy cloud media is normalized before Base64 migration so retired conten
   const end = sync.indexOf('  async function fetchRow()', start);
   const migration = sync.slice(start, end);
   assert.match(migration, /adapter\.normalizeWorkspaceState\(row\.state\)/);
-  assert.match(migration, /migrateStateInlineMedia\(sourceState\)/);
+  assert.match(migration, /migrateStateInlineMedia\(sourceState, \{ includeIndexedDb: false \}\)/);
 });
 
 test('browser sync uploads and signs private Storage media, then migrates legacy Base64 HTML', () => {
@@ -125,7 +125,7 @@ test('V20.3 rich-media uploads expose live byte progress and accessible status U
   assert.match(app, /role="progressbar" aria-label="附件上传进度"/);
   assert.match(app, /onProgress:progress=>setRichUploadProgress/);
   assert.match(app, /finishRichUploadProgress\(wrap,'error'/);
-  assert.match(app, /正在读取到本机/);
+  assert.match(app, /已保存到本机 IndexedDB/);
 });
 
 test('public site branding and navigation use the Zhixing work-study-life concept', () => {
@@ -139,13 +139,15 @@ test('public site branding and navigation use the Zhixing work-study-life concep
 });
 
 
-test('V21.1.1 versions local asset URLs to prevent mixed cached application and schema scripts', () => {
+test('V21.2.0 versions all local runtime assets to prevent mixed cached application scripts', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(html, /workspace-schema\.js\?v=21\.1\.1/);
-  assert.match(html, /app\.js\?v=21\.1\.1/);
-  assert.match(html, /sync-client\.js\?v=21\.1\.1/);
-  assert.match(app, /ZHIXING_APP_VERSION='21\.1\.1'/);
-  assert.match(app, /发布说明 · V21\.1\.1/);
+  assert.match(html, /workspace-schema\.js\?v=21\.2\.0/);
+  assert.match(html, /media-store\.js\?v=21\.2\.0/);
+  assert.match(html, /backup-archive\.js\?v=21\.2\.0/);
+  assert.match(html, /app\.js\?v=21\.2\.0/);
+  assert.match(html, /sync-client\.js\?v=21\.2\.0/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.0'/);
+  assert.match(app, /发布说明 · V21\.2\.0/);
 });
 
 

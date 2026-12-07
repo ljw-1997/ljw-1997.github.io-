@@ -26,29 +26,29 @@ function base(overrides = {}) {
   };
 }
 
-test('offline attachment at the conservative 256 KiB boundary passes preflight in a small workspace', () => {
-  assert.equal(check(base({ fileSize: 256 * 1024 })), '');
+test('offline attachments can use the shared 50 MiB cap because their Blob is stored outside workspace JSON', () => {
+  assert.equal(check(base({ fileSize: 50 * 1024 * 1024 })), '');
 });
 
-test('offline attachment above 256 KiB is rejected before FileReader allocation', () => {
-  const message = check(base({ fileSize: 256 * 1024 + 1 }));
-  assert.match(message, /256 KiB/);
+test('offline attachments above 50 MiB are rejected before IndexedDB writes', () => {
+  const message = check(base({ fileSize: 50 * 1024 * 1024 + 1 }));
+  assert.match(message, /50 MiB/);
 });
 
 test('offline attachment is rejected when projected note content would exceed the Schema limit', () => {
-  const message = check(base({ fileSize: 128 * 1024, currentHtmlLength: 900000 }));
+  const message = check(base({ fileSize: 128 * 1024, currentHtmlLength: 999000 }));
   assert.match(message, /正文预计超过/);
 });
 
-test('offline attachment is rejected when the projected workspace exceeds the conservative storage budget', () => {
-  const message = check(base({ workspaceJsonLength: 1400000, previousContent: '' }));
-  assert.match(message, /localStorage 配额/);
+test('large existing workspace JSON no longer blocks an IndexedDB attachment', () => {
+  assert.equal(check(base({ workspaceJsonLength: 100000000, previousContent: '' })), '');
 });
 
-test('the offline preflight is only applied when cloud Storage upload is unavailable', () => {
+test('the offline preflight is only applied without cloud Storage and persists Blob through IndexedDB', () => {
   const guard = app.indexOf('const safetyError=getOfflineAttachmentSafetyError');
   const cloudBranch = app.indexOf('if(syncStatus&&syncStatus.user&&syncApi&&typeof syncApi.uploadMediaFile===\'function\')', guard);
-  const reader = app.indexOf('new FileReader()', guard);
-  assert.ok(guard > 0 && cloudBranch > guard && reader > cloudBranch);
+  const localPut = app.indexOf('window.EmbeddedMediaStore.put(file', cloudBranch);
+  assert.ok(guard > 0 && cloudBranch > guard && localPut > cloudBranch);
   assert.match(app.slice(guard, cloudBranch), /if\(safetyError\)/);
+  assert.doesNotMatch(app, /const reader=new FileReader\(\)/);
 });
