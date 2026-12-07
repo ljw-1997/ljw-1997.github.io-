@@ -47,11 +47,11 @@ test('draft media is tracked per editor and only cleaned after the editor is det
   assert.match(app, /session\?\.uploadedRefs\?\.forEach\(reference=>refs\.add\(reference\)\)/);
 });
 
-test('V21.1.0 cache-busts updated assets and exposes the personal ledger module', () => {
-  assert.match(app, /ZHIXING_APP_VERSION='21\.1\.0'/);
-  assert.match(html, /styles\.css\?v=21\.1\.0/);
-  assert.match(html, /app\.js\?v=21\.1\.0/);
-  assert.match(readme, /V21\.1\.0/);
+test('V21.1.1 cache-busts updated assets and exposes the personal ledger module', () => {
+  assert.match(app, /ZHIXING_APP_VERSION='21\.1\.1'/);
+  assert.match(html, /styles\.css\?v=21\.1\.1/);
+  assert.match(html, /app\.js\?v=21\.1\.1/);
+  assert.match(readme, /V21\.1\.1/);
   assert.match(html, /data-page="ledger"[\s\S]*?记账/);
   assert.match(app, /function renderLedger\(\)/);
   assert.match(app, /ledgerTransactions/);

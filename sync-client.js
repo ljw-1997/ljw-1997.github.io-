@@ -227,6 +227,26 @@
     return data;
   }
 
+  async function updateMediaFileContentType(reference, fileBody, contentType) {
+    if (!client || !user) throw new Error('请先登录 Supabase 账号，再修复附件元数据。');
+    const path = mediaReferenceToOwnedPath(reference);
+    if (!path) throw new Error('已拒绝修改其他账号或无效路径的 Storage 对象。');
+    assertStorageFileSize(fileBody);
+    const safeMime = String(contentType || fileBody.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
+    // Replace the object at the same owner-scoped path. This repairs MIME metadata
+    // without allocating a second object; the storage-media.sql update-own RLS
+    // policy ensures the authenticated user can only update their own files.
+    const { error } = await client.storage.from(STORAGE_BUCKET).update(path, fileBody, {
+      cacheControl: '3600',
+      contentType: safeMime
+    });
+    if (error) throw error;
+    // The same Storage path now serves corrected metadata. Drop any signed-URL
+    // cache entries so the next render requests a fresh URL for the repaired object.
+    for (const key of mediaUrlCache.keys()) if (key.startsWith(path + ':')) mediaUrlCache.delete(key);
+    return reference;
+  }
+
   async function removeUploadedMediaReferences(references) {
     if (!client || !user || !Array.isArray(references) || !references.length) return { deletedObjects: 0 };
     const paths = references.map(mediaReferenceToOwnedPath).filter(Boolean);
@@ -1059,6 +1079,7 @@
     getProjectUsage,
     uploadMediaFile,
     downloadMediaFile,
+    updateMediaFileContentType,
     removeUploadedMediaReferences,
     maxUploadBytes: STORAGE_MAX_FILE_BYTES,
     maxUploadLabel: STORAGE_MAX_FILE_LABEL,

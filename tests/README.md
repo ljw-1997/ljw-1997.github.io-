@@ -91,3 +91,12 @@ python3 tests/ui-layout-chromium.py
 - `backup-archive.test.cjs` 验证 ZIP 二进制往返、UTF-8 路径、CRC32 损坏检测、路径穿越拒绝、压缩方式检查及 SHA-256。
 - `complete-backup-contract.test.cjs` 检查完整备份 UI、媒体导出/恢复、Supabase 用户归属校验和旧 JSON 兼容。
 - `complete-backup-chromium.py` 在 Chromium 中执行完整闭环：导出含去重图片与 PDF 的 ZIP、校验媒体原始字节和清单，再导入空工作区；同时模拟 Supabase 私有 Storage 下载和恢复上传，并验证超出 1 MiB 的离线恢复被提前阻止。
+
+
+## V21.1.1 备份媒体去重与图片恢复测试
+
+- Chromium 使用真实 1×1 PNG 校验恢复后图片可被浏览器解码，而不只检查 HTML 中存在媒体 URL。
+- 同账号原样导入复用原 Storage 引用；元数据不正确时对原对象执行原路径更新，不新增上传。
+- 不同账号不得引用来源账号的私有 Storage 对象，必须上传到目标账号。
+- V21.1.0 旧 ZIP 缺少来源路径时，通过大小和 SHA-256 与当前工作区媒体去重。
+- 图片 MIME 以文件签名为准，测试覆盖 Storage 返回 `application/octet-stream` 的错误元数据。

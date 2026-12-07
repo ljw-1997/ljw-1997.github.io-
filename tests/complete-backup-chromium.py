@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Chromium end-to-end test: export and restore a ZIP containing real media bytes."""
+"""Chromium E2E: ZIP media integrity, visual restoration and idempotent cloud restore."""
 from pathlib import Path
+import base64
 import json
 import re
 import tempfile
@@ -16,10 +17,12 @@ SCHEMA = (ROOT / 'workspace-schema.js').read_text(encoding='utf-8')
 ARCHIVE = (ROOT / 'backup-archive.js').read_text(encoding='utf-8')
 APP = (ROOT / 'app.js').read_text(encoding='utf-8')
 
-IMAGE_BYTES = bytes([0, 1, 2, 3, 127, 128, 254, 255])
+# Real 1x1 PNG, not just a byte array with a .png extension. Tests assert that
+# Chromium can decode it (naturalWidth === 1) after restoration.
+IMAGE_BYTES = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/iZsAAAAASUVORK5CYII=')
+IMAGE_DATA = 'data:image/png;base64,' + base64.b64encode(IMAGE_BYTES).decode()
 PDF_BYTES = b'%PDF-1.4\nbackup-test\n'
-IMAGE_DATA = 'data:image/png;base64,' + __import__('base64').b64encode(IMAGE_BYTES).decode()
-PDF_DATA = 'data:application/pdf;base64,' + __import__('base64').b64encode(PDF_BYTES).decode()
+PDF_DATA = 'data:application/pdf;base64,' + base64.b64encode(PDF_BYTES).decode()
 
 
 def boot(browser, initial):
@@ -63,16 +66,15 @@ source_state['notes'] = [{
 
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True, executable_path='/usr/bin/chromium', args=['--no-sandbox', '--disable-dev-shm-usage'])
-    page, errors = boot(browser, source_state)
-    page.locator('.nav-item[data-page="settings"]').click()
     with tempfile.TemporaryDirectory() as temp_dir:
+        # Export an offline workspace: identical image references should be stored once.
+        source, errors = boot(browser, source_state)
+        source.locator('.nav-item[data-page="settings"]').click()
         archive_path = Path(temp_dir) / 'zhixing-complete-backup.zip'
-        with page.expect_download(timeout=15000) as download_info:
-            page.locator('[data-action="export-data"]').click()
-        download = download_info.value
-        download.save_as(str(archive_path))
+        with source.expect_download(timeout=15000) as download_info:
+            source.locator('[data-action="export-data"]').click()
+        download_info.value.save_as(str(archive_path))
         assert archive_path.stat().st_size > 100
-
         with zipfile.ZipFile(archive_path) as zf:
             names = set(zf.namelist())
             assert {'manifest.json', 'workspace.json', 'media/m000001.png', 'media/m000002.pdf'} <= names, names
@@ -85,26 +87,27 @@ with sync_playwright() as p:
             assert 'zhixing-backup-media://m000001' in portable_state['notes'][0]['content']
             assert 'zhixing-backup-media://m000002' in portable_state['notes'][0]['content']
 
-        # Restore to a separate, empty workspace while offline. The binary files
-        # must be reconstructed into portable Data URLs before local persistence.
+        # Restore offline and verify that Chromium actually decodes the restored image.
         target, target_errors = boot(browser, empty)
         target.locator('.nav-item[data-page="settings"]').click()
         target.locator('#import-file').set_input_files(str(archive_path))
         target.wait_for_function("document.querySelector('#toast-root')?.innerText.includes('完整备份恢复成功')", timeout=15000)
         restored = target.evaluate('window.EmbeddedLearningApp.getState()')
         content = restored['notes'][0]['content']
-        assert IMAGE_DATA in content, content
-        assert PDF_DATA in content, content
-        assert content.count(IMAGE_DATA) == 2, content
+        assert IMAGE_DATA in content and PDF_DATA in content and content.count(IMAGE_DATA) == 2, content
+        target.locator('.nav-item[data-page="knowledge"]').click()
+        target.locator('[data-action="open-note"]').first.click()
+        target.wait_for_function("document.querySelector('.knowledge-rich-content img')?.complete === true && document.querySelector('.knowledge-rich-content img')?.naturalWidth === 1", timeout=10000)
+        rendered_image = target.locator('.knowledge-rich-content img').first.evaluate("img => ({src: img.getAttribute('src'), width: img.naturalWidth, height: img.naturalHeight})")
+        assert rendered_image['width'] == 1 and rendered_image['height'] == 1, rendered_image
         assert not errors, errors
         assert not target_errors, target_errors
 
-        # A browser without Supabase must refuse a media payload above the
-        # conservative localStorage restore budget before changing workspace data.
-        large_zip_b64 = page.evaluate(r"""async () => {
+        # Large media is refused before changing the destination workspace when offline.
+        large_zip_b64 = source.evaluate(r"""async () => {
           const size = 1024 * 1024 + 1;
           const bytes = new Uint8Array(size);
-          bytes[0] = 137; bytes[1] = 80; bytes[2] = 78; bytes[3] = 71;
+          bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
           const digest = await window.EmbeddedBackupArchive.sha256Hex(bytes);
           const state = window.EmbeddedLearningApp.getState();
           state.notes = [{ id: 'note-large-offline', title: '大附件', category: '测试', content: '<p><img alt="large.png" src="zhixing-backup-media://m000001" /></p>' }];
@@ -112,31 +115,26 @@ with sync_playwright() as p:
           const manifest = new TextEncoder().encode(JSON.stringify({
             format: 'zhixing-workspace-complete-backup', formatVersion: 1,
             workspace: { path: 'workspace.json', size: workspace.length, sha256: await window.EmbeddedBackupArchive.sha256Hex(workspace) },
-            media: [{ id: 'm000001', path: 'media/m000001.png', mimeType: 'image/png', filename: 'large.png', size, sha256: digest, sourceType: 'inline' }],
-            externalAssets: []
+            media: [{ id: 'm000001', path: 'media/m000001.png', mimeType: 'image/png', filename: 'large.png', size, sha256: digest, sourceType: 'inline' }], externalAssets: []
           }));
           const zip = window.EmbeddedBackupArchive.createZip([
-            { name: 'manifest.json', data: manifest },
-            { name: 'workspace.json', data: workspace },
-            { name: 'media/m000001.png', data: bytes }
+            { name: 'manifest.json', data: manifest }, { name: 'workspace.json', data: workspace }, { name: 'media/m000001.png', data: bytes }
           ]);
           let binary = '';
           for (let offset = 0; offset < zip.length; offset += 0x8000) binary += String.fromCharCode(...zip.subarray(offset, Math.min(offset + 0x8000, zip.length)));
           return btoa(binary);
         }""")
-        import base64
         large_archive_path = Path(temp_dir) / 'zhixing-large-offline-backup.zip'
         large_archive_path.write_bytes(base64.b64decode(large_zip_b64))
         offline_guard, offline_guard_errors = boot(browser, empty)
         offline_guard.locator('.nav-item[data-page="settings"]').click()
         offline_guard.locator('#import-file').set_input_files(str(large_archive_path))
         offline_guard.wait_for_function("document.querySelector('#toast-root')?.innerText.includes('超过离线恢复安全上限 1 MiB')", timeout=15000)
-        guard_state = offline_guard.evaluate('window.EmbeddedLearningApp.getState()')
-        assert guard_state['notes'] == [], guard_state
+        assert offline_guard.evaluate('window.EmbeddedLearningApp.getState()')['notes'] == []
         assert not offline_guard_errors, offline_guard_errors
 
-        # Cloud-backed private media is exported via the authenticated sync
-        # adapter and re-uploaded into the restoring account on import.
+        # Build a cloud-origin ZIP. The stored object's metadata deliberately says
+        # application/octet-stream although the bytes are a valid PNG.
         user_id = '11111111-1111-4111-8111-111111111111'
         cloud_ref = f'supabase-storage://knowledge-media/{user_id}/source.png'
         cloud_state = dict(empty)
@@ -149,7 +147,7 @@ with sync_playwright() as p:
           window.EmbeddedSync = {
             getStatus: () => ({ user: { id: userId }, mode: 'linked', configured: true, sdkReady: true, message: '云端已连接' }),
             getConfig: () => ({ url: 'https://mock.supabase.co', publishableKey: 'mock-key' }),
-            downloadMediaFile: async () => new Blob([new Uint8Array(bytes)], { type: 'image/png' })
+            downloadMediaFile: async () => new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' })
           };
         }""", {'userId': user_id, 'bytes': list(IMAGE_BYTES)})
         cloud_source.locator('.nav-item[data-page="settings"]').click()
@@ -160,30 +158,120 @@ with sync_playwright() as p:
         with zipfile.ZipFile(cloud_archive_path) as zf:
             cloud_manifest = json.loads(zf.read('manifest.json'))
             assert cloud_manifest['media'][0]['sourceType'] == 'supabase'
+            assert cloud_manifest['media'][0]['mimeType'] == 'image/png', cloud_manifest['media'][0]
+            assert cloud_manifest['media'][0]['sourceReference'] == cloud_ref, cloud_manifest['media'][0]
+            assert cloud_manifest['origin'] == {'projectUrl': 'https://mock.supabase.co', 'userId': user_id}
             assert zf.read(cloud_manifest['media'][0]['path']) == IMAGE_BYTES
 
-        cloud_target, cloud_target_errors = boot(browser, empty)
-        cloud_target.evaluate("""({userId}) => {
+        # Same account + same exact content + correct metadata: a literal no-op
+        # import must perform neither an upload nor a Storage update.
+        no_change_target, no_change_errors = boot(browser, cloud_state)
+        no_change_target.evaluate("""({userId, bytes, imageData}) => {
+          window.__uploadedMedia = []; window.__updatedMedia = [];
           window.EmbeddedSync = {
             getStatus: () => ({ user: { id: userId }, mode: 'linked', configured: true, sdkReady: true, message: '云端已连接' }),
             getConfig: () => ({ url: 'https://mock.supabase.co', publishableKey: 'mock-key' }),
-            uploadMediaFile: async file => {
-              window.__uploadedMedia = window.__uploadedMedia || [];
-              window.__uploadedMedia.push({ name: file.name, type: file.type, size: file.size });
-              return 'supabase-storage://knowledge-media/' + userId + '/restored-backup.png';
-            },
-            removeUploadedMediaReferences: async refs => ({ deletedObjects: refs.length })
+            downloadMediaFile: async () => new Blob([new Uint8Array(bytes)], {type:'image/png'}),
+            updateMediaFileContentType: async (reference, file, contentType) => { window.__updatedMedia.push({reference,contentType}); return reference; },
+            uploadMediaFile: async file => { window.__uploadedMedia.push({name:file.name,type:file.type,size:file.size}); return 'supabase-storage://knowledge-media/' + userId + '/unexpected-noop-duplicate.png'; },
+            resolveMediaUrl: async () => imageData,
+            cleanupRemovedMedia: async refs => ({deletedObjects:refs.length}),
+            removeUploadedMediaReferences: async refs => ({deletedObjects:refs.length})
           };
-        }""", {'userId': user_id})
+        }""", {'userId': user_id, 'bytes': list(IMAGE_BYTES), 'imageData': IMAGE_DATA})
+        no_change_target.locator('.nav-item[data-page="settings"]').click()
+        no_change_target.locator('#import-file').set_input_files(str(cloud_archive_path))
+        no_change_target.wait_for_function("document.querySelector('#toast-root')?.innerText.includes('完整备份恢复成功')", timeout=15000)
+        assert no_change_target.evaluate('window.__uploadedMedia') == []
+        assert no_change_target.evaluate('window.__updatedMedia') == []
+        assert cloud_ref in no_change_target.evaluate('window.EmbeddedLearningApp.getState()')['notes'][0]['content']
+        assert not no_change_errors, no_change_errors
+
+        # Same account + same exact content: no upload. Correct the stale content-type
+        # on the original Storage object in place and keep its original reference.
+        cloud_target, cloud_target_errors = boot(browser, cloud_state)
+        cloud_target.evaluate("""({userId, bytes, imageData}) => {
+          window.__uploadedMedia = []; window.__updatedMedia = [];
+          window.EmbeddedSync = {
+            getStatus: () => ({ user: { id: userId }, mode: 'linked', configured: true, sdkReady: true, message: '云端已连接' }),
+            getConfig: () => ({ url: 'https://mock.supabase.co', publishableKey: 'mock-key' }),
+            downloadMediaFile: async () => new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' }),
+            updateMediaFileContentType: async (reference, file, contentType) => { window.__updatedMedia.push({reference, fileType:file.type, contentType, size:file.size}); return reference; },
+            uploadMediaFile: async file => { window.__uploadedMedia.push({name:file.name,type:file.type,size:file.size}); return 'supabase-storage://knowledge-media/' + userId + '/unexpected-duplicate.png'; },
+            resolveMediaUrl: async () => imageData,
+            cleanupRemovedMedia: async refs => ({deletedObjects:refs.length}),
+            removeUploadedMediaReferences: async refs => ({deletedObjects:refs.length})
+          };
+        }""", {'userId': user_id, 'bytes': list(IMAGE_BYTES), 'imageData': IMAGE_DATA})
         cloud_target.locator('.nav-item[data-page="settings"]').click()
         cloud_target.locator('#import-file').set_input_files(str(cloud_archive_path))
         cloud_target.wait_for_function("document.querySelector('#toast-root')?.innerText.includes('完整备份恢复成功')", timeout=15000)
         restored_cloud = cloud_target.evaluate('window.EmbeddedLearningApp.getState()')
-        assert 'supabase-storage://knowledge-media/' + user_id + '/restored-backup.png' in restored_cloud['notes'][0]['content']
-        uploaded = cloud_target.evaluate('window.__uploadedMedia')
-        assert uploaded == [{'name': 'cloud.png', 'type': 'image/png', 'size': len(IMAGE_BYTES)}], uploaded
-        assert not cloud_errors, cloud_errors
-        assert not cloud_target_errors, cloud_target_errors
+        assert cloud_ref in restored_cloud['notes'][0]['content'], restored_cloud['notes'][0]['content']
+        assert cloud_target.evaluate('window.__uploadedMedia') == []
+        assert cloud_target.evaluate('window.__updatedMedia') == [{
+            'reference': cloud_ref, 'fileType': 'image/png', 'contentType': 'image/png', 'size': len(IMAGE_BYTES)
+        }]
+        cloud_target.locator('.nav-item[data-page="knowledge"]').click()
+        cloud_target.locator('[data-action="open-note"]').first.click()
+        cloud_target.wait_for_function("document.querySelector('.knowledge-rich-content img')?.complete === true && document.querySelector('.knowledge-rich-content img')?.naturalWidth === 1", timeout=10000)
 
-    print('PASS: Chromium exported a ZIP with de-duplicated image bytes and an attachment, verified manifest filenames/hashes, then restored both media offline and re-uploaded private Storage media into another account.')
+        # Different user: never reference the source owner's private Storage object.
+        # Upload once into the destination account with the detected image/png MIME.
+        other_user_id = '22222222-2222-4222-8222-222222222222'
+        cross_target, cross_errors = boot(browser, empty)
+        cross_target.evaluate("""({userId, imageData}) => {
+          window.__uploadedMedia = [];
+          window.EmbeddedSync = {
+            getStatus: () => ({ user: { id: userId }, mode: 'linked', configured: true, sdkReady: true, message: '云端已连接' }),
+            getConfig: () => ({ url: 'https://mock.supabase.co', publishableKey: 'mock-key' }),
+            uploadMediaFile: async file => { window.__uploadedMedia.push({name:file.name,type:file.type,size:file.size}); return 'supabase-storage://knowledge-media/' + userId + '/cross-account.png'; },
+            resolveMediaUrl: async () => imageData,
+            removeUploadedMediaReferences: async refs => ({deletedObjects:refs.length})
+          };
+        }""", {'userId': other_user_id, 'imageData': IMAGE_DATA})
+        cross_target.locator('.nav-item[data-page="settings"]').click()
+        cross_target.locator('#import-file').set_input_files(str(cloud_archive_path))
+        cross_target.wait_for_function("document.querySelector('#toast-root')?.innerText.includes('完整备份恢复成功')", timeout=15000)
+        assert cross_target.evaluate('window.__uploadedMedia') == [{'name':'cloud.png','type':'image/png','size':len(IMAGE_BYTES)}]
+        cross_target.locator('.nav-item[data-page="knowledge"]').click()
+        cross_target.locator('[data-action="open-note"]').first.click()
+        cross_target.wait_for_function("document.querySelector('.knowledge-rich-content img')?.naturalWidth === 1", timeout=10000)
+
+        # V21.1.0 ZIPs did not contain origin/sourceReference. For no-op re-import,
+        # content-hash indexing of the current workspace must still reuse the media.
+        legacy_archive_path = Path(temp_dir) / 'zhixing-v21.1.0-legacy.zip'
+        with zipfile.ZipFile(cloud_archive_path) as source_zip:
+            legacy_manifest = json.loads(source_zip.read('manifest.json'))
+            legacy_manifest.pop('origin', None)
+            for media in legacy_manifest['media']:
+                media.pop('sourceReference', None)
+            with zipfile.ZipFile(legacy_archive_path, 'w', compression=zipfile.ZIP_STORED) as legacy_zip:
+                for name in source_zip.namelist():
+                    content_bytes = json.dumps(legacy_manifest, ensure_ascii=False).encode('utf-8') if name == 'manifest.json' else source_zip.read(name)
+                    legacy_zip.writestr(name, content_bytes)
+        legacy_target, legacy_errors = boot(browser, cloud_state)
+        legacy_target.evaluate("""({userId, bytes, imageData}) => {
+          window.__uploadedMedia = []; window.__updatedMedia = [];
+          window.EmbeddedSync = {
+            getStatus: () => ({ user: { id: userId }, mode: 'linked', configured: true, sdkReady: true, message: '云端已连接' }),
+            getConfig: () => ({ url: 'https://mock.supabase.co', publishableKey: 'mock-key' }),
+            downloadMediaFile: async () => new Blob([new Uint8Array(bytes)], {type:'application/octet-stream'}),
+            updateMediaFileContentType: async (reference, file, contentType) => { window.__updatedMedia.push({reference,contentType}); return reference; },
+            uploadMediaFile: async file => { window.__uploadedMedia.push({name:file.name,type:file.type,size:file.size}); return 'supabase-storage://knowledge-media/' + userId + '/unexpected-legacy-duplicate.png'; },
+            resolveMediaUrl: async () => imageData,
+            cleanupRemovedMedia: async refs => ({deletedObjects:refs.length}),
+            removeUploadedMediaReferences: async refs => ({deletedObjects:refs.length})
+          };
+        }""", {'userId': user_id, 'bytes': list(IMAGE_BYTES), 'imageData': IMAGE_DATA})
+        legacy_target.locator('.nav-item[data-page="settings"]').click()
+        legacy_target.locator('#import-file').set_input_files(str(legacy_archive_path))
+        legacy_target.wait_for_function("document.querySelector('#toast-root')?.innerText.includes('完整备份恢复成功')", timeout=15000)
+        assert legacy_target.evaluate('window.__uploadedMedia') == []
+        assert legacy_target.evaluate('window.__updatedMedia') == [{'reference':cloud_ref,'contentType':'image/png'}]
+
+        for page_errors in (cloud_errors, cloud_target_errors, cross_errors, legacy_errors):
+            assert not page_errors, page_errors
+
+    print('PASS: real image decode, offline ZIP restore, same-account no-duplicate reuse, in-place MIME repair, cross-account safe copy, V21.1.0 legacy deduplication, and binary attachment integrity.')
     browser.close()
