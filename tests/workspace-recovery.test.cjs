@@ -16,12 +16,16 @@ const loadStateSource = appSource.slice(loadStart, loadEnd);
 
 function runLoadState(raw, shouldThrowOnRead = false) {
   const workspaceRecovery = { active: false, raw: null, reason: '', originalExported: false };
+  let workspaceLoadedFromStorage = false;
   let persisted = null;
+  const sessionStorageRemoved = [];
   const context = {
     STORAGE_KEY: 'embedded-lab-workspace-v1',
     UNDO_STORAGE_KEY: 'embedded-lab-delete-undo-v2',
     LEGACY_UNDO_STORAGE_KEY: 'embedded-lab-delete-undo-v1',
     workspaceRecovery,
+    get workspaceLoadedFromStorage() { return workspaceLoadedFromStorage; },
+    set workspaceLoadedFromStorage(value) { workspaceLoadedFromStorage = value; },
     window: { EmbeddedWorkspaceSchema: schema },
     JSON,
     Object,
@@ -35,19 +39,34 @@ function runLoadState(raw, shouldThrowOnRead = false) {
       },
       setItem(key, value) { persisted = { key, value }; },
     },
-    sessionStorage: { removeItem() {} },
+    sessionStorage: { removeItem(key) { sessionStorageRemoved.push(key); } },
   };
   vm.createContext(context);
   vm.runInContext(normalizerSource, context);
   vm.runInContext(loadStateSource, context);
-  return { state: context.loadState(), recovery: context.workspaceRecovery, persisted };
+  return { state: context.loadState(), recovery: context.workspaceRecovery, persisted, sessionStorageRemoved, workspaceLoadedFromStorage: context.workspaceLoadedFromStorage };
 }
 
 test('valid local workspace loads without entering recovery mode', () => {
   const raw = JSON.stringify({ version: 4, profileName: '朋友', records: [], resources: [], notes: [], resourceFilter: '全部' });
   const result = runLoadState(raw);
   assert.equal(result.recovery.active, false);
+  assert.equal(result.workspaceLoadedFromStorage, true);
   assert.deepEqual(result.state.records, []);
+});
+
+
+test('loading a valid workspace does not clear the pending delete-undo queue', () => {
+  const raw = JSON.stringify({ version: 5, profileName: '朋友', records: [], resources: [], notes: [] });
+  const result = runLoadState(raw);
+  assert.equal(result.recovery.active, false);
+  assert.deepEqual(result.sessionStorageRemoved, [], 'loadState must not erase either current or legacy undo state before restoration');
+});
+
+test('an empty browser store is not treated as a persisted workspace for undo restoration', () => {
+  const result = runLoadState(null);
+  assert.equal(result.recovery.active, false);
+  assert.equal(result.workspaceLoadedFromStorage, false);
 });
 
 test('malformed JSON is preserved verbatim and enters recovery mode', () => {

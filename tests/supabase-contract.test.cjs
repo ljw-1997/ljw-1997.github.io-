@@ -105,8 +105,8 @@ test('Storage cleanup scans only the authenticated user tree and deletes through
 });
 
 test('module deletion keeps attachments during undo and reclaims only after undo expiry', () => {
-  assert.match(app, /const mediaBefore=collectWorkspaceStorageMediaReferences\(before\)/);
-  assert.match(app, /const mediaAfter=collectWorkspaceStorageMediaReferences\(state\)/);
+  assert.match(app, /const mediaBefore=collectWorkspaceMediaReferences\(before\)/);
+  assert.match(app, /const mediaAfter=collectWorkspaceMediaReferences\(state\)/);
   assert.match(app, /mediaCandidates=Array\.from\(mediaBefore\)\.filter\(reference=>!mediaAfter\.has\(reference\)\)/);
   assert.match(app, /cleanupExpiredStorageMedia\(entry\)/);
   assert.match(app, /removePendingUndoEntry\(id\);persistPendingDeleteUndos\(\);cleanupExpiredStorageMedia\(entry\)/);
@@ -125,7 +125,8 @@ test('V20.3 rich-media uploads expose live byte progress and accessible status U
   assert.match(app, /role="progressbar" aria-label="附件上传进度"/);
   assert.match(app, /onProgress:progress=>setRichUploadProgress/);
   assert.match(app, /finishRichUploadProgress\(wrap,'error'/);
-  assert.match(app, /正在读取到本机/);
+  assert.match(app, /本机 IndexedDB/);
+  assert.match(app, /localStore\.put\(file/);
 });
 
 test('public site branding and navigation use the Zhixing work-study-life concept', () => {
@@ -139,11 +140,31 @@ test('public site branding and navigation use the Zhixing work-study-life concep
 });
 
 
-test('V21.0.9 versions local asset URLs to prevent mixed cached application and schema scripts', () => {
+test('V21.2.0 versions local asset URLs to prevent mixed cached application and schema scripts', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(html, /workspace-schema\.js\?v=21\.0\.9/);
-  assert.match(html, /app\.js\?v=21\.0\.9/);
-  assert.match(html, /sync-client\.js\?v=21\.0\.9/);
-  assert.match(app, /ZHIXING_APP_VERSION='21\.0\.9'/);
-  assert.match(app, /发布说明 · V21\.0\.9/);
+  assert.match(html, /workspace-schema\.js\?v=21\.2\.0/);
+  assert.match(html, /app\.js\?v=21\.2\.0/);
+  assert.match(html, /sync-client\.js\?v=21\.2\.0/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.0'/);
+  assert.match(app, /发布说明 · V21\.2\.0/);
+});
+
+test('IndexedDB media references are uploaded before cloud snapshots and never left as browser-local cloud references', () => {
+  const detector = sync.slice(sync.indexOf('function containsInlineMedia'), sync.indexOf('async function migrateInlineMediaString'));
+  assert.ok(detector.includes('zhixing-indexeddb:'), 'cloud sync must detect local IndexedDB media references');
+  assert.match(sync, /store\.get\(mediaSource\)/);
+  assert.match(sync, /uploadBlobToStorage\(blob, mime, filename\)/);
+  assert.match(sync, /prepareStateForStorage\(getAppStateOrThrow\(\)\)/);
+});
+
+test('full backup downloads private Storage media only for the currently authenticated owner', () => {
+  const start = sync.indexOf('async function downloadMediaFile(reference)');
+  const end = sync.indexOf('async function resolveMediaUrl', start);
+  const download = sync.slice(start, end);
+  assert.match(download, /if \(!client \|\| !user\)/);
+  assert.match(download, /match\[1\]\.toLowerCase\(\) !== String\(user\.id\)\.toLowerCase\(\)/);
+  assert.match(download, /client\.auth\.getSession\(\)/);
+  assert.match(download, /session\.user\.id/);
+  assert.match(download, /client\.storage\.from\(STORAGE_BUCKET\)\.download\(path\)/);
+  assert.match(download, /data\.size > STORAGE_MAX_FILE_BYTES/);
 });

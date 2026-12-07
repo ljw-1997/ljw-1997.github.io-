@@ -62,22 +62,23 @@ test('media cleanup only receives references no longer present in the updated ca
     ['new', new Set(['supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.png'])]
   ]);
   const collect = value => refs.get(value) || new Set();
-  const window = { EmbeddedSync: { cleanupRemovedMedia: async list => { calls.push(list); return { deletedObjects: 1, skippedReferenced: 0 }; } } };
+  const cleanupMediaReferences = async list => { calls.push(list); return { deletedObjects: 1, skippedReferenced: 0 }; };
   const showToast = message => messages.push(message);
   const console = { warn() {} };
-  const factory = new Function('collectWorkspaceStorageMediaReferences', 'window', 'showToast', 'console', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
-  const cleanup = factory(collect, window, showToast, console);
+  const factory = new Function('collectWorkspaceMediaReferences', 'cleanupMediaReferences', 'showToast', 'console', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
+  const cleanup = factory(collect, cleanupMediaReferences, showToast, console);
   const result = await cleanup('old', 'new');
-  assert.deepEqual(calls, [[...refs.get('old')].slice(0, 1)]);
+  const removed = [...refs.get('old')].filter(reference => !refs.get('new').has(reference));
+  assert.deepEqual(calls, [removed]);
   assert.equal(result.deletedObjects, 1);
-  assert.deepEqual(messages, ['已释放 1 个不再使用的附件对象。']);
+  assert.deepEqual(messages, ['已释放 1 个不再使用的附件。']);
 });
 
 test('no cleanup is requested when a card retains all of its attachment references', async () => {
   let calls = 0;
   const shared = new Set(['supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/shared.pdf']);
-  const factory = new Function('collectWorkspaceStorageMediaReferences', 'window', 'showToast', 'console', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
-  const cleanup = factory(() => shared, { EmbeddedSync: { cleanupRemovedMedia: async () => { calls++; } } }, () => {}, { warn() {} });
+  const factory = new Function('collectWorkspaceMediaReferences', 'cleanupMediaReferences', 'showToast', 'console', `${cleanupHelper}; return cleanupRemovedKnowledgeMedia;`);
+  const cleanup = factory(() => shared, async () => { calls++; }, () => {}, { warn() {} });
   const result = await cleanup('old', 'new');
   assert.equal(calls, 0);
   assert.equal(result.deletedObjects, 0);
