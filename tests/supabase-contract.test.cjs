@@ -50,7 +50,7 @@ test('recovery mode blocks save, cloud read-apply, and exposes original-data exp
 
 
 test('legacy cloud workspaces are normalized locally and written back without retired fields', () => {
-  assert.match(sync, /function applyRemote\(row, message\)/);
+  assert.ok(sync.includes('function applyRemote(row, message, options = {})'));
   assert.match(sync, /setLinked\(row, row\.state\)/);
   assert.match(sync, /matchesAfterNormalisation/);
   assert.match(sync, /adapter\.normalizeWorkspaceState\(row\.state\)/);
@@ -105,8 +105,8 @@ test('Storage cleanup scans only the authenticated user tree and deletes through
 });
 
 test('module deletion keeps attachments during undo and reclaims only after undo expiry', () => {
-  assert.match(app, /const mediaBefore=collectWorkspaceMediaReferences\(before\)/);
-  assert.match(app, /const mediaAfter=collectWorkspaceMediaReferences\(state\)/);
+  assert.match(app, /const mediaBefore=collectWorkspaceStorageMediaReferences\(before\)/);
+  assert.match(app, /const mediaAfter=collectWorkspaceStorageMediaReferences\(state\)/);
   assert.match(app, /mediaCandidates=Array\.from\(mediaBefore\)\.filter\(reference=>!mediaAfter\.has\(reference\)\)/);
   assert.match(app, /cleanupExpiredStorageMedia\(entry\)/);
   assert.match(app, /removePendingUndoEntry\(id\);persistPendingDeleteUndos\(\);cleanupExpiredStorageMedia\(entry\)/);
@@ -125,8 +125,7 @@ test('V20.3 rich-media uploads expose live byte progress and accessible status U
   assert.match(app, /role="progressbar" aria-label="附件上传进度"/);
   assert.match(app, /onProgress:progress=>setRichUploadProgress/);
   assert.match(app, /finishRichUploadProgress\(wrap,'error'/);
-  assert.match(app, /本机 IndexedDB/);
-  assert.match(app, /localStore\.put\(file/);
+  assert.match(app, /正在读取到本机/);
 });
 
 test('public site branding and navigation use the Zhixing work-study-life concept', () => {
@@ -140,31 +139,64 @@ test('public site branding and navigation use the Zhixing work-study-life concep
 });
 
 
-test('V21.2.0 versions local asset URLs to prevent mixed cached application and schema scripts', () => {
+test('V21.1.1 versions local asset URLs to prevent mixed cached application and schema scripts', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(html, /workspace-schema\.js\?v=21\.2\.0/);
-  assert.match(html, /app\.js\?v=21\.2\.0/);
-  assert.match(html, /sync-client\.js\?v=21\.2\.0/);
-  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.0'/);
-  assert.match(app, /发布说明 · V21\.2\.0/);
+  assert.match(html, /workspace-schema\.js\?v=21\.1\.1/);
+  assert.match(html, /app\.js\?v=21\.1\.1/);
+  assert.match(html, /sync-client\.js\?v=21\.1\.1/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.1\.1'/);
+  assert.match(app, /发布说明 · V21\.1\.1/);
 });
 
-test('IndexedDB media references are uploaded before cloud snapshots and never left as browser-local cloud references', () => {
-  const detector = sync.slice(sync.indexOf('function containsInlineMedia'), sync.indexOf('async function migrateInlineMediaString'));
-  assert.ok(detector.includes('zhixing-indexeddb:'), 'cloud sync must detect local IndexedDB media references');
-  assert.match(sync, /store\.get\(mediaSource\)/);
-  assert.match(sync, /uploadBlobToStorage\(blob, mime, filename\)/);
-  assert.match(sync, /prepareStateForStorage\(getAppStateOrThrow\(\)\)/);
+
+test('remote workspace snapshots are not auto-applied while an editor draft is open', () => {
+  const applyStart = sync.indexOf('function applyRemote(row, message, options = {})');
+  const conflictStart = sync.indexOf('function showConflict(row, message)', applyStart);
+  assert.ok(applyStart >= 0 && conflictStart > applyStart);
+  const applySource = sync.slice(applyStart, conflictStart);
+  assert.match(applySource, /a\.hasActiveDraft\(\)/);
+  assert.match(applySource, /if \(hasDraft && options\.discardDraft !== true\)/);
+  assert.match(applySource, /showConflict\(row,[\s\S]*尚未保存的编辑草稿/);
+  assert.match(applySource, /a\.applyRemoteState\(row\.state, \{ discardDraft: options\.discardDraft === true \}\)/);
 });
 
-test('full backup downloads private Storage media only for the currently authenticated owner', () => {
-  const start = sync.indexOf('async function downloadMediaFile(reference)');
-  const end = sync.indexOf('async function resolveMediaUrl', start);
-  const download = sync.slice(start, end);
-  assert.match(download, /if \(!client \|\| !user\)/);
-  assert.match(download, /match\[1\]\.toLowerCase\(\) !== String\(user\.id\)\.toLowerCase\(\)/);
-  assert.match(download, /client\.auth\.getSession\(\)/);
-  assert.match(download, /session\.user\.id/);
-  assert.match(download, /client\.storage\.from\(STORAGE_BUCKET\)\.download\(path\)/);
-  assert.match(download, /data\.size > STORAGE_MAX_FILE_BYTES/);
+test('explicitly adopting the remote version warns about and discards an open draft', () => {
+  assert.match(sync, /当前打开的未保存表单草稿也会被丢弃并重新载入/);
+  assert.match(sync, /applyRemote\(row,[\s\S]*\{ discardDraft: true \}\)/);
+  assert.match(app, /hasActiveDraft:\(\)=>hasActiveWorkspaceDraft\(\)/);
+  assert.match(app, /function hasActiveWorkspaceDraft\(\)/);
+  assert.match(app, /options\.discardDraft!==true/);
+  assert.match(app, /renderApp\(\);requestAnimationFrame\(\(\)=>window\.scrollTo/);
+});
+
+test('applyRemote converts an open unsaved draft into a conflict without mutating it', () => {
+  const start = sync.indexOf('function applyRemote(row, message, options = {})');
+  const end = sync.indexOf('function showConflict(row, message)', start);
+  assert.ok(start >= 0 && end > start);
+  const body = sync.slice(start, end).replace(/^  /gm, '');
+  const calls = [];
+  const context = {
+    app: () => ({
+      hasActiveDraft: () => true,
+      applyRemoteState: (...args) => calls.push(['apply', ...args]),
+    }),
+    user: { id: 'user-1' },
+    fingerprint: () => 'remote-fingerprint',
+    showConflict: (...args) => calls.push(['conflict', ...args]),
+    applyingRemote: false,
+    setLinked: (...args) => calls.push(['linked', ...args]),
+    lastRemoteNoticeKey: '',
+    toast: message => calls.push(['toast', message]),
+  };
+  const vm = require('node:vm');
+  vm.createContext(context);
+  vm.runInContext(body, context);
+  const row = { revision: 9, state: { notes: [] } };
+  const result = context.applyRemote(row, 'remote update');
+  assert.equal(result, false);
+  assert.equal(calls.some(call => call[0] === 'apply'), false);
+  assert.equal(calls.some(call => call[0] === 'linked'), false);
+  assert.equal(calls[0][0], 'conflict');
+  assert.equal(calls[0][1], row);
+  assert.match(calls[0][2], /尚未保存的编辑草稿/);
 });

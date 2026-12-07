@@ -216,24 +216,6 @@
     });
     return 'supabase-storage://' + STORAGE_BUCKET + '/' + path;
   }
-  async function downloadMediaFile(reference) {
-    if (!client || !user) throw new Error('请先登录 Supabase 账号，才能备份私有附件。');
-    const match = /^supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/([a-z0-9][a-z0-9._-]{0,159})$/i.exec(String(reference || ''));
-    if (!match) throw new Error('附件对象引用格式无效。');
-    if (match[1].toLowerCase() !== String(user.id).toLowerCase()) throw new Error('已拒绝备份其他账号的 Storage 对象。');
-    const { data: sessionData, error: sessionError } = await client.auth.getSession();
-    if (sessionError) throw sessionError;
-    const session = sessionData && sessionData.session;
-    if (!session || !session.user || String(session.user.id).toLowerCase() !== String(user.id).toLowerCase()) {
-      throw new Error('登录状态已失效，请重新登录后备份私有附件。');
-    }
-    const path = match[1].toLowerCase() + '/' + match[2];
-    const { data, error } = await client.storage.from(STORAGE_BUCKET).download(path);
-    if (error) throw error;
-    if (!(data instanceof Blob) || data.size <= 0 || data.size > STORAGE_MAX_FILE_BYTES) throw new Error('Supabase 返回的附件无效或超过单文件大小限制。');
-    return data;
-  }
-
   async function resolveMediaUrl(reference, forceDownload, downloadName, forceRefresh) {
     if (!client || !user) throw new Error('请登录 Supabase 账号后查看私有附件。');
     const match = /^supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/([a-z0-9][a-z0-9._-]{0,159})$/i.exec(String(reference || ''));
@@ -413,63 +395,34 @@
   }
 
   function containsInlineMedia(value) {
-    if (typeof value === 'string') return /(?:src|href)\s*=\s*["'](?:data:[^"']+|zhixing-indexeddb:\/\/[a-z0-9-]{8,100})["']/i.test(value);
+    if (typeof value === 'string') return /(?:src|href)\s*=\s*["']data:[^"']+["']/i.test(value);
     if (Array.isArray(value)) return value.some(containsInlineMedia);
     if (value && typeof value === 'object') return Object.keys(value).some(key => containsInlineMedia(value[key]));
     return false;
   }
   async function migrateInlineMediaString(value, cache) {
-    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+|zhixing-indexeddb:\/\/[a-z0-9-]{8,100})\2/gi;
+    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+)\2/gi;
     const matches = Array.from(value.matchAll(pattern));
     if (!matches.length) return { value, changed: false };
     let output = value;
     for (const match of matches) {
-      const mediaSource = match[3];
-      const kind = /^\s*src\s*=/i.test(match[1]) ? 'image' : 'attachment';
-      const cached = cache.get(mediaSource);
-      if (cached) {
-        const adapter = app();
-        if (!adapter || typeof adapter.isAllowedArchiveMediaType !== 'function' || !adapter.isAllowedArchiveMediaType(cached.mime, kind)) {
-          throw new Error('附件 MIME 类型与富文本用途不匹配；为防止上传主动内容，已停止云端写入。');
-        }
-        output = output.replace(match[0], match[1] + match[2] + cached.reference + match[2]);
-        continue;
-      }
-      let blob = null, mime = '', filename = 'attachment.bin';
-      if (mediaSource.startsWith('zhixing-indexeddb://')) {
-        const store = window.ZhixingMediaStore;
-        if (!store || typeof store.get !== 'function') throw new Error('本机 IndexedDB 附件模块不可用，已停止云端写入。');
-        const record = await store.get(mediaSource);
-        if (!record || !(record.blob instanceof Blob)) throw new Error('本机附件缺失：' + mediaSource + '。为防止云端工作区出现失效引用，已停止本次同步。');
-        blob = record.blob; mime = String(record.mime || blob.type || 'application/octet-stream').toLowerCase(); filename = record.name || filename;
-      } else {
-        const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(mediaSource);
+      const dataUrl = match[3];
+      let reference = cache.get(dataUrl);
+      if (!reference) {
+        const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(dataUrl);
         if (!parts) throw new Error('发现无法识别的旧版 Base64 附件；为防止数据丢失，已停止本次云端写入。');
-        mime = parts[1].toLowerCase();
-        const adapter = app();
-        if (!adapter || typeof adapter.isAllowedArchiveMediaType !== 'function' || !adapter.isAllowedArchiveMediaType(mime, kind)) {
-          throw new Error('旧版附件 MIME 类型不在安全白名单中；为防止上传主动内容，已停止云端写入。');
-        }
-        const encodedLength = parts[2].length;
-        const padding = parts[2].endsWith('==') ? 2 : parts[2].endsWith('=') ? 1 : 0;
-        const estimatedBytes = Math.max(0, Math.floor(encodedLength * 3 / 4) - padding);
-        if (!estimatedBytes || estimatedBytes > STORAGE_MAX_FILE_BYTES) throw new Error('旧版附件为空或超过 Storage 单文件上限，已停止云端写入。');
-        const response = await fetch(mediaSource);
+        const response = await fetch(dataUrl);
         if (!response.ok) throw new Error('读取旧版 Base64 附件失败，未修改云端工作区。');
-        blob = await response.blob();
-        if (blob.size !== estimatedBytes) throw new Error('旧版附件解码大小异常，未修改云端工作区。');
+        const blob = await response.blob();
+        let legacyMime = parts[1].toLowerCase();
+        if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(legacyMime)) legacyMime = 'application/zip';
+        reference = await uploadBlobToStorage(blob, legacyMime, 'legacy.' + extensionForMime(legacyMime));
+        cache.set(dataUrl, reference);
       }
-      const adapter = app();
-      if (!adapter || typeof adapter.isAllowedArchiveMediaType !== 'function' || !adapter.isAllowedArchiveMediaType(mime, kind)) {
-        throw new Error('本机附件 MIME 类型与富文本用途不匹配；为防止上传主动内容，已停止云端写入。');
-      }
-      const reference = await uploadBlobToStorage(blob, mime, filename);
-      cache.set(mediaSource, { reference, mime });
       output = output.replace(match[0], match[1] + match[2] + reference + match[2]);
     }
     return { value: output, changed: true };
   }
-
   async function migrateStateInlineMedia(state) {
     const cache = new Map();
     let changed = false;
@@ -566,13 +519,21 @@
     ensureRealtimeAndPolling();
     if (hasNewerLocalChanges) schedulePush(150);
   }
-  function applyRemote(row, message) {
+  function applyRemote(row, message, options = {}) {
     const a = app();
     if (!a || typeof a.applyRemoteState !== 'function') throw new Error('页面适配器未准备好。');
+    // Unsaved form state lives in the DOM and is not represented by the persisted
+    // workspace fingerprint. Never auto-accept a remote snapshot while a draft is
+    // open; convert it into an explicit conflict instead.
+    const hasDraft = typeof a.hasActiveDraft === 'function' && a.hasActiveDraft();
+    if (hasDraft && options.discardDraft !== true) {
+      showConflict(row, '云端已有新版本，但本机存在尚未保存的编辑草稿。请先保存草稿，再选择保留本机；或明确选择采用云端版本。');
+      return false;
+    }
     const noticeKey = user.id + ':' + row.revision + ':' + fingerprint(row.state);
     applyingRemote = true;
     try {
-      a.applyRemoteState(row.state);
+      a.applyRemoteState(row.state, { discardDraft: options.discardDraft === true });
     } finally {
       applyingRemote = false;
     }
@@ -946,8 +907,11 @@
     if (!conflictRow) throw new Error('当前没有待处理的同步冲突。');
     const row = conflictRow;
     if (choice === 'remote') {
-      if (!window.confirm('将采用云端版本并覆盖本机当前数据。建议先导出本机 JSON 备份。确定继续吗？')) return;
-      applyRemote(row, '已采用云端版本；本机数据已更新。');
+      const a = app();
+      const hasDraft = Boolean(a && typeof a.hasActiveDraft === 'function' && a.hasActiveDraft());
+      const warning = hasDraft ? '当前打开的未保存表单草稿也会被丢弃并重新载入。' : '';
+      if (!window.confirm('将采用云端版本并覆盖本机当前数据。' + warning + '建议先导出本机 JSON 备份。确定继续吗？')) return;
+      applyRemote(row, '已采用云端版本；本机数据已更新。', { discardDraft: true });
     } else if (choice === 'local') {
       if (!window.confirm('将用本机版本覆盖云端。其他设备尚未同步的更改可能丢失。确定继续吗？')) return;
       await overwriteCloudWithLocal(row);
@@ -1101,7 +1065,6 @@
     maxUploadBytes: STORAGE_MAX_FILE_BYTES,
     maxUploadLabel: STORAGE_MAX_FILE_LABEL,
     resolveMediaUrl,
-    downloadMediaFile,
     scanStorageCleanup,
     cleanupOrphanedStorage,
     cleanupRemovedMedia,
@@ -1125,5 +1088,5 @@
   });
 
   // If config is supplied in sync-config.js, it is picked up automatically on page load.
-  Promise.resolve(window.ZhixingWorkspaceMediaMigrationReady).catch(() => false).then(initialiseFromConfig);
+  initialiseFromConfig();
 })();

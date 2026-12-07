@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chromium regression check for delete-undo restoration; offline media behavior is covered by V21.2 tests."""
+"""Chromium end-to-end checks for V21.1.0 undo and offline attachment safeguards."""
 from pathlib import Path
 import re
 from playwright.sync_api import sync_playwright
@@ -14,7 +14,7 @@ APP = (ROOT / 'app.js').read_text(encoding='utf-8')
 
 BASE_STATE = {
     'version': 5,
-    'profileName': 'V21.2 撤销恢复回归',
+    'profileName': 'V21.1.0 安全回归',
     'records': [],
     'resources': [],
     'notes': [{
@@ -76,6 +76,47 @@ with sync_playwright() as p:
     assert not errors + reload_errors, errors + reload_errors
     page.close()
 
+    # Case 2: an offline attachment just over 256 KiB is rejected before FileReader.
+    page, errors = boot_page(browser)
+    page.locator('.nav-item[data-action="navigate"][data-page="knowledge"]').click()
+    page.locator('[data-action="edit-note"][data-id="note-safety"]').click()
+    rejected = page.evaluate("""() => {
+      const input = document.querySelector('#modal-root [data-rich-file-input="file"]');
+      const file = new File(['x'], 'offline-large.pdf', { type: 'application/pdf' });
+      Object.defineProperty(file, 'size', { configurable: true, value: 256 * 1024 + 1 });
+      const transfer = new DataTransfer(); transfer.items.add(file); input.files = transfer.files;
+      window.__fileReaderCreated = false;
+      const NativeFileReader = window.FileReader;
+      window.FileReader = function(...args) { window.__fileReaderCreated = true; return new NativeFileReader(...args); };
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return { readerCreated: window.__fileReaderCreated, state: window.EmbeddedLearningApp.getState() };
+    }""")
+    assert rejected['readerCreated'] is False, rejected
+    assert page.locator('#toast-root').inner_text().find('256 KiB') >= 0
+    assert rejected['state']['notes'][0]['content'] == BASE_STATE['notes'][0]['content']
+    assert not errors, errors
+    page.close()
+
+    # Case 3: an offline attachment at the 256 KiB boundary inserts and saves as valid v5 data.
+    page, errors = boot_page(browser)
+    page.locator('.nav-item[data-action="navigate"][data-page="knowledge"]').click()
+    page.locator('[data-action="edit-note"][data-id="note-safety"]').click()
+    page.locator('#modal-root [data-rich-file-input="file"]').set_input_files({
+        'name': 'offline-small.pdf', 'mimeType': 'application/pdf', 'buffer': b'x' * (256 * 1024)
+    })
+    page.wait_for_selector('#modal-root .rich-editor-surface a.rich-attachment')
+    page.locator('#modal-root button[type="submit"]').click()
+    page.wait_for_selector('#modal-root .knowledge-detail-body')
+    result = page.evaluate("""() => ({
+      issues: window.EmbeddedWorkspaceSchema.validate(window.EmbeddedLearningApp.getState()),
+      contentLength: window.EmbeddedLearningApp.getState().notes[0].content.length,
+      containsDataUrl: window.EmbeddedLearningApp.getState().notes[0].content.includes('data:application/pdf;base64,')
+    })""")
+    assert result['issues'] == [], result
+    assert result['contentLength'] < 1000000, result
+    assert result['containsDataUrl'] is True, result
+    assert not errors, errors
+    page.close()
 
     browser.close()
-    print('PASS: Chromium verified pending delete-undo restoration after app re-initialisation.')
+    print('PASS: Chromium verified undo restoration after reload, pre-FileReader rejection of oversized offline attachments, and Schema-valid save at the 256 KiB offline boundary.')

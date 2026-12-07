@@ -131,6 +131,42 @@
       optionalString(item, 'updatedAt', path, 100);
     });
 
+    // Referential integrity is checked after field-level validation. Historical
+    // display names remain snapshots and are intentionally not compared with the
+    // current person/category names. `itemId` is also intentionally not required
+    // to resolve: users may remove a reusable item template while keeping history.
+    const indexById = key => new Map(
+      (Array.isArray(candidate[key]) ? candidate[key] : [])
+        .filter(isPlainObject)
+        .filter(item => isString(item.id) && item.id.length > 0)
+        .map(item => [item.id, item])
+    );
+    const peopleById = indexById('ledgerPeople');
+    const categoriesById = indexById('ledgerCategories');
+
+    if (Array.isArray(candidate.ledgerItems)) {
+      candidate.ledgerItems.forEach((item, index) => {
+        if (!isPlainObject(item) || !isString(item.categoryId) || !item.categoryId) return;
+        const category = categoriesById.get(item.categoryId);
+        if (!category) issue(`ledgerItems[${index}].categoryId`, '必须引用现有的收支类别。');
+        else if (category.type !== item.type) issue(`ledgerItems[${index}].categoryId`, '事项类型必须与所引用类别的收支类型一致。');
+      });
+    }
+
+    if (Array.isArray(candidate.ledgerTransactions)) {
+      candidate.ledgerTransactions.forEach((item, index) => {
+        if (!isPlainObject(item)) return;
+        if (isString(item.personId) && item.personId) {
+          if (!peopleById.has(item.personId)) issue(`ledgerTransactions[${index}].personId`, '必须引用现有的记账人。');
+        }
+        if (isString(item.categoryId) && item.categoryId) {
+          const category = categoriesById.get(item.categoryId);
+          if (!category) issue(`ledgerTransactions[${index}].categoryId`, '必须引用现有的收支类别。');
+          else if (category.type !== item.type) issue(`ledgerTransactions[${index}].categoryId`, '记账类型必须与所引用类别的收支类型一致。');
+        }
+      });
+    }
+
     // Unknown properties are deliberately ignored by the normalizer. This also
     // means obsolete module-specific backup payloads are never rehydrated.
     return errors;

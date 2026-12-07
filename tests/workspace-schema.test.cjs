@@ -123,3 +123,61 @@ test('rejects invalid ledger amounts, dates, and transaction types', () => {
   assert.ok(issues.some(message => message.includes('ledgerTransactions[0].type')));
   assert.ok(issues.some(message => message.includes('ledgerTransactions[0].amountCents')));
 });
+
+
+test('validates ledger reusable-item category references and matching income/expense types', () => {
+  const base = {
+    ledgerPeople: [{ id: 'person-1', name: '我' }],
+    ledgerCategories: [{ id: 'category-expense', name: '餐饮', type: 'expense' }],
+    ledgerItems: [{ id: 'item-1', name: '早餐', type: 'expense', categoryId: 'category-expense' }],
+    ledgerTransactions: [],
+  };
+  assert.deepEqual(schema.validate(validWorkspace(base)), []);
+
+  const missing = schema.validate(validWorkspace({
+    ...base,
+    ledgerItems: [{ id: 'item-1', name: '早餐', type: 'expense', categoryId: 'missing-category' }],
+  }));
+  assert.ok(missing.some(message => message.includes('ledgerItems[0].categoryId') && message.includes('现有的收支类别')));
+
+  const wrongType = schema.validate(validWorkspace({
+    ...base,
+    ledgerCategories: [{ id: 'category-income', name: '工资', type: 'income' }],
+    ledgerItems: [{ id: 'item-1', name: '早餐', type: 'expense', categoryId: 'category-income' }],
+  }));
+  assert.ok(wrongType.some(message => message.includes('ledgerItems[0].categoryId') && message.includes('类型必须')));
+});
+
+test('validates transaction person/category references but preserves historical display snapshots', () => {
+  const payload = {
+    ledgerPeople: [{ id: 'person-1', name: '当前名称' }],
+    ledgerCategories: [{ id: 'category-expense', name: '当前分类', type: 'expense' }],
+    // A historical transaction can retain its original display names, and its
+    // reusable item template may have been deleted without deleting history.
+    ledgerItems: [],
+    ledgerTransactions: [{
+      id: 'tx-1', date: '2026-12-04', type: 'expense', amountCents: 1280,
+      personId: 'person-1', personName: '历史名称', itemId: 'deleted-template', itemName: '历史事项',
+      categoryId: 'category-expense', categoryName: '历史分类'
+    }]
+  };
+  assert.deepEqual(schema.validate(validWorkspace(payload)), []);
+
+  const missingPerson = schema.validate(validWorkspace({
+    ...payload,
+    ledgerTransactions: [{ ...payload.ledgerTransactions[0], personId: 'missing-person' }],
+  }));
+  assert.ok(missingPerson.some(message => message.includes('ledgerTransactions[0].personId')));
+
+  const missingCategory = schema.validate(validWorkspace({
+    ...payload,
+    ledgerTransactions: [{ ...payload.ledgerTransactions[0], categoryId: 'missing-category' }],
+  }));
+  assert.ok(missingCategory.some(message => message.includes('ledgerTransactions[0].categoryId')));
+
+  const categoryTypeMismatch = schema.validate(validWorkspace({
+    ...payload,
+    ledgerCategories: [{ id: 'category-expense', name: '当前分类', type: 'income' }],
+  }));
+  assert.ok(categoryTypeMismatch.some(message => message.includes('ledgerTransactions[0].categoryId') && message.includes('类型必须')));
+});

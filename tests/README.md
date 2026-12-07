@@ -9,13 +9,13 @@ node --test tests/*.test.cjs
 当前回归测试覆盖：
 
 - v5 工作区 Schema、v4 到 v5 迁移、旧数据白名单归一化、学习地图遗留字段剔除和损坏数据恢复保护；
-- 同标签页刷新后的未过期删除撤销队列恢复、IndexedDB 媒体引用/旧 Data URL 迁移及同步指数退避、联网恢复和标签页唤醒契约；
+- 同标签页刷新后的未过期删除撤销队列恢复、离线 Data URL 附件 256 KiB/正文/工作区容量预检，以及同步指数退避、联网恢复和标签页唤醒契约；
 - 记账人、收支分类、可复用事项模板、整数分金额、历史名称快照及交易数据校验；
 - 资源收藏列表筛选、详情弹窗、编辑/保存/删除、外部链接和旧分类兼容；
 - 日常记录、资源收藏与知识卡片的创建、编辑、撤销和本地保存失败回滚；
 - 知识卡片保存后移除附件的引用差异检测、Supabase Storage 删除保护、同步中竞态等待与共享附件保留；
 - Supabase SQL、RLS、Realtime、账号隔离、revision compare-and-swap 与旧云端字段清理；
-- 私有 Storage Bucket、媒体上传/签名 URL、IndexedDB 到云端迁移、旧 Base64 媒体迁移、孤儿文件扫描和撤销期间附件引用保护；
+- 私有 Storage Bucket、媒体上传/签名 URL、旧 Base64 媒体迁移、孤儿文件扫描和撤销期间附件引用保护；
 - 富文本格式白名单、下划线/删除线/高亮/字号/上下标组合、表格样式、缩进与列表对齐保存；
 - 编辑器工具栏布局、固定/紧凑状态、上传进度、弹窗/Toast/侧栏动效与无障碍行为。
 
@@ -85,15 +85,7 @@ python3 tests/ui-layout-chromium.py
 python3 tests/v21.1.0-safety-chromium.py
 ```
 
-该测试通过 Chromium 实际验证删除撤销队列在同标签页重新初始化后仍可恢复；V21.2.0 已以 IndexedDB Blob 存储取代 256 KiB Data URL 临时限制。
-
-## V21.2.0 IndexedDB 与完整备份回归
-
-```bash
-python3 tests/v21.2-media-backup-chromium.py
-```
-
-该测试通过 Chromium 验证旧 Data URL 迁移到 IndexedDB、Blob 读取与 Object URL 预览、用户上传附件写入 IndexedDB、完整 ZIP 导出/导入往返、SHA-256/CRC 校验、localStorage 写入失败后的 Blob 回滚、暂存期间并发更新的保护，以及损坏 ZIP 在确认恢复前被拒绝且当前工作区不变。Node 测试中的 `full-backup-archive.test.cjs` 另验证 ZIP 本地文件头/中央目录元数据一致性、路径遍历、重复路径和不支持的压缩方法。当前执行沙箱禁止 Chromium 导航到本地/localhost 来源，因此该浏览器脚本使用 IndexedDB API 测试替身验证应用流程；部署到 HTTPS/localhost 后，仍须在目标浏览器做原生 IndexedDB 首次迁移与完整 ZIP 往返冒烟测试。
+该测试通过 Chromium 实际验证删除撤销队列在同标签页重新初始化后仍可恢复、离线附件超过 256 KiB 时在创建 FileReader 前被拒绝，以及 256 KiB 边界附件保存后仍通过 v5 Schema 校验。
 
 ## V21.0.9 资源标签与记账筛选回归
 
@@ -101,3 +93,13 @@ python3 tests/v21.2-media-backup-chromium.py
 - `resource-library-chromium.py` 通过 Chromium 验证资源删除、孤儿标签清理、共享标签保留和筛选恢复。
 - `ledger-filtering.test.cjs` 验证默认全部记账人合计、单人筛选、人员与收入/支出组合筛选及过期人员筛选回退。
 - `ledger-module-chromium.py` 通过两名记账人、收入和支出实测，检查统计卡片、分类分布、记账人统计、月度趋势和明细的筛选一致性。
+
+
+## V21.1.1 第一阶段数据正确性回归
+
+```bash
+node --test tests/*.test.cjs
+python3 tests/phase1-editor-race-chromium.py
+```
+
+该阶段增加记账人/类别/事项之间的引用完整性校验，并通过 Chromium 实测当前编辑草稿存在时拒绝自动应用远端工作区；只有显式选择云端版本并确认后才重载编辑表单。附件测试确认 `supabase-storage://` 稳定对象引用在 Schema 验证和工作区归一化后仍保留。真实 Supabase 双设备验收仍需在部署项目中单独执行。

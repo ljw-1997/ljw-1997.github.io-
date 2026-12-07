@@ -1,113 +1,54 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const vm = require('node:vm');
 
-const root = path.resolve(__dirname, '..');
-const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-const app = read('app.js');
-const media = read('media-store.js');
-const html = read('index.html');
-const sync = read('sync-client.js');
+const app = fs.readFileSync(require.resolve('../app.js'), 'utf8');
+const helperStart = app.indexOf('const OFFLINE_ATTACHMENT_MAX_BYTES=');
+const helperEnd = app.indexOf('\nfunction insertRichMediaFile(', helperStart);
+assert.ok(helperStart >= 0 && helperEnd > helperStart, 'offline attachment safety helper must remain discoverable');
+const helperSource = app.slice(helperStart, helperEnd);
+const context = { Math, Number, String, JSON };
+vm.createContext(context);
+vm.runInContext(helperSource, context);
+const check = context.getOfflineAttachmentSafetyError;
 
-test('offline attachment persistence is Blob-backed IndexedDB, not Base64 in workspace JSON', () => {
-  assert.match(media, /indexedDB\.open\(DB_NAME, DB_VERSION\)/);
-  assert.match(media, /blob,\s*mime:/);
-  assert.match(media, /REF_PREFIX\s*=\s*'zhixing-indexeddb:\/\/'/);
-  assert.match(app, /localStore\.put\(file,/);
-  assert.match(app, /zhixing-indexeddb:\/\//);
-  assert.doesNotMatch(app.slice(app.indexOf('async function insertRichMediaFile'), app.indexOf('function renderRichNoteEditor')), /new FileReader\(/);
+function base(overrides = {}) {
+  return {
+    fileSize: 128 * 1024,
+    mime: 'application/pdf',
+    fileName: 'test.pdf',
+    kind: 'attachment',
+    currentHtmlLength: 1000,
+    workspaceJsonLength: 10000,
+    previousContent: '',
+    ...overrides,
+  };
+}
+
+test('offline attachment at the conservative 256 KiB boundary passes preflight in a small workspace', () => {
+  assert.equal(check(base({ fileSize: 256 * 1024 })), '');
 });
 
-test('IndexedDB references are resolved to temporary object URLs and are not persisted as blob URLs', () => {
-  assert.match(media, /URL\.createObjectURL\(blob\)/);
-  assert.match(app, /localStore\.getObjectUrl\(reference\)/);
-  assert.match(app, /data-storage-ref/);
-  assert.match(app, /clearResolvedRichStorageReferences/);
-  assert.match(app, /startsWith\('zhixing-indexeddb:\/\/'\)/);
+test('offline attachment above 256 KiB is rejected before FileReader allocation', () => {
+  const message = check(base({ fileSize: 256 * 1024 + 1 }));
+  assert.match(message, /256 KiB/);
 });
 
-test('legacy Data URLs are copied into IndexedDB before the workspace reference is rewritten', () => {
-  const start = app.indexOf('async function migrateLegacyDataUrlMedia');
-  const end = app.indexOf('\nfunction commitImportedWorkspace', start);
-  const migration = app.slice(start, end);
-  assert.match(migration, /await store\.put\(blob/);
-  assert.match(migration, /let cached=cache\.get\(dataUrl\)/);
-  assert.match(migration, /createdReferences\.push\(reference\)/);
-  assert.match(migration, /return \{state:copy,changed,createdReferences\}/);
-  assert.match(migration, /store\.deleteMany\(createdReferences\)/);
-  assert.ok(migration.indexOf('await store.put') < migration.indexOf('return {state:copy,changed,createdReferences}'));
+test('offline attachment is rejected when projected note content would exceed the Schema limit', () => {
+  const message = check(base({ fileSize: 128 * 1024, currentHtmlLength: 900000 }));
+  assert.match(message, /正文预计超过/);
 });
 
-test('legacy migration rejects active HTML or SVG MIME types and limits old files to 50 MiB', () => {
-  assert.match(app, /function isAllowedArchiveMediaType/);
-  const allowlist = app.slice(app.indexOf('function isAllowedArchiveMediaType'), app.indexOf('async function migrateLegacyDataUrlMedia'));
-  assert.doesNotMatch(allowlist, /image\/svg\+xml|text\/html|application\/javascript/);
-  assert.match(app, /estimatedBytes>50\*1024\*1024/);
-  assert.match(sync, /isAllowedArchiveMediaType\(mime, kind\)/);
+test('offline attachment is rejected when the projected workspace exceeds the conservative storage budget', () => {
+  const message = check(base({ workspaceJsonLength: 1400000, previousContent: '' }));
+  assert.match(message, /localStorage 配额/);
 });
 
-test('workspace schema and SQL remain on v5 while local assets are versioned V21.2.0', () => {
-  const htmlText = read('index.html');
-  assert.match(htmlText, /workspace-schema\.js\?v=21\.2\.0/);
-  assert.match(htmlText, /media-store\.js\?v=21\.2\.0/);
-  assert.match(htmlText, /backup-archive\.js\?v=21\.2\.0/);
-  assert.match(htmlText, /app\.js\?v=21\.2\.0/);
-  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.0'/);
-  assert.match(app, /version:5/);
-  assert.match(read('app.js'), /application\/zip,\.zip/);
-  const schema = read('workspace-schema.js');
-  assert.match(schema, /candidate\.version !== undefined/);
-  assert.match(app, /version:5/);
-  assert.match(read('supabase/sql/workspace-schema.sql'), /state jsonb not null/i);
-});
-
-
-test('restored delete-undo entries retain IndexedDB media cleanup candidates', () => {
-  const restore = app.slice(app.indexOf('function restorePendingDeleteUndo'), app.indexOf('function undoLastDelete'));
-  assert.ok(restore.includes('zhixing-indexeddb:'), 'restored undo entries must retain local media references for expiry cleanup');
-  assert.ok(restore.includes('supabase-storage:'), 'restored undo entries must continue retaining cloud media references');
-});
-
-
-test('JSON and full ZIP import abort when the local workspace changes during asynchronous staging', () => {
-  assert.match(app, /const workspaceBeforeImport=localStorage\.getItem\(STORAGE_KEY\)/g);
-  assert.match(app, /localStorage\.getItem\(STORAGE_KEY\)!==workspaceBeforeImport/);
-  assert.match(app, /恢复期间检测到本机工作区发生变化/);
-  assert.match(app, /导入期间检测到本机工作区发生变化/);
-});
-
-
-test('full ZIP manifest size is checked before JSON parsing', () => {
-  const start = app.indexOf('async function importFullBackup');
-  const end = app.indexOf('async function importData', start);
-  const importer = app.slice(start, end);
-  assert.ok(importer.indexOf('manifestBytes.length>4*1024*1024') < importer.indexOf('JSON.parse(decoder.decode(manifestBytes))'));
-});
-
-
-test('startup migration preserves a newer workspace written by another tab while IndexedDB copies media', () => {
-  const start = app.indexOf('window.ZhixingWorkspaceMediaMigrationReady=');
-  const end = app.indexOf(".finally(()=>{", start);
-  const startup = app.slice(start, end);
-  assert.match(startup, /const storageSnapshot=localStorage\.getItem\(STORAGE_KEY\)/);
-  assert.match(startup, /latestSnapshot!==storageSnapshot/);
-  assert.match(startup, /normalizeWorkspaceState\(JSON\.parse\(latestSnapshot\),true\)/);
-  assert.match(startup, /store\.deleteMany\(migrated\.createdReferences\|\|\[\]\)/);
-  assert.match(startup, /adoptedConcurrentWorkspace/);
-});
-
-
-test('full ZIP export aborts legacy-media migration when another tab updates the workspace', () => {
-  const start = app.indexOf('async function exportFullBackup');
-  const end = app.indexOf('async function importFullBackup', start);
-  const exporter = app.slice(start, end);
-  const snapshotAt = exporter.indexOf('const storageSnapshot=localStorage.getItem(STORAGE_KEY)');
-  const migrationAt = exporter.indexOf('await migrateLegacyDataUrlMedia(state)');
-  const compareAt = exporter.indexOf('latestSnapshot!==storageSnapshot');
-  const cleanupAt = exporter.indexOf('store.deleteMany(migration.createdReferences||[])');
-  assert.ok(snapshotAt >= 0 && snapshotAt < migrationAt, 'capture the current workspace before asynchronous media migration');
-  assert.ok(compareAt > migrationAt, 'compare the current workspace after asynchronous media migration');
-  assert.ok(cleanupAt > compareAt, 'rollback newly staged IndexedDB blobs when a newer workspace is detected');
-  assert.match(exporter, /完整备份准备期间检测到其他标签页更新了工作区/);
+test('the offline preflight is only applied when cloud Storage upload is unavailable', () => {
+  const guard = app.indexOf('const safetyError=getOfflineAttachmentSafetyError');
+  const cloudBranch = app.indexOf('if(syncStatus&&syncStatus.user&&syncApi&&typeof syncApi.uploadMediaFile===\'function\')', guard);
+  const reader = app.indexOf('new FileReader()', guard);
+  assert.ok(guard > 0 && cloudBranch > guard && reader > cloudBranch);
+  assert.match(app.slice(guard, cloudBranch), /if\(safetyError\)/);
 });
