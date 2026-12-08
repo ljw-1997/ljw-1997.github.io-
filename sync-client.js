@@ -26,7 +26,9 @@
   let pendingStorageGcAttempt = 0;
   const CONFIG_KEY = 'embedded-learning-hub-supabase-config-v1';
   const META_KEY = 'embedded-learning-hub-sync-meta-v1';
-  const SDK = window.supabase;
+  const SDK_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0';
+  let SDK = window.supabase || null;
+  let sdkLoadPromise = null;
 
   let client = null;
   let user = null;
@@ -61,7 +63,6 @@
     hasLocalChanges: false
   };
 
-  function clone(value) { return JSON.parse(JSON.stringify(value)); }
   function app() { return window.EmbeddedLearningApp || null; }
   function currentState() { const a = app(); return a ? a.getState() : null; }
   function toast(message) { const a = app(); if (a && a.notify) a.notify(message); else console.info('[EmbeddedSync]', message); }
@@ -109,9 +110,46 @@
     if (a && typeof a.isRecoveryMode === 'function' && a.isRecoveryMode()) {
       throw new Error('本机工作区处于数据恢复保护模式。云同步已暂停，避免上传临时空白数据或覆盖原始内容；请先导入有效备份或明确初始化工作区。');
     }
+    // EmbeddedLearningApp.getState() already returns an isolated JSON snapshot.
+    // Avoid a second full-workspace stringify/parse copy on every sync read.
     const value = currentState();
     if (!value || typeof value !== 'object') throw new Error('页面数据还未准备好，请刷新后重试。');
-    return clone(value);
+    return value;
+  }
+
+  function loadSupabaseSdk() {
+    if (SDK && typeof SDK.createClient === 'function') return Promise.resolve(SDK);
+    if (window.supabase && typeof window.supabase.createClient === 'function') {
+      SDK = window.supabase;
+      status.sdkReady = true;
+      emit();
+      return Promise.resolve(SDK);
+    }
+    if (sdkLoadPromise) return sdkLoadPromise;
+    sdkLoadPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = SDK_URL;
+      script.async = true;
+      script.dataset.zhixingSupabaseSdk = 'true';
+      script.onload = () => {
+        SDK = window.supabase || null;
+        if (SDK && typeof SDK.createClient === 'function') resolve(SDK);
+        else reject(new Error('Supabase SDK 文件已加载，但未提供 createClient 接口。'));
+      };
+      script.onerror = () => reject(new Error('Supabase SDK 未能加载。请检查网络或 CDN 访问。'));
+      document.head.appendChild(script);
+    }).then(sdk => {
+      status.sdkReady = true;
+      emit();
+      return sdk;
+    }).catch(error => {
+      SDK = window.supabase || null;
+      status.sdkReady = !!(SDK && typeof SDK.createClient === 'function');
+      sdkLoadPromise = null;
+      emit();
+      throw error;
+    });
+    return sdkLoadPromise;
   }
   function clearTimers() {
     if (pushTimer) clearTimeout(pushTimer);
@@ -624,9 +662,14 @@
     const referenceMap = new Map();
     const mediaStats = { referencedObjects: references.length, localObjects: 0, uploadedObjects: 0, reusedObjects: 0, uploadedBytes: 0, reusedBytes: 0 };
     try {
-      for (const source of references) {
-        if (!/^data:|^indexeddb-media:\/\//i.test(String(source))) continue;
-        mediaStats.localObjects++;
+      const uploadable = references.filter(source => /^data:|^indexeddb-media:\/\//i.test(String(source)));
+      mediaStats.localObjects = uploadable.length;
+      let nextIndex = 0;
+      let firstError = null;
+      // Two concurrent media transfers improve multi-attachment sync without
+      // creating an unbounded upload/Blob-memory spike for large workspaces.
+      const workerCount = Math.min(2, uploadable.length);
+      const uploadOne = async source => {
         let blob;
         let mime = 'application/octet-stream';
         let filename = 'attachment.bin';
@@ -669,7 +712,17 @@
           mediaStats.uploadedObjects++;
           mediaStats.uploadedBytes += blob.size;
         }
-      }
+      };
+      const uploadWorker = async () => {
+        while (!firstError) {
+          const index = nextIndex++;
+          if (index >= uploadable.length) return;
+          try { await uploadOne(uploadable[index]); }
+          catch (error) { firstError = firstError || error; return; }
+        }
+      };
+      await Promise.all(Array.from({ length: workerCount }, () => uploadWorker()));
+      if (firstError) throw firstError;
     } catch (error) {
       // One late upload can fail after earlier objects were already written.
       // Queue those successful objects for a reference-checked sweep instead of
@@ -709,8 +762,12 @@
       ? adapter.getWorkspaceBackupMediaReferences(snapshot) : [];
     const localMediaReferences = references.filter(reference => /^indexeddb-media:\/\//i.test(String(reference)));
     const result = await migrateStateInlineMedia(snapshot, { includeIndexedDb: true });
+    // When no media reference changed, the prepared state is the same isolated
+    // snapshot. Reuse its fingerprint instead of serializing the full workspace again.
+    const preparedFingerprint = result.changed ? fingerprint(result.state) : originalFingerprint;
     return {
       state: result.state,
+      fingerprint: preparedFingerprint,
       changed: result.changed,
       originalFingerprint,
       localMediaReferences,
@@ -729,9 +786,10 @@
     if (status.mode === 'linked') schedulePendingStorageGc(5000);
     return queued;
   }
-  function requireCloudAcknowledgement(rawRow, expectedState, operation) {
+  function requireCloudAcknowledgement(rawRow, expectedState, operation, expectedFingerprint) {
     const row = normaliseCloudRow(rawRow);
-    if (!row || fingerprint(row.state) !== fingerprint(expectedState)) {
+    const expected = expectedFingerprint || fingerprint(expectedState);
+    if (!row || fingerprint(row.state) !== expected) {
       throw new Error('Supabase ' + operation + '未返回与本次提交完全一致的工作区快照；本机附件副本已保留，云端资源将安全核验后再清理。');
     }
     return row;
@@ -751,7 +809,7 @@
     } finally {
       applyingRemote = false;
     }
-    if (fingerprint(getAppStateOrThrow()) !== fingerprint(prepared.state)) {
+    if (fingerprint(getAppStateOrThrow()) !== prepared.fingerprint) {
       console.warn('[EmbeddedSync] Cloud acknowledged media, but local reference replacement was not durable; local blobs were retained.');
       return false;
     }
@@ -793,7 +851,7 @@
         throw error;
       }
       if (data) {
-        try { return requireCloudAcknowledgement(data, result.state, '旧版云端附件迁移'); }
+        try { return requireCloudAcknowledgement(data, result.state, '旧版云端附件迁移', fingerprint(result.state)); }
         catch (ackError) { enqueuePendingStorageGc(Array.from(result.referenceMap.values())); throw ackError; }
       }
       const latest = await fetchRow();
@@ -810,12 +868,12 @@
     if (error) throw error;
     return normaliseCloudRow(data);
   }
-  function setLinked(row, snapshot) {
+  function setLinked(row, snapshot, snapshotFingerprint) {
     // The uploaded snapshot may be older than the live state if the user edits while
     // a network request is in flight. Persist the acknowledged fingerprint, but do
     // not clear the newer local change; schedule a follow-up upload instead.
     const acknowledged = snapshot || getAppStateOrThrow();
-    const acknowledgedFp = fingerprint(acknowledged);
+    const acknowledgedFp = snapshotFingerprint || fingerprint(acknowledged);
     const liveFp = fingerprint(getAppStateOrThrow());
     const hasNewerLocalChanges = liveFp !== acknowledgedFp;
     status.revision = row.revision;
@@ -1102,6 +1160,8 @@
     }
     if (/service_role|sb_secret_/i.test(publishableKey) || legacyRole === 'service_role') throw new Error('此处不能使用 service_role 或 secret 密钥，请使用 publishable key 或旧版 anon key。');
     localSet(CONFIG_KEY, JSON.stringify({ url, publishableKey }));
+    setStatus('loading', '连接配置已保存，正在加载云同步组件…');
+    await loadSupabaseSdk();
     buildClient({ url, publishableKey });
     setStatus('loading', '连接配置已保存，正在检查登录状态…');
     const { data, error } = await client.auth.getSession();
@@ -1186,10 +1246,10 @@
       throw error;
     }
     let row;
-    try { row = requireCloudAcknowledgement(data, snapshot, '首次迁移'); }
+    try { row = requireCloudAcknowledgement(data, snapshot, '首次迁移', prepared.fingerprint); }
     catch (ackError) { queuePreparedMediaForReconciliation(prepared); if (status.mode === 'syncing') setStatus('needs-upload', 'Supabase 未确认完整工作区；本机附件仍安全保留，可重试。', ackError); throw ackError; }
     await commitPreparedMediaAfterCloudAck(prepared);
-    setLinked(row, snapshot);
+    setLinked(row, snapshot, prepared.fingerprint);
     toast('本机工作区数据已迁移到云端。');
   }
   async function restoreCloud() {
@@ -1232,10 +1292,10 @@
       return;
     }
     let acknowledgedRow;
-    try { acknowledgedRow = requireCloudAcknowledgement(data, snapshot, '云端覆盖'); }
+    try { acknowledgedRow = requireCloudAcknowledgement(data, snapshot, '云端覆盖', prepared.fingerprint); }
     catch (ackError) { queuePreparedMediaForReconciliation(prepared); if (status.mode === 'syncing') { conflictRow = row; setStatus(priorMode === 'needs-restore' ? 'needs-restore' : 'conflict', 'Supabase 未确认完整覆盖结果；本机附件仍安全保留。', ackError); } throw ackError; }
     await commitPreparedMediaAfterCloudAck(prepared);
-    setLinked(acknowledgedRow, snapshot);
+    setLinked(acknowledgedRow, snapshot, prepared.fingerprint);
     toast('云端已更新为此设备的数据。')
   }
   async function forceUploadLocal() {
@@ -1292,7 +1352,7 @@
     try {
       prepared = await prepareStateForStorage(getAppStateOrThrow());
       const snapshot = prepared.state;
-      const fp = fingerprint(snapshot);
+      const fp = prepared.fingerprint;
       const expectedRevision = status.revision;
       inFlightUpload = { expectedRevision, fingerprint: fp };
       if (fp === lastSnapshotFingerprint) {
@@ -1313,9 +1373,9 @@
         showConflict(row, '上传时发现云端已被其他设备修改。为避免覆盖，自动上传已暂停。');
         return;
       }
-      const acknowledgedRow = requireCloudAcknowledgement(data, snapshot, '工作区同步');
+      const acknowledgedRow = requireCloudAcknowledgement(data, snapshot, '工作区同步', prepared.fingerprint);
       await commitPreparedMediaAfterCloudAck(prepared);
-      setLinked(acknowledgedRow, snapshot);
+      setLinked(acknowledgedRow, snapshot, prepared.fingerprint);
     } catch (error) {
       if (prepared) queuePreparedMediaForReconciliation(prepared);
       uploadFailed = true;
@@ -1435,11 +1495,9 @@
       setStatus('unconfigured', '请填写 Supabase Project URL 和 publishable/anon key。');
       return;
     }
-    if (!SDK || typeof SDK.createClient !== 'function') {
-      setStatus('error', 'Supabase SDK 未加载。网站的本地功能仍可用，请检查网络或 CDN 访问。');
-      return;
-    }
     try {
+      setStatus('loading', '正在加载 Supabase 云同步组件…');
+      await loadSupabaseSdk();
       buildClient(cfg);
       const { data, error } = await client.auth.getSession();
       if (error) throw error;

@@ -10,7 +10,7 @@ assert.notEqual(sanitizerStart, -1, 'rich HTML sanitizer must exist');
 assert.notEqual(sanitizerEnd, -1, 'rich HTML sanitizer must have a boundary');
 const sanitizer = app.slice(sanitizerStart, sanitizerEnd);
 const toolbarChangeStart = app.indexOf("document.addEventListener('change',function(e){\n const select=e.target.closest('[data-rich-select]')");
-const toolbarChangeEnd = app.indexOf("\ndocument.addEventListener('input',function(e){const width=e.target.closest('[data-knowledge-width]')", toolbarChangeStart);
+const toolbarChangeEnd = app.indexOf("\ndocument.addEventListener('change',function(e){const width=e.target.closest('[data-knowledge-width]')", toolbarChangeStart);
 assert.notEqual(toolbarChangeStart, -1, 'rich select handler must exist');
 assert.notEqual(toolbarChangeEnd, -1, 'rich select handler must have a boundary');
 const toolbarChange = app.slice(toolbarChangeStart, toolbarChangeEnd);

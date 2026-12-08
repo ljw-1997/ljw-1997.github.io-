@@ -76,6 +76,33 @@ function createFakeIndexedDB() {
       return {
         indexNames: listFor(state.indexes),
         createIndex: (name, keyPath, options = {}) => state.indexes.set(name, { keyPath, unique: Boolean(options.unique) }),
+        openCursor: () => {
+          const request = { result: null, error: null, onsuccess: null, onerror: null };
+          const entries = Array.from(state.records.entries());
+          let cursorIndex = 0;
+          const emitCursor = () => {
+            const entry = entries[cursorIndex];
+            if (!entry) { request.result = null; request.onsuccess?.({ target: request }); return; }
+            let shouldContinue = false;
+            request.result = {
+              value: entry[1],
+              update: value => { state.records.set(entry[0], value); return {}; },
+              continue: () => { shouldContinue = true; }
+            };
+            request.onsuccess?.({ target: request });
+            if (shouldContinue) { cursorIndex++; emitCursor(); }
+          };
+          setTimeout(emitCursor, 0);
+          return request;
+        },
+        index: name => {
+          const definition = state.indexes.get(name);
+          if (!definition) throw new Error('Missing index: ' + name);
+          return {
+            get: key => this.request(() => Array.from(state.records.values()).find(record => record[definition.keyPath] === key)),
+            getAll: key => this.request(() => Array.from(state.records.values()).filter(record => record[definition.keyPath] === key))
+          };
+        },
         getAll: () => this.request(() => Array.from(state.records.values())),
         get: id => this.request(() => state.records.get(id)),
         add: record => this.request(() => {
@@ -149,10 +176,7 @@ function createFakeIndexedDB() {
     createObjectStore(name, options = {}) {
       const state = { keyPath: options.keyPath || 'id', records: new Map(), indexes: new Map() };
       this.stores.set(name, state);
-      return {
-        indexNames: listFor(state.indexes),
-        createIndex: (indexName, keyPath, indexOptions = {}) => state.indexes.set(indexName, { keyPath, unique: Boolean(indexOptions.unique) })
-      };
+      return new FakeTransaction(this, 'versionchange').objectStore(name);
     }
     transaction(name, mode = 'readonly') { if (!this.stores.has(name)) throw new Error('Missing store'); return new FakeTransaction(this, mode); }
   }
@@ -173,7 +197,7 @@ function createFakeIndexedDB() {
             request.onupgradeneeded?.({ oldVersion, newVersion: version, target: request });
           }
           request.result = database;
-          request.onsuccess?.({ target: request });
+          setTimeout(() => request.onsuccess?.({ target: request }), 1);
         } catch (error) {
           request.error = error;
           request.onerror?.({ target: request });
@@ -229,6 +253,8 @@ test('dedupe adopts existing legacy random-ID records and deletion reports only 
         const legacy = { ...request.result };
         delete legacy.contentHash;
         delete legacy.dedupeKey;
+        delete legacy.fingerprintKey;
+        legacy.fingerprintPending = true;
         delete legacy.lastReferencedAt;
         objectStore.put(legacy);
       };
@@ -280,6 +306,45 @@ test('conditional deletion keeps live references and counts only successful phys
     assert.ok(await testStore.getBlob(reference));
     assert.equal(await testStore.deleteManyIf([reference], () => true), 1);
     assert.equal(await testStore.deleteManyIf([reference], () => true), 0);
+  } finally {
+    delete require.cache[require.resolve('../media-store.js')];
+    global.indexedDB = originalIndexedDB;
+  }
+});
+
+
+test('legacy fingerprint backfill does not refresh the retention timestamp of an unrelated orphan attachment', async () => {
+  const originalIndexedDB = global.indexedDB;
+  global.indexedDB = createFakeIndexedDB();
+  const testStore = loadFreshMediaStore();
+  try {
+    const [legacyReference] = await testStore.putMany([{ blob: new Blob(['old orphan payload'], { type: 'text/plain' }), name: 'old-orphan.txt' }]);
+    const db = await new Promise((resolve, reject) => {
+      const request = global.indexedDB.open('zhixing-workspace-media', 3);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('media', 'readwrite');
+      const store = tx.objectStore('media');
+      const request = store.get(testStore.parseReference(legacyReference));
+      request.onsuccess = () => {
+        const legacy = { ...request.result };
+        delete legacy.contentHash;
+        delete legacy.fingerprintKey;
+        legacy.fingerprintPending = true;
+        delete legacy.lastReferencedAt;
+        store.put(legacy);
+      };
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    await testStore.put(new Blob(['different new payload'], { type: 'text/plain' }), { name: 'new.txt' });
+    const rows = await testStore.list();
+    const legacy = rows.find(row => row.reference === legacyReference);
+    assert.ok(legacy, 'legacy media row should remain available');
+    assert.equal(legacy.lastReferencedAt, 0, 'backfill alone must not make an unreferenced attachment appear recently used');
   } finally {
     delete require.cache[require.resolve('../media-store.js')];
     global.indexedDB = originalIndexedDB;

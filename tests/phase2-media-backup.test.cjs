@@ -63,8 +63,8 @@ test('local IndexedDB attachments are loaded from IndexedDB and the new runtime 
   assert.match(app, /store\.getObjectUrl\(reference\)/);
   assert.match(app, /data-media-ref/);
   assert.match(media, /indexeddb-media:\/\//);
-  assert.match(html, /media-store\.js\?v=21\.2\.6/);
-  assert.match(html, /backup-archive\.js\?v=21\.2\.6/);
+  assert.match(html, /media-store\.js\?v=21\.2\.8/);
+  assert.match(html, /backup-archive\.js\?v=21\.2\.8/);
 });
 
 test('the Storage upload conversion preserves active undo entries when applying the migrated local references', () => {
@@ -78,13 +78,13 @@ test('local IndexedDB Blob cleanup occurs only after the Supabase workspace snap
   assert.match(prepare, /cloudMediaReferences/);
   assert.doesNotMatch(prepare, /applyRemoteState|cleanupLocalMediaReferences/);
   assert.match(commit, /adapter\.applyRemoteState\(prepared\.state, \{ preserveUndo: true \}\)/);
-  assert.match(commit, /fingerprint\(getAppStateOrThrow\(\)\) !== fingerprint\(prepared\.state\)/);
+  assert.match(commit, /fingerprint\(getAppStateOrThrow\(\)\) !== prepared\.fingerprint/);
   assert.match(commit, /adapter\.cleanupLocalMediaReferences\(prepared\.localMediaReferences\)/);
   assert.match(app, /cleanupLocalMediaReferences:references=>cleanupRemovedLocalMedia\(references,\{forceIfUnreferenced:true\}\)/);
-  const ackAt = sync.indexOf("requireCloudAcknowledgement(data, snapshot, '首次迁移')");
+  const ackAt = sync.indexOf("requireCloudAcknowledgement(data, snapshot, '首次迁移', prepared.fingerprint)");
   const commitAt = sync.indexOf('commitPreparedMediaAfterCloudAck(prepared)', ackAt);
   assert.ok(ackAt >= 0 && commitAt > ackAt);
-  assert.match(sync, /function requireCloudAcknowledgement\(rawRow, expectedState, operation\)/);
+  assert.match(sync, /function requireCloudAcknowledgement\(rawRow, expectedState, operation, expectedFingerprint\)/);
   assert.match(sync, /queuePreparedMediaForReconciliation\(prepared\)/);
 });
 
@@ -192,8 +192,10 @@ test('local deletion is conditional, transactional, idempotent and counts commit
 });
 
 test('IndexedDB has a unique cross-tab fingerprint key and ordinary put shares the dedupe path', () => {
-  assert.match(media, /const DB_VERSION = 3/);
+  assert.match(media, /const DB_VERSION = 4/);
   assert.match(media, /createIndex\('dedupeKey', 'dedupeKey', \{ unique: true \}\)/);
+  assert.match(media, /createIndex\('fingerprintKey', 'fingerprintKey', \{ unique: false \}\)/);
+  assert.match(media, /index\.getAll\(key\)/);
   assert.match(media, /error\.name !== 'ConstraintError'/);
   assert.match(section(media, 'async function put(blob, metadata = {})', 'async function get(reference)'), /putManyDeduplicated\(\[\{ blob, \.\.\.metadata \}\]\)/);
 });
@@ -217,9 +219,9 @@ test('cloud Storage sweep counts bytes only for paths confirmed absent after del
 });
 
 test('application release and all asset cache versions are bumped for media lifecycle fix', () => {
-  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.6'/);
-  assert.match(html, /media-store\.js\?v=21\.2\.6/);
-  assert.match(html, /app\.js\?v=21\.2\.6/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.8'/);
+  assert.match(html, /media-store\.js\?v=21\.2\.8/);
+  assert.match(html, /app\.js\?v=21\.2\.8/);
 });
 
 

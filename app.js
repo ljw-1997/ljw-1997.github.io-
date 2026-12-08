@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.2.6';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.2.8';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -419,13 +419,22 @@ function renderDashboard(){
  <div class="grid stats"><div class="stat-card"><div class="stat-head"><span>本周记录</span><span class="stat-icon">${icon('calendar')}</span></div><div class="stat-value">${weekRecords.length}</div><div class="stat-foot">自周一以来的记录条目</div></div><div class="stat-card"><div class="stat-head"><span>本周投入</span><span class="stat-icon">${icon('clock')}</span></div><div class="stat-value">${(weekMinutes/60).toFixed(weekMinutes%60===0?0:1)}<span style="font-size:13px;font-weight:600;letter-spacing:0"> 小时</span></div><div class="stat-foot">工作、学习与生活的记录用时</div></div><div class="stat-card"><div class="stat-head"><span>知识卡片</span><span class="stat-icon">${icon('library')}</span></div><div class="stat-value">${state.notes.length}</div><div class="stat-foot">沉淀经验、方法与想法</div></div><div class="stat-card"><div class="stat-head"><span>资源收藏</span><span class="stat-icon">${icon('link')}</span></div><div class="stat-value">${state.resources.length}</div><div class="stat-foot">文档、工具与参考资料</div></div></div>
  <section class="domain-grid">${domains.map(([name,ico,desc,tone])=>`<article class="domain-card ${tone}"><div class="domain-card-top"><span class="domain-icon">${icon(ico,20)}</span><span class="domain-count">本周 ${domainCounts[name]} 条</span></div><h3>${name}</h3><p>${desc}</p><button class="text-link" data-action="open-modal" data-modal="record-create" data-domain="${name}">记录${name}进展 ${icon('arrow',13)}</button></article>`).join('')}</section>
  <div class="grid dashboard-grid"><div><section class="panel"><div class="panel-head"><div><div class="panel-title">最近动态</div><div class="panel-sub">近期工作、学习与生活记录</div></div><button class="text-link" data-action="navigate" data-page="records">全部记录 ${icon('arrow',13)}</button></div>${recentRecords.map(r=>`<div class="task-row"><span class="activity-mark ${recordDomainClass(r.domain)}">${icon(r.domain==='工作'?'briefcase':r.domain==='生活'?'sun':'book',17)}</span><div class="task-copy"><strong>${esc(r.title)}</strong><div class="sub">${esc(r.domain||'学习')} · ${displayDate(r.date)}${Number(r.minutes)>0?` · ${Number(r.minutes)} 分钟`:''}</div></div><button class="icon-btn" data-action="view-record" data-id="${esc(r.id)}" aria-label="查看记录">${icon('chevron',14)}</button></div>`).join('')||`<div class="empty"><strong>还没有日常记录</strong>从一条简短记录开始，把正在推进的事留个痕迹。${button('新增记录','open-modal','soft','data-modal="record-create"')}</div>`}</section>
- <section class="panel section-spacer"><div class="panel-head"><div><div class="panel-title">最近沉淀</div><div class="panel-sub">把经验整理为以后能复用的内容</div></div><button class="text-link" data-action="navigate" data-page="knowledge">打开知识库 ${icon('arrow',13)}</button></div>${recentNotes.map(n=>`<button class="recent-note-row" data-action="open-note" data-id="${esc(n.id)}"><span class="recent-note-icon">${icon('library',17)}</span><span><strong>${esc(n.title)}</strong><small>${esc(knowledgeExcerpt(n.content,72))}</small></span>${icon('chevron',15)}</button>`).join('')||`<div class="empty"><strong>让知识库从一张卡片开始</strong>整理项目复盘、学习心得、生活经验或实用方法。${button('新建知识卡片','open-modal','soft','data-modal="note"')}</div>`}</section></div>
+ <section class="panel section-spacer"><div class="panel-head"><div><div class="panel-title">最近沉淀</div><div class="panel-sub">把经验整理为以后能复用的内容</div></div><button class="text-link" data-action="navigate" data-page="knowledge">打开知识库 ${icon('arrow',13)}</button></div>${recentNotes.map(n=>`<button class="recent-note-row" data-action="open-note" data-id="${esc(n.id)}"><span class="recent-note-icon">${icon('library',17)}</span><span><strong>${esc(n.title)}</strong><small>${esc(knowledgeNoteExcerpt(n,72))}</small></span>${icon('chevron',15)}</button>`).join('')||`<div class="empty"><strong>让知识库从一张卡片开始</strong>整理项目复盘、学习心得、生活经验或实用方法。${button('新建知识卡片','open-modal','soft','data-modal="note"')}</div>`}</section></div>
  <div><section class="panel"><div class="panel-head"><div><div class="panel-title">常用资源</div><div class="panel-sub">集中放置经常查阅的外部资料</div></div><button class="text-link" data-action="navigate" data-page="resources">全部资源 ${icon('arrow',13)}</button></div>${recentResources.map(r=>`<div class="task-row"><span class="activity-mark">${icon('link',17)}</span><div class="task-copy"><strong>${esc(r.title)}</strong><div class="sub">${esc(r.category||'自定义')}</div></div><button class="icon-btn" data-action="view-resource" data-id="${esc(r.id)}" aria-label="查看资源">${icon('chevron',14)}</button></div>`).join('')||'<div class="empty">还没有收藏资源。</div>'}</section>
  <section class="panel section-spacer overview-prompt"><span class="eyebrow">WORK · LEARN · LIVE</span><h3>重要的事情，都值得被看见。</h3><p>不必写得完整。记录一个进展、一点收获，或一个生活中的小发现。</p>${button('写下一条记录','open-modal','soft','data-modal="record-create"')}</section></div></div>`;
 }
 function recordDomainClass(domain){return ({'工作':'cat-work','学习':'cat-study','生活':'cat-life'})[domain]||'cat-study';}
-function recordCalendarCell(dateKey,day,records,selectedDate){
- const dayRecords=records.filter(r=>(r.date||'')===dateKey);
+function groupRecordsByDate(records){
+ const grouped=new Map();
+ (Array.isArray(records)?records:[]).forEach(record=>{
+  const key=record.date||'';
+  if(!grouped.has(key))grouped.set(key,[]);
+  grouped.get(key).push(record);
+ });
+ return grouped;
+}
+function recordCalendarCell(dateKey,day,recordsByDate,selectedDate){
+ const dayRecords=recordsByDate.get(dateKey)||[];
  const blocks=dayRecords.slice(0,3).map(r=>`<button type="button" class="calendar-event ${recordDomainClass(r.domain)}" data-action="view-record" data-id="${esc(r.id)}" title="查看：${esc(r.title)}" aria-label="查看记录：${esc(r.title)}"><span class="calendar-event-dot"></span><span class="calendar-event-label">${esc(r.title)}</span></button>`).join('');
  const more=dayRecords.length>3?`<button class="calendar-more" data-action="select-record-date" data-date="${esc(dateKey)}">+${dayRecords.length-3} 条</button>`:'';
  return `<div class="calendar-cell ${dateKey===selectedDate?'selected':''} ${dayRecords.length?'has-records':''}"><button class="calendar-day-button" data-action="select-record-date" data-date="${esc(dateKey)}" aria-label="查看 ${esc(dateKey)} 的记录"><span class="calendar-day-number">${day}</span>${dayRecords.length?`<span class="calendar-day-count">${dayRecords.length} 条</span>`:''}</button><div class="calendar-events">${blocks}${more}</div></div>`;
@@ -434,12 +443,13 @@ function renderRecordDayItem(r){return `<article class="record-day-item"><button
 function renderRecords(){
  const records=[...state.records].sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.createdAt||'').localeCompare(a.createdAt||''));
  const selected=ui.recordFilter==='全部'?records:records.filter(r=>(r.domain||'学习')===ui.recordFilter);
+ const recordsByDate=groupRecordsByDate(selected);
  const total=selected.reduce((n,r)=>n+Number(r.minutes||0),0);
  const monthKey=/^\d{4}-\d{2}$/.test(ui.recordMonth||'')?ui.recordMonth:todayStr().slice(0,7);
  const selectedDate=/^\d{4}-\d{2}-\d{2}$/.test(ui.recordSelectedDate||'')?ui.recordSelectedDate:todayStr();
  const [year,month]=monthKey.split('-').map(Number);const firstOffset=(new Date(year,month-1,1).getDay()+6)%7;const dayCount=new Date(year,month,0).getDate();const rows=Math.ceil((firstOffset+dayCount)/7);let cells='';
- for(let i=0;i<rows*7;i++){const day=i-firstOffset+1;if(day<1||day>dayCount){cells+='<div class="calendar-cell blank" aria-hidden="true"></div>';continue;}const dateKey=`${monthKey}-${String(day).padStart(2,'0')}`;cells+=recordCalendarCell(dateKey,day,selected,selectedDate);}
- const selectedDateRecords=selected.filter(r=>(r.date||'')===selectedDate).sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));
+ for(let i=0;i<rows*7;i++){const day=i-firstOffset+1;if(day<1||day>dayCount){cells+='<div class="calendar-cell blank" aria-hidden="true"></div>';continue;}const dateKey=`${monthKey}-${String(day).padStart(2,'0')}`;cells+=recordCalendarCell(dateKey,day,recordsByDate,selectedDate);}
+ const selectedDateRecords=[...(recordsByDate.get(selectedDate)||[])].sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));
  const dayTotal=selectedDateRecords.reduce((n,r)=>n+Number(r.minutes||0),0);const monthRecords=selected.filter(r=>(r.date||'').slice(0,7)===monthKey);const monthMinutes=monthRecords.reduce((n,r)=>n+Number(r.minutes||0),0);
  const monthDisplay=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'long'}).format(new Date(year,month-1,1));
  const dateDisplay=displayDate(selectedDate,{year:'numeric',month:'long',day:'numeric',weekday:'long'});const domains=['全部','工作','学习','生活'];
@@ -468,6 +478,17 @@ function ledgerFilteredTransactions(){
  if(personId!=='all'&&!state.ledgerPeople.some(person=>person.id===personId))ui.ledgerPersonFilter='all';
  const activePerson=String(ui.ledgerPersonFilter||'all');
  return state.ledgerTransactions.filter(tx=>(tx.date||'')>=start&&(type==='all'||tx.type===type)&&(activePerson==='all'||tx.personId===activePerson)).sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.createdAt||'').localeCompare(a.createdAt||''));
+}
+function buildLedgerOverviewIndexes(transactions,analysisType,personFilter,monthKeys){
+ const peopleCounts=new Map();
+ const monthTotals=new Map((monthKeys||[]).map(key=>[key,0]));
+ (Array.isArray(transactions)?transactions:[]).forEach(tx=>{
+  peopleCounts.set(tx.personId,(peopleCounts.get(tx.personId)||0)+1);
+  if(tx.type!==analysisType||(personFilter!=='all'&&tx.personId!==personFilter))return;
+  const monthKey=String(tx.date||'').slice(0,7);
+  if(monthTotals.has(monthKey))monthTotals.set(monthKey,monthTotals.get(monthKey)+tx.amountCents);
+ });
+ return {peopleCounts,monthTotals};
 }
 function ledgerCategoryColor(category,index=0){
  const palette=['#d89b65','#6e9bb5','#b78ab8','#82a58a','#d47f79','#8d91c7','#c6aa61','#9ba69f','#5b9b78','#78a9a0'];
@@ -500,14 +521,16 @@ function renderLedger(){
  const peopleTotals=new Map();analysisRows.forEach(tx=>{const key=tx.personId||tx.personName;const current=peopleTotals.get(key)||{id:tx.personId||'',name:tx.personName,total:0,count:0};current.total+=tx.amountCents;current.count++;peopleTotals.set(key,current);});
  const peopleRows=Array.from(peopleTotals.values()).sort((a,b)=>b.total-a.total);
  const maxPerson=Math.max(1,...peopleRows.map(person=>person.total));
+ const now=new Date();const monthSlots=[];for(let offset=5;offset>=0;offset--){const d=new Date(now.getFullYear(),now.getMonth()-offset,1);monthSlots.push({key:`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`,label:`${d.getMonth()+1}月`});}
+ const overviewIndexes=buildLedgerOverviewIndexes(state.ledgerTransactions,analysisType,personFilter,monthSlots.map(slot=>slot.key));
  const peopleHtml=peopleRows.map(person=>{const content=`<span class="ledger-person-stat-copy"><strong>${esc(person.name)}</strong><span>${person.count} 笔</span><b>${ledgerMoney(person.total)}</b></span><span class="ledger-bar-track"><span style="width:${(person.total/maxPerson*100).toFixed(2)}%"></span></span>`;return person.id?`<button type="button" class="ledger-person-stat ${personFilter===person.id?'active':''}" data-action="ledger-person-filter" data-person-id="${esc(person.id)}" aria-label="只查看${esc(person.name)}的记账">${content}</button>`:`<div class="ledger-person-stat">${content}</div>`;}).join('')||`<div class="ledger-muted-empty">当前筛选下暂无${analysisTypeLabel}记录。</div>`;
- const now=new Date();const monthSeries=[];for(let offset=5;offset>=0;offset--){const d=new Date(now.getFullYear(),now.getMonth()-offset,1);const key=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;const total=state.ledgerTransactions.filter(tx=>tx.type===analysisType&&(tx.date||'').startsWith(key)&&(personFilter==='all'||tx.personId===personFilter)).reduce((sum,tx)=>sum+tx.amountCents,0);monthSeries.push({key,label:`${d.getMonth()+1}月`,total});}
+ const monthSeries=monthSlots.map(slot=>({key:slot.key,label:slot.label,total:overviewIndexes.monthTotals.get(slot.key)||0}));
  const maxMonth=Math.max(1,...monthSeries.map(m=>m.total));
  const hasMonthlyExpense=monthSeries.some(month=>month.total>0);
  const monthlyHtml=hasMonthlyExpense?monthSeries.map(month=>`<div class="ledger-month-col"><strong>${month.total?ledgerMoney(month.total):'—'}</strong><div class="ledger-month-bar-wrap"><span style="height:${month.total?Math.max(4,month.total/maxMonth*100):0}%"></span></div><small>${month.label}</small></div>`).join(''):`<div class="ledger-month-empty">近六个月暂无${analysisTypeLabel}记录</div>`;
  const peopleOptions=state.ledgerPeople.map(person=>`<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('');
  const itemList=state.ledgerItems.map(item=>`<div class="ledger-manage-row"><div><strong>${esc(item.name)}</strong><small>${item.type==='income'?'收入':'支出'} · ${esc(item.categoryName||state.ledgerCategories.find(c=>c.id===item.categoryId)?.name||'未分类')}</small></div><button class="icon-btn" data-action="edit-ledger-item" data-id="${esc(item.id)}" aria-label="编辑事项">${icon('note',13)}</button><button class="icon-btn" data-action="delete-ledger-item" data-id="${esc(item.id)}" aria-label="删除事项">${icon('trash',13)}</button></div>`).join('');
- const peopleList=state.ledgerPeople.map(person=>`<div class="ledger-manage-row"><div><strong>${esc(person.name)}</strong><small>${state.ledgerTransactions.filter(tx=>tx.personId===person.id).length} 笔记账</small></div><button class="icon-btn" data-action="edit-ledger-person" data-id="${esc(person.id)}" aria-label="编辑记账人">${icon('note',13)}</button><button class="icon-btn" data-action="delete-ledger-person" data-id="${esc(person.id)}" aria-label="删除记账人">${icon('trash',13)}</button></div>`).join('');
+ const peopleList=state.ledgerPeople.map(person=>`<div class="ledger-manage-row"><div><strong>${esc(person.name)}</strong><small>${overviewIndexes.peopleCounts.get(person.id)||0} 笔记账</small></div><button class="icon-btn" data-action="edit-ledger-person" data-id="${esc(person.id)}" aria-label="编辑记账人">${icon('note',13)}</button><button class="icon-btn" data-action="delete-ledger-person" data-id="${esc(person.id)}" aria-label="删除记账人">${icon('trash',13)}</button></div>`).join('');
  const categoryList=state.ledgerCategories.map(category=>`<div class="ledger-manage-row"><div><strong><span class="ledger-dot" style="background:${ledgerCategoryColor(category)}"></span>${esc(category.name)}</strong><small>${category.type==='income'?'收入分类':'支出分类'}${category.builtin?' · 默认':''}</small></div>${category.builtin?'<span class="ledger-default-tag">默认</span>':`<button class="icon-btn" data-action="edit-ledger-category" data-id="${esc(category.id)}" aria-label="编辑分类">${icon('note',13)}</button><button class="icon-btn" data-action="delete-ledger-category" data-id="${esc(category.id)}" aria-label="删除分类">${icon('trash',13)}</button>`}</div>`).join('');
  const statCards=typeFilter==='all'
   ?`<article class="stat-card ledger-stat-expense"><div class="stat-head">${rangeLabel}支出<span class="stat-icon">${icon('chart',16)}</span></div><div class="stat-value">${ledgerMoney(expenseCents)}</div><div class="stat-foot">${expenses.length} 笔支出</div></article><article class="stat-card ledger-stat-income"><div class="stat-head">${rangeLabel}收入<span class="stat-icon">${icon('signal',16)}</span></div><div class="stat-value">${ledgerMoney(incomeCents)}</div><div class="stat-foot">${incomes.length} 笔收入</div></article><article class="stat-card ledger-stat-balance"><div class="stat-head">收支结余<span class="stat-icon">${icon('layers',16)}</span></div><div class="stat-value ${incomeCents-expenseCents<0?'ledger-negative':''}">${ledgerMoney(incomeCents-expenseCents)}</div><div class="stat-foot">收入减去支出</div></article><article class="stat-card ledger-stat-count"><div class="stat-head">记账笔数<span class="stat-icon">${icon('note',16)}</span></div><div class="stat-value">${rows.length}</div><div class="stat-foot">${esc(personFilterLabel)} · ${state.ledgerItems.length} 个自定义事项</div></article>`
@@ -1112,7 +1135,19 @@ function renderRichNoteEditor(content='',config={}){
 function renderKnowledgeBody(content){const source=String(content||'');if(isRichKnowledgeHtml(source))return `<div class="knowledge-rich-content">${sanitizeKnowledgeHtml(source)||'<p>暂无内容。</p>'}</div>`;return renderPlainKnowledgeText(source||'暂无内容');}
 function knowledgeExcerpt(text,max=180){const raw=String(text||'');let plain=raw;if(isRichKnowledgeHtml(raw)){if(typeof DOMParser!=='undefined'){const d=new DOMParser().parseFromString(sanitizeKnowledgeHtml(raw),'text/html');plain=d.body.textContent||'';}else plain=raw.replace(/<[^>]+>/g,' ');}else plain=raw.replace(/```[\s\S]*?```/g,' [代码片段] ').replace(/^#{1,4}\s+/gm,'').replace(/^\s*[-*•]\s+/gm,'').replace(/^\s*\d+[.)、]\s+/gm,'').replace(/^>\s?/gm,'');return plain.replace(/\s+/g,' ').trim().slice(0,max);}
 function knowledgeCategoryName(note){return String(note&&note.category||'').trim()||'未分类';}
-function renderKnowledgeNoteCard(n){return `<article class="note-card" data-note-id="${esc(n.id)}" data-action="open-note" tabindex="0" role="button" aria-label="放大查看 ${esc(n.title)}"><div class="note-label">${esc(knowledgeCategoryName(n))}</div><h3>${esc(n.title)}</h3><p>${esc(knowledgeExcerpt(n.content,210))}</p><div class="note-footer"><span>${displayDate((n.createdAt||'').slice(0,10))}</span><span class="note-card-actions"><button class="btn small" data-action="edit-note" data-id="${esc(n.id)}">${icon('note',12)} 编辑</button><button class="btn small soft" data-action="open-note" data-id="${esc(n.id)}">${icon('external',12)} 放大</button><button class="icon-btn" data-action="delete-item" data-type="note" data-id="${esc(n.id)}" aria-label="删除笔记">${icon('trash',13)}</button></span></div></article>`}
+// Cache plain-text extraction per note object. Content equality invalidates the
+// cache when a note is edited in place; WeakMap lets removed notes be collected.
+const knowledgeNoteExcerptCache=new WeakMap();
+function knowledgeNoteExcerpt(note,max=180){
+ if(!note||typeof note!=='object')return knowledgeExcerpt(note&&note.content,max);
+ const raw=String(note.content||''),requestedMax=Math.max(0,Number(max)||180);let cached=knowledgeNoteExcerptCache.get(note);
+ if(!cached||cached.raw!==raw||cached.max<requestedMax){
+  const cacheMax=Math.max(210,requestedMax,cached&&cached.max||0);
+  cached={raw,max:cacheMax,text:knowledgeExcerpt(raw,cacheMax)};knowledgeNoteExcerptCache.set(note,cached);
+ }
+ return cached.text.slice(0,max);
+}
+function renderKnowledgeNoteCard(n){return `<article class="note-card" data-note-id="${esc(n.id)}" data-action="open-note" tabindex="0" role="button" aria-label="放大查看 ${esc(n.title)}"><div class="note-label">${esc(knowledgeCategoryName(n))}</div><h3>${esc(n.title)}</h3><p>${esc(knowledgeNoteExcerpt(n,210))}</p><div class="note-footer"><span>${displayDate((n.createdAt||'').slice(0,10))}</span><span class="note-card-actions"><button class="btn small" data-action="edit-note" data-id="${esc(n.id)}">${icon('note',12)} 编辑</button><button class="btn small soft" data-action="open-note" data-id="${esc(n.id)}">${icon('external',12)} 放大</button><button class="icon-btn" data-action="delete-item" data-type="note" data-id="${esc(n.id)}" aria-label="删除笔记">${icon('trash',13)}</button></span></div></article>`}
 function renderKnowledge(){
  const notes=[...state.notes].sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));
  const groups=new Map();
@@ -1284,7 +1319,7 @@ function renderSettings(){
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、记账、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length+state.ledgerTransactions.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>完整 ZIP 备份包含工作区数据及知识卡片附件二进制；JSON 仅包含文本数据与附件引用。</p><div class="setting-actions"><button class="btn primary" data-action="export-package">${icon('download',15)} 导出完整备份 ZIP</button><button class="btn" data-action="export-data">导出 JSON（不含附件）</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入 ZIP / JSON</label><input id="import-file" type="file" accept="application/zip,.zip,application/json,.json" style="display:none" /></div><div class="notice"><strong>完整备份：</strong>会收集本机 IndexedDB 附件，以及当前账号可访问的 Supabase Storage 附件。若云端附件无法访问，完整备份会停止并提示，不会生成不完整的 ZIP。导入会替换当前本机工作区。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、记账数据、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}<details class="settings-advanced"><summary><span>容量监控与附件维护</span><small>项目用量 · 孤儿文件清理</small></summary><div class="settings-advanced-body">${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}</div></details><details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.2.6</strong><small>当前版本：云端导入确认、附件生命周期与过期回收</small></span></summary><div class="release-notes-body"><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
+ <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.2.8</strong><small>当前版本：附件索引、同步与大文件处理优化</small></span></summary><div class="release-notes-body"><p>V21.2.8 在保持工作区数据结构、备份 ZIP 格式、附件字节校验和云端 revision 冲突保护不变的前提下，优化 IndexedDB 附件指纹索引、后台指纹计算、云同步快照处理及多附件同步调度；同时修复无附件撤销快照重新打开后的恢复边界，原有 10 秒撤销时限保持不变。V21.2.7 的页面与数据计算优化继续保留。</p><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、media-hash-worker.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1668,6 +1703,9 @@ function showToast(message){
 }
 function navigate(page){if(!['dashboard','records','ledger','resources','knowledge','settings','search'].includes(page))page='dashboard';ui.page=page;ui.modal=null;renderApp();window.scrollTo({top:0,behavior:'smooth'});}
 function openRecord(id){if(!state.records.some(r=>r.id===id))return;ui.recordId=id;ui.recordModalMode='view';ui.modal='record';renderApp();}
+const workspaceNoteMediaReferenceCache=new WeakMap();
+let persistedLocalMediaSnapshotRaw;
+let persistedLocalMediaSnapshotReferences=new Set();
 const STABLE_MEDIA_REFERENCE_PATTERN=/^(?:supabase-storage:\/\/knowledge-media\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[a-z0-9][a-z0-9._-]{0,159}|indexeddb-media:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i;
 const INLINE_MEDIA_DATA_URL_PATTERN=/^data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i;
 function addRichContentMediaReference(reference,kind,result,includeInline){
@@ -1703,7 +1741,7 @@ function collectRichContentMediaReferences(content,result=new Set(),includeInlin
  });
  return result;
 }
-function collectUndoPatchMediaReferences(patch,result,inNotes=false){
+function collectUndoPatchMediaReferences(patch,result=new Set(),inNotes=false){
  if(!patch||typeof patch!=='object')return result;
  if(patch.kind==='value'){
   if(inNotes){collectRichContentMediaReferences(patch.before,result,false);collectRichContentMediaReferences(patch.after,result,false);}
@@ -1730,19 +1768,39 @@ function collectUndoPatchMediaReferences(patch,result,inNotes=false){
  }
  return result;
 }
+function collectKnowledgeNoteMediaReferences(note,result){
+ if(!note||typeof note!=='object')return result;
+ const content=typeof note.content==='string'?note.content:'';
+ let cached=workspaceNoteMediaReferenceCache.get(note);
+ if(!cached||cached.content!==content){
+  const references=collectRichContentMediaReferences(content,new Set(),false);
+  cached={content,references:Array.from(references)};
+  workspaceNoteMediaReferenceCache.set(note,cached);
+ }
+ cached.references.forEach(reference=>result.add(reference));
+ return result;
+}
 function collectWorkspaceStorageMediaReferences(value,result=new Set()){
  if(typeof value==='string')return collectRichContentMediaReferences(value,result,false);
  if(!value||typeof value!=='object')return result;
- if(Array.isArray(value.notes))value.notes.forEach(note=>collectRichContentMediaReferences(note?.content,result,false));
+ if(Array.isArray(value.notes))value.notes.forEach(note=>collectKnowledgeNoteMediaReferences(note,result));
  else if(value.kind==='object'||value.kind==='array'||value.kind==='value')collectUndoPatchMediaReferences(value,result,false);
  return result;
 }
 function collectLiveLocalMediaReferences(){
  const store=window.EmbeddedMediaStore;
  const live=collectWorkspaceStorageMediaReferences(state);
- // localStorage is shared across tabs; never sweep using a stale in-memory
- // workspace snapshot if another tab has already committed newer references.
- try{const persisted=localStorage.getItem(STORAGE_KEY);if(persisted)collectWorkspaceStorageMediaReferences(JSON.parse(persisted),live);}catch(_){}
+ // localStorage is shared across tabs. Read its current value on every guard
+ // check, but parse and scan it only when the exact persisted payload changes.
+ try{
+  const persisted=localStorage.getItem(STORAGE_KEY);
+  if(persisted!==persistedLocalMediaSnapshotRaw){
+   persistedLocalMediaSnapshotRaw=persisted;
+   persistedLocalMediaSnapshotReferences=new Set();
+   if(persisted)collectWorkspaceStorageMediaReferences(JSON.parse(persisted),persistedLocalMediaSnapshotReferences);
+  }
+  persistedLocalMediaSnapshotReferences.forEach(reference=>live.add(reference));
+ }catch(_){}
  pendingDeleteUndos.forEach(entry=>collectWorkspaceStorageMediaReferences(entry.patch,live));
  collectCrossTabMediaLeaseReferences().forEach(reference=>live.add(reference));
  stagedLocalMediaReferences.forEach(reference=>live.add(reference));
@@ -1963,7 +2021,7 @@ async function exportWorkspacePackage(){
  }
  const manifestReferences=new Set(mediaManifest.map(entry=>entry.reference));
  if(mediaManifest.length!==references.length||manifestReferences.size!==references.length||files.length!==references.length)throw new Error('备份附件清单与实际打包文件数量不一致，已取消导出。请检查知识卡片附件后重试。');
- const manifest={app:'zhixing-workspace',format:'zhixing-workspace-full-backup',formatVersion:1,workspaceVersion:5,exporterVersion:'21.2.6',createdAt:new Date().toISOString(),state:backupState,media:mediaManifest};
+ const manifest={app:'zhixing-workspace',format:'zhixing-workspace-full-backup',formatVersion:1,workspaceVersion:5,exporterVersion:'21.2.8',createdAt:new Date().toISOString(),state:backupState,media:mediaManifest};
  files.unshift({name:'manifest.json',data:JSON.stringify(manifest,null,2)});
  const archive=await window.EmbeddedBackupArchive.createZip(files);
  downloadBlob(archive,`zhixing-workspace-full-backup-${todayStr()}.zip`);
@@ -2343,7 +2401,7 @@ document.addEventListener('error',function(e){
 },true);
 document.addEventListener('selectionchange',rememberRichEditorSelection);
 document.addEventListener('focusin',e=>{const editor=richEditorFromNode(e.target);if(editor)syncRichEditorSoon(editor);});
-document.addEventListener('input',e=>{const editor=richEditorFromNode(e.target);if(editor){updateRichEditorHidden(editor);syncRichEditorSoon(editor);}});
+document.addEventListener('input',e=>{const width=e.target.closest('[data-knowledge-width]');if(width){scheduleKnowledgeDetailWidth(width.value);return;}const editor=richEditorFromNode(e.target);if(editor){updateRichEditorHidden(editor);syncRichEditorSoon(editor);}});
 document.addEventListener('keyup',e=>{const editor=richEditorFromNode(e.target);if(editor)syncRichEditorSoon(editor);});
 document.addEventListener('mouseup',e=>{const editor=richEditorFromNode(e.target);if(editor)syncRichEditorSoon(editor);});
 document.addEventListener('mousedown',function(e){if(e.target.closest('[data-rich-command],[data-rich-insert],[data-rich-action]'))e.preventDefault();});
@@ -2371,7 +2429,7 @@ document.addEventListener('change',function(e){
  }
  updateRichEditorHidden(editor);rememberRichEditorSelection();syncRichEditorSoon(editor);
 });
-document.addEventListener('input',function(e){const width=e.target.closest('[data-knowledge-width]');if(width){scheduleKnowledgeDetailWidth(width.value);return;}const editor=e.target.closest('[data-rich-editor]');if(editor)updateRichEditorHidden(editor);});
+
 document.addEventListener('change',function(e){const width=e.target.closest('[data-knowledge-width]');if(width){setKnowledgeDetailWidth(width.value,true);}});
 let richPointerResize=null;
 document.addEventListener('pointerdown',function(e){const frame=e.target.closest('.rich-editor-surface .rich-image-frame');if(!frame)return;const rect=frame.getBoundingClientRect();if(e.clientX<rect.right-26||e.clientY<rect.bottom-26)return;richPointerResize={frame,startX:e.clientX,startY:e.clientY,startW:rect.width,startH:rect.height,pointerId:e.pointerId,moved:false};window.__richResizeRecentFrame=null;try{frame.setPointerCapture(e.pointerId);}catch(_){}document.documentElement.style.userSelect='none';e.preventDefault();e.stopPropagation();},true);

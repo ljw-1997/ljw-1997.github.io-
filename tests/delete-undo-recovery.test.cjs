@@ -58,3 +58,13 @@ test('expired undo entries are finalized and their attachment cleanup is resumed
   assert.deepEqual(result.scheduled, []);
   assert.deepEqual(result.finalized, ['undo-old']);
 });
+
+
+test('undo media reference collector returns an empty Set for patches without media references', () => {
+  const helperStart = app.indexOf('function collectUndoPatchMediaReferences(');
+  const helperEnd = app.indexOf('\nfunction collectKnowledgeNoteMediaReferences(', helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart, 'undo media reference collector must remain discoverable');
+  const helperSource = app.slice(helperStart, helperEnd);
+  const references = vm.runInNewContext(`${helperSource}\ncollectUndoPatchMediaReferences({ kind: 'object', changes: [] });`);
+  assert.deepEqual(Array.from(references), []);
+});

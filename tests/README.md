@@ -19,7 +19,7 @@ node --test tests/*.test.cjs
 测试覆盖范围包括：
 
 - 工作区 Schema、旧数据归一化、字段白名单、记账集合关系校验和损坏数据恢复保护。
-- 本地媒体存储、IndexedDB 附件引用、内容去重、附件迁移和删除保护。
+- 本地媒体存储、IndexedDB 附件引用、V3→V4 指纹索引迁移、内容去重、附件迁移和删除保护。
 - ZIP 完整备份读写、CRC32、路径安全、归档边界、导出期间并发修改和清单完整性。
 - JSON/ZIP 导入导出、附件引用重映射、恢复基线校验和重复导入。
 - Supabase SQL/RLS/Realtime 契约、revision compare-and-swap、Storage 上传/签名 URL、重试及待清理队列。
@@ -45,11 +45,12 @@ python3 tests/knowledge-note-attachment-cleanup-chromium.py
 ```bash
 python3 tests/bugfix-regressions-chromium.py
 python3 tests/phase1-editor-race-chromium.py
+python3 tests/phase2-sync-sdk-chromium.py
 python3 tests/rich-editor-composition-chromium.py
 python3 tests/rich-editor-full-tool-matrix-chromium.py
 ```
 
-覆盖附件上传与编辑保存、保存失败回滚、删除撤销、远端工作区到达时的草稿保护、富文本格式组合、重新打开和二次编辑，以及编辑器工具矩阵。
+覆盖附件上传与编辑保存、保存失败回滚、删除撤销、远端工作区到达时的草稿保护、富文本格式组合、重新打开和二次编辑，以及编辑器工具矩阵。云 SDK 测试额外确认本地模式不发起 Supabase SDK 请求，用户主动配置后才动态加载并完成初始化。
 
 ### 资源收藏与记账
 

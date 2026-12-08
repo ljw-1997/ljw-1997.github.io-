@@ -1,6 +1,6 @@
 # 知行台 · 工作学习生活
 
-**当前版本：V21.2.6**  
+**当前版本：V21.2.8**  
 **项目形态：** 原生 HTML、CSS 与 JavaScript，无 npm 安装、打包或构建步骤。
 
 知行台是一个个人工作台，用于统一管理工作进展、学习收获、生活事项、收支记录、知识卡片和外部资源。数据默认保存在当前浏览器；配置 Supabase 后，可在同一账号的多台设备间同步工作区及附件。
@@ -30,10 +30,11 @@
 | `styles.css` | 全局样式、响应式布局、富文本编辑器及交互状态。 |
 | `app.js` | 页面渲染、交互、业务模块、本地工作区保存及备份入口。 |
 | `workspace-schema.js` | 工作区 v5 Schema、字段归一化和记账关系校验。 |
-| `media-store.js` | IndexedDB 附件 Blob 存储、内容去重和稳定引用解析。 |
+| `media-store.js` | IndexedDB 附件 Blob 存储、指纹索引去重和稳定引用解析。 |
+| `media-hash-worker.js` | 在 Web Worker 中计算附件指纹；Worker 不可用时自动回退到兼容的主线程实现。 |
 | `backup-archive.js` | ZIP32 完整备份读写、CRC32 校验和归档路径安全检查。 |
 | `sync-config.js` | 可选 Supabase Project URL 和公开 API key 配置。 |
-| `sync-client.js` | Supabase 登录、工作区同步、revision 冲突处理、媒体上传及 Storage 清理。 |
+| `sync-client.js` | Supabase 登录、工作区同步、revision 冲突处理、媒体上传及 Storage 清理；仅在检测到云同步配置或用户主动配置时加载 Supabase SDK。 |
 | `supabase/` | 数据库 SQL、Storage Bucket/RLS、容量监控部署文件和验证 SQL。 |
 | `tests/` | Node.js 自动化测试与 Playwright/Chromium 浏览器回归脚本。 |
 
@@ -71,7 +72,7 @@ python -m http.server 8000
 3. 选择 **Deploy from a branch**，分支选择 `main`，目录选择 `/(root)`。
 4. 保存并通过 GitHub Pages 地址访问。
 
-发布时应整体部署工程文件，尤其不要只替换 `app.js` 而遗漏与其配套的 Schema、媒体存储、备份和同步脚本。`index.html` 中的 `?v=21.2.6` 用于运行时资源缓存更新；更新静态资源版本时，应同步调整相关脚本和样式引用的版本参数。
+发布时应整体部署工程文件，尤其不要只替换 `app.js` 而遗漏与其配套的 Schema、媒体存储、备份和同步脚本。`index.html` 中的 `?v=21.2.8` 用于运行时资源缓存更新；更新静态资源版本时，应同步调整相关脚本和样式引用的版本参数。
 
 ## Supabase 云同步配置
 

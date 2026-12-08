@@ -3,7 +3,9 @@
   'use strict';
 
   const DB_NAME = 'zhixing-workspace-media';
-  const DB_VERSION = 3;
+  const DB_VERSION = 4;
+  const MEDIA_STORE_SCRIPT_URL = (root.document && root.document.currentScript && root.document.currentScript.src)
+    || (root.location && root.location.href) || '';
   const STORE_NAME = 'media';
   const MAX_FILE_BYTES = 50 * 1024 * 1024;
   const REF_PREFIX = 'indexeddb-media://';
@@ -49,9 +51,41 @@
           : db.createObjectStore(STORE_NAME, { keyPath: 'id' });
         if (!store.indexNames.contains('createdAt')) store.createIndex('createdAt', 'createdAt', { unique: false });
         if (!store.indexNames.contains('contentHash')) store.createIndex('contentHash', 'contentHash', { unique: false });
-        // Cross-tab idempotency: one canonical key per fingerprint. Legacy rows
-        // without this property are backfilled by the next deduplicated write.
+        // Keep one unique physical key per row while allowing multiple rows for
+        // a colliding fingerprint. The non-unique lookup index makes dedupe
+        // proportional to matching candidates rather than the entire media store.
         if (!store.indexNames.contains('dedupeKey')) store.createIndex('dedupeKey', 'dedupeKey', { unique: true });
+        if (!store.indexNames.contains('fingerprintKey')) store.createIndex('fingerprintKey', 'fingerprintKey', { unique: false });
+        if (!store.indexNames.contains('fingerprintPending')) store.createIndex('fingerprintPending', 'fingerprintPending', { unique: false });
+
+        // Populate lookup keys for existing rows without reading their Blob bytes.
+        // Rows without a stored content hash are marked for one-time lazy hashing
+        // before the next deduplicated write can safely query the new index.
+        const cursorRequest = store.openCursor();
+        cursorRequest.onsuccess = event => {
+          const cursor = event.target.result;
+          if (!cursor) return;
+          const record = cursor.value;
+          if (record && record.id && record.blob instanceof Blob) {
+            const type = normalizeMime(record.type, record.blob);
+            const contentHash = typeof record.contentHash === 'string' && record.contentHash
+              ? record.contentHash : '';
+            const next = { ...record, type, size: record.blob.size };
+            if (contentHash) {
+              next.fingerprintKey = dedupeKey(record.blob.size, type, contentHash);
+              delete next.fingerprintPending;
+            } else {
+              delete next.fingerprintKey;
+              next.fingerprintPending = true;
+            }
+            if (next.fingerprintKey !== record.fingerprintKey
+              || next.fingerprintPending !== record.fingerprintPending
+              || next.type !== record.type || next.size !== record.size) {
+              cursor.update(next);
+            }
+          }
+          cursor.continue();
+        };
       };
       request.onsuccess = () => {
         const db = request.result;
@@ -102,7 +136,7 @@
   // A deterministic, streaming fingerprint is used only as a lookup key. Every
   // matching candidate is still byte-compared before reuse, so hash collisions
   // can never cause two different attachments to share one record.
-  async function fingerprintBlob(blob) {
+  async function fallbackFingerprintBlob(blob) {
     let crc = 0xffffffff;
     let first = 2166136261;
     let second = 0x9e3779b9;
@@ -117,6 +151,88 @@
     }
     return [((crc ^ 0xffffffff) >>> 0), (first >>> 0), (second >>> 0)]
       .map(value => value.toString(16).padStart(8, '0')).join('');
+  }
+
+  let hashWorker = null;
+  let hashWorkerSequence = 0;
+  let hashWorkerFailed = false;
+  const hashWorkerPending = new Map();
+
+  function failHashWorker(error) {
+    if (!hashWorker) return;
+    try { hashWorker.terminate(); } catch (_) {}
+    hashWorker = null;
+    hashWorkerFailed = true;
+    const pending = Array.from(hashWorkerPending.values());
+    hashWorkerPending.clear();
+    pending.forEach(item => {
+      fallbackFingerprintBlob(item.blob).then(item.resolve, item.reject);
+    });
+    if (error && root.console && typeof root.console.warn === 'function') {
+      root.console.warn('[ZhixingMedia] Hash worker unavailable; using the compatible main-thread fallback.', error);
+    }
+  }
+
+  function getHashWorker() {
+    if (hashWorker || hashWorkerFailed || typeof root.Worker !== 'function' || !MEDIA_STORE_SCRIPT_URL) return hashWorker;
+    try {
+      const workerUrl = new root.URL('./media-hash-worker.js', MEDIA_STORE_SCRIPT_URL);
+      // Keep the worker on the same cache-busting release as media-store.js.
+      // A cached older worker must never be paired with a newer main-thread contract.
+      const scriptVersion = new root.URL(MEDIA_STORE_SCRIPT_URL).searchParams.get('v');
+      if (scriptVersion) workerUrl.searchParams.set('v', scriptVersion);
+      hashWorker = new root.Worker(workerUrl);
+      hashWorker.onmessage = event => {
+        const message = event && event.data || {};
+        const pending = hashWorkerPending.get(message.id);
+        if (!pending) return;
+        hashWorkerPending.delete(message.id);
+        if (message.error) pending.reject(new Error(String(message.error)));
+        else pending.resolve(String(message.hash || ''));
+      };
+      hashWorker.onerror = event => failHashWorker(event && (event.error || event.message));
+      return hashWorker;
+    } catch (error) {
+      hashWorkerFailed = true;
+      hashWorker = null;
+      if (root.console && typeof root.console.warn === 'function') {
+        root.console.warn('[ZhixingMedia] Hash worker could not be started; using the compatible main-thread fallback.', error);
+      }
+      return null;
+    }
+  }
+
+  async function fingerprintBlob(blob) {
+    const worker = getHashWorker();
+    if (!worker) return fallbackFingerprintBlob(blob);
+    const id = ++hashWorkerSequence;
+    return new Promise((resolve, reject) => {
+      hashWorkerPending.set(id, { blob, resolve, reject });
+      try {
+        worker.postMessage({ id, operation: 'fingerprint', blob });
+      } catch (error) {
+        hashWorkerPending.delete(id);
+        if (!hashWorkerPending.size) failHashWorker(error);
+        fallbackFingerprintBlob(blob).then(resolve, reject);
+      }
+    });
+  }
+  async function fingerprintBlobsBounded(items, concurrency = 2) {
+    const hashes = new Array(items.length);
+    let nextIndex = 0;
+    let firstError = null;
+    const workerCount = Math.min(Math.max(1, Number(concurrency) || 1), items.length);
+    const hashWorker = async () => {
+      while (!firstError) {
+        const index = nextIndex++;
+        if (index >= items.length) return;
+        try { hashes[index] = await fingerprintBlob(items[index].blob); }
+        catch (error) { firstError = firstError || error; return; }
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => hashWorker()));
+    if (firstError) throw firstError;
+    return hashes;
   }
   async function blobsEqual(left, right) {
     if (!left || !right || left.size !== right.size) return false;
@@ -147,49 +263,113 @@
     const result = await putManyDeduplicated(items);
     return result.references;
   }
+  async function readFirstPendingFingerprintRecord(db) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const request = tx.objectStore(STORE_NAME).index('fingerprintPending').get(true);
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error || new Error('读取待迁移附件指纹失败。'));
+      tx.onerror = () => reject(tx.error || new Error('读取待迁移附件指纹失败。'));
+      tx.onabort = () => reject(tx.error || new Error('读取待迁移附件指纹事务已中止。'));
+    });
+  }
+
+  async function persistLegacyFingerprint(db, record, contentHash) {
+    const key = dedupeKey(record.blob.size, normalizeMime(record.type, record.blob), contentHash);
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const currentRequest = store.get(record.id);
+      const keyRequest = store.index('dedupeKey').get(key);
+      let currentReady = false;
+      let keyReady = false;
+      let current = null;
+      let occupied = null;
+      const commit = () => {
+        if (!currentReady || !keyReady || !current || current.fingerprintPending !== true) return;
+        let physicalKey = current.dedupeKey;
+        if (!physicalKey || (occupied && occupied.id !== current.id && physicalKey === key)) {
+          physicalKey = occupied && occupied.id !== current.id ? `${key}~${current.id}` : key;
+        }
+        const next = {
+          ...current,
+          type: normalizeMime(current.type, current.blob),
+          size: current.blob.size,
+          contentHash,
+          fingerprintKey: key,
+          dedupeKey: physicalKey
+        };
+        delete next.fingerprintPending;
+        store.put(next);
+      };
+      currentRequest.onsuccess = () => { current = currentRequest.result || null; currentReady = true; commit(); };
+      keyRequest.onsuccess = () => { occupied = keyRequest.result || null; keyReady = true; commit(); };
+      currentRequest.onerror = () => reject(currentRequest.error || new Error('读取旧附件记录失败。'));
+      keyRequest.onerror = () => reject(keyRequest.error || new Error('检查旧附件指纹冲突失败。'));
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error('保存旧附件指纹失败。'));
+      tx.onabort = () => reject(tx.error || new Error('保存旧附件指纹事务已中止。'));
+    });
+  }
+
+  async function backfillPendingFingerprintRecords(db) {
+    // Hash one legacy Blob at a time outside an IndexedDB transaction. This is a
+    // one-time migration for v3 rows that did not yet carry a content fingerprint.
+    while (true) {
+      const record = await readFirstPendingFingerprintRecord(db);
+      if (!record || !(record.blob instanceof Blob) || !record.id) return;
+      const hash = await fingerprintBlob(record.blob);
+      await persistLegacyFingerprint(db, record, hash);
+    }
+  }
+
+  async function readFingerprintCandidates(db, keys) {
+    const uniqueKeys = Array.from(new Set(keys));
+    if (!uniqueKeys.length) return new Map();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const index = tx.objectStore(STORE_NAME).index('fingerprintKey');
+      const output = new Map();
+      let remaining = uniqueKeys.length;
+      let failed = false;
+      uniqueKeys.forEach(key => {
+        const request = index.getAll(key);
+        request.onsuccess = () => {
+          output.set(key, Array.isArray(request.result) ? request.result : []);
+          remaining--;
+          if (!remaining && !failed) resolve(output);
+        };
+        request.onerror = () => {
+          failed = true;
+          reject(request.error || new Error('按附件指纹读取候选记录失败。'));
+        };
+      });
+      tx.onerror = () => reject(tx.error || new Error('读取附件指纹候选记录失败。'));
+      tx.onabort = () => reject(tx.error || new Error('读取附件指纹候选记录事务已中止。'));
+    });
+  }
+
   async function putManyDeduplicatedInternal(items) {
     if (!Array.isArray(items) || !items.length) return { references: [], createdReferences: [], reusedCount: 0 };
     const normalized = normalizeItems(items);
-    const inputHashes = await Promise.all(normalized.map(item => fingerprintBlob(item.blob)));
+    const inputHashes = await fingerprintBlobsBounded(normalized, 2);
+    const keys = normalized.map((item, index) => dedupeKey(item.size, item.type, inputHashes[index]));
     const db = await openDb();
-    const existing = await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const request = tx.objectStore(STORE_NAME).getAll();
-      request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result : []);
-      request.onerror = () => reject(request.error || new Error('读取现有附件目录失败。'));
-      tx.onerror = () => reject(tx.error || new Error('读取现有附件目录失败。'));
-      tx.onabort = () => reject(tx.error || new Error('读取现有附件目录事务已中止。'));
-    });
+    await backfillPendingFingerprintRecords(db);
+    const candidatesByFingerprint = await readFingerprintCandidates(db, keys);
     const byFingerprint = new Map();
-    const occupiedKeys = new Set();
-    const hashUpdates = [];
+    candidatesByFingerprint.forEach((records, key) => {
+      byFingerprint.set(key, records.map(record => ({ id: record.id, blob: record.blob, record })));
+    });
     const touchUpdates = new Map();
-    // Backfill old rows while also assigning a unique physical key to duplicate
-    // legacy blobs. The first row for a fingerprint gets the canonical key; the
-    // remaining rows retain unique suffixes and can still be byte-matched.
-    for (const record of existing) {
-      if (!record || !(record.blob instanceof Blob) || !record.id) continue;
-      const type = normalizeMime(record.type, record.blob);
-      const contentHash = typeof record.contentHash === 'string' && record.contentHash
-        ? record.contentHash : await fingerprintBlob(record.blob);
-      const key = dedupeKey(record.blob.size, type, contentHash);
-      let uniqueKey = record.dedupeKey;
-      if (!uniqueKey || occupiedKeys.has(uniqueKey)) uniqueKey = occupiedKeys.has(key) ? `${key}~${record.id}` : key;
-      if (occupiedKeys.has(uniqueKey)) uniqueKey = `${key}~${record.id}`;
-      occupiedKeys.add(uniqueKey);
-      if (record.contentHash !== contentHash || record.type !== type || record.size !== record.blob.size || record.dedupeKey !== uniqueKey) {
-        hashUpdates.push({ ...record, type, size: record.blob.size, contentHash, dedupeKey: uniqueKey });
-      }
-      const fingerprint = dedupeKey(record.blob.size, type, contentHash);
-      if (!byFingerprint.has(fingerprint)) byFingerprint.set(fingerprint, []);
-      byFingerprint.get(fingerprint).push({ id: record.id, blob: record.blob, record });
-    }
     const references = new Array(normalized.length);
     const createdRecords = [];
     let reusedCount = 0;
+
     for (let index = 0; index < normalized.length; index++) {
       const item = normalized[index];
-      const key = dedupeKey(item.size, item.type, inputHashes[index]);
+      const hash = inputHashes[index];
+      const key = keys[index];
       const candidates = byFingerprint.get(key) || [];
       let match = null;
       for (const candidate of candidates) {
@@ -198,34 +378,36 @@
       if (match) {
         references[index] = toReference(match.id);
         reusedCount++;
-        // Touch reused records in the same write transaction as dedupe. This
-        // closes the small staging-to-lease race with a concurrent tab's GC: a
-        // record recently adopted by an import cannot be swept as stale.
+        // Touch adopted records in the same write transaction. This closes the
+        // staging-to-lease race with a concurrent tab's attachment collector.
         const previousTouch = Number(match.record && match.record.lastReferencedAt) || 0;
         if (!previousTouch || Date.now() - previousTouch > 60 * 1000) {
           touchUpdates.set(match.id, { ...(match.record || {}), lastReferencedAt: Date.now() });
         }
         continue;
       }
+
       const id = makeId();
-      // If the fast fingerprint collides for different bytes, preserve both
-      // payloads under distinct unique keys; exact byte comparison always wins.
-      const uniqueKey = occupiedKeys.has(key) ? `${key}~${id}` : key;
-      occupiedKeys.add(uniqueKey);
-      const record = { id, ...item, contentHash: inputHashes[index], dedupeKey: uniqueKey, lastReferencedAt: Date.now() };
+      const hasCanonicalKey = candidates.some(candidate => candidate.record && candidate.record.dedupeKey === key);
+      // Fingerprint collisions remain distinct physical rows; the non-unique
+      // fingerprintKey index keeps every candidate discoverable for byte checks.
+      const uniqueKey = hasCanonicalKey ? `${key}~${id}` : key;
+      const record = {
+        id, ...item, contentHash: hash, dedupeKey: uniqueKey,
+        fingerprintKey: key, lastReferencedAt: Date.now()
+      };
       createdRecords.push(record);
-      candidates.push({ id: record.id, blob: record.blob, record });
+      candidates.push({ id, blob: record.blob, record });
       byFingerprint.set(key, candidates);
-      references[index] = toReference(record.id);
+      references[index] = toReference(id);
     }
+
     try {
-      if (hashUpdates.length || touchUpdates.size || createdRecords.length) {
+      if (touchUpdates.size || createdRecords.length) {
         await new Promise((resolve, reject) => {
           const tx = db.transaction(STORE_NAME, 'readwrite');
           const store = tx.objectStore(STORE_NAME);
-          const updates = new Map(hashUpdates.map(record => [record.id, record]));
-          touchUpdates.forEach((record, id) => updates.set(id, { ...(updates.get(id) || record), lastReferencedAt: record.lastReferencedAt }));
-          updates.forEach(record => store.put(record));
+          touchUpdates.forEach(record => store.put(record));
           createdRecords.forEach(record => store.add(record));
           tx.oncomplete = resolve;
           tx.onerror = () => reject(tx.error || new Error('提交附件去重导入失败。'));

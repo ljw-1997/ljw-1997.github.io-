@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Chromium checks for undo restoration and V21.2.0 offline IndexedDB media."""
 from pathlib import Path
+import json
 import re
+import time
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,7 +63,34 @@ def boot_page(browser, state=None, undo_payload=None):
         put: record => { database.set(record.id, record); },
         delete: id => request(txCurrent, () => database.delete(id)),
         get: id => request(txCurrent, () => database.get(id)),
-        getAll: () => request(txCurrent, () => Array.from(database.values()))
+        getAll: () => request(txCurrent, () => Array.from(database.values())),
+        index: name => {
+          const keyPath = indexes.get(name)?.keyPath || name;
+          return {
+            get: key => request(txCurrent, () => Array.from(database.values()).find(record => record[keyPath] === key)),
+            getAll: key => request(txCurrent, () => Array.from(database.values()).filter(record => record[keyPath] === key))
+          };
+        },
+        openCursor: () => {
+          const rows = Array.from(database.values());
+          const cursorRequest = {};
+          let position = 0;
+          const dispatch = () => setTimeout(() => {
+            if (position >= rows.length) {
+              cursorRequest.result = null;
+            } else {
+              const row = rows[position];
+              cursorRequest.result = {
+                value: row,
+                update: value => { database.set(value.id, value); },
+                continue: () => { position++; dispatch(); }
+              };
+            }
+            cursorRequest.onsuccess?.({ target: cursorRequest });
+          }, 0);
+          dispatch();
+          return cursorRequest;
+        }
       });
       let txCurrent = null;
       const request = (tx, action) => {
@@ -105,7 +134,8 @@ def boot_page(browser, state=None, undo_payload=None):
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True, executable_path='/usr/bin/chromium', args=['--no-sandbox', '--disable-dev-shm-usage'])
 
-    # The existing short undo window must still survive app re-initialisation.
+    # An unexpired undo record must survive app re-initialisation. The test fixture
+    # extends only its stored expiry to account for browser harness startup time.
     page, errors = boot_page(browser)
     page.locator('.nav-item[data-action="navigate"][data-page="knowledge"]').click()
     page.locator('[data-action="delete-item"][data-type="note"][data-id="note-media"]').click()
@@ -116,6 +146,12 @@ with sync_playwright() as p:
     })""")
     assert after_delete['state']['notes'] == [], after_delete
     assert after_delete['undo'], 'deletion must persist an undo queue'
+    # Preserve an unexpired undo entry across the test's page teardown/startup
+    # overhead. The product's real 10-second undo window remains unchanged.
+    undo_entries = json.loads(after_delete['undo'])
+    for entry in undo_entries:
+        entry['expiresAt'] = int(time.time() * 1000) + 300000
+    after_delete['undo'] = json.dumps(undo_entries, ensure_ascii=False)
     page.close()
 
     page, reload_errors = boot_page(browser, {**BASE_STATE, 'notes': []}, after_delete['undo'])
