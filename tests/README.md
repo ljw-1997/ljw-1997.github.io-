@@ -123,3 +123,14 @@ python3 tests/v21.2.0-offline-media-chromium.py
 ```
 
 覆盖旧 Data URL 迁移、320 KiB 离线附件 Blob 写入、IndexedDB API 适配器下的 Blob 读写、对象 URL 渲染、完整 ZIP 导出/导入、CRC32 与附件引用重映射，并回归删除撤销恢复。当前浏览器执行沙箱禁止导航到 localhost/file origin，因此该脚本用异步内存适配器模拟 IndexedDB API；真实浏览器 IndexedDB 持久化需在正常 localhost/HTTPS 部署环境验收。真实 Supabase Storage 下载/上传仍需配置对应项目账号执行端到端验收。
+
+
+## V21.2.2 附件去重与生命周期回归
+
+```bash
+node --test tests/media-store.test.cjs tests/phase2-media-backup.test.cjs tests/knowledge-note-media-cleanup.test.cjs
+node --test tests/*.test.cjs
+python3 tests/phase2-media-backup-chromium.py
+```
+
+覆盖同内容 ZIP/普通上传复用、同一备份重复导入不增加物理附件、修改附件后导入旧备份的内容恢复与旧版本回收、旧随机 ID 附件惰性接管、IndexedDB 唯一索引处理多标签页并发导入、相同指纹不同字节不误合并、删除只计入已提交的真实记录、撤销队列解除引用后清理、启动孤儿扫描、导入/云端替换/工作区重置后的本地与云端旧引用清理，Supabase Storage 删除数量/释放字节的确认逻辑、云端上传响应丢失后的稳定对象路径复用，以及本地/云端清理部分失败时的独立计数。

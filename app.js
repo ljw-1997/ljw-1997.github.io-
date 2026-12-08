@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.2.1';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.2.2';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -176,10 +176,55 @@ let pendingDeleteUndos=[];
 let undoExpiryTimers=new Map();
 let undoProgressTimer=null;
 let preserveUndoOnNextSave=false;
+const stagedLocalMediaReferences=new Set();
+let localMediaGcPromise=null;
+let localMediaGcTimer=null;
+let localMediaGcTimerAt=0;
+const LOCAL_MEDIA_REFERENCE_GRACE_MS=60*1000;
+const MEDIA_LEASE_PREFIX='embedded-lab-media-lease-v1:';
+const MEDIA_LEASE_OWNER=uid('media-tab');
+const MEDIA_LEASE_TTL_MS=24*60*60*1000;
+const MEDIA_LEASE_REFRESH_MS=2*60*1000;
+let mediaLeaseRefreshTimer=null;
+function collectCrossTabMediaLeaseReferences(){
+ const references=new Set();const now=Date.now();let nextExpiry=0;
+ try{
+  for(let index=localStorage.length-1;index>=0;index--){
+   const key=localStorage.key(index);if(!key||!key.startsWith(MEDIA_LEASE_PREFIX))continue;
+   let lease=null;try{lease=JSON.parse(localStorage.getItem(key)||'null');}catch(_){}
+   if(!lease||!Number.isFinite(Number(lease.expiresAt))||Number(lease.expiresAt)<=now){localStorage.removeItem(key);continue;}
+   nextExpiry=!nextExpiry?Number(lease.expiresAt):Math.min(nextExpiry,Number(lease.expiresAt));
+   (Array.isArray(lease.references)?lease.references:[]).forEach(reference=>{if(window.EmbeddedMediaStore?.isReference(reference))references.add(reference);});
+  }
+ }catch(_){}
+ if(nextExpiry>now)scheduleLocalMediaGc(nextExpiry-now+500);
+ return references;
+}
+function refreshCrossTabMediaLease(){
+ const references=new Set(stagedLocalMediaReferences);
+ pendingDeleteUndos.forEach(entry=>collectWorkspaceStorageMediaReferences(entry.patch,references));
+ document.querySelectorAll('[data-rich-editor]').forEach(editor=>{
+  collectWorkspaceStorageMediaReferences(editor.innerHTML,references);
+  const session=editor.closest('.rich-editor-shell')?._richMediaSession;
+  session?.uploadedRefs?.forEach(reference=>references.add(reference));
+ });
+ const store=window.EmbeddedMediaStore;
+ const local=Array.from(references).filter(reference=>store?.isReference(reference));
+ try{
+  if(local.length)localStorage.setItem(MEDIA_LEASE_PREFIX+MEDIA_LEASE_OWNER,JSON.stringify({expiresAt:Date.now()+MEDIA_LEASE_TTL_MS,references:local}));
+  else localStorage.removeItem(MEDIA_LEASE_PREFIX+MEDIA_LEASE_OWNER);
+ }catch(_){}
+ if(local.length&&!mediaLeaseRefreshTimer)mediaLeaseRefreshTimer=setInterval(refreshCrossTabMediaLease,MEDIA_LEASE_REFRESH_MS);
+ if(!local.length&&mediaLeaseRefreshTimer){clearInterval(mediaLeaseRefreshTimer);mediaLeaseRefreshTimer=null;}
+}
+window.addEventListener('beforeunload',()=>{if(mediaLeaseRefreshTimer)clearInterval(mediaLeaseRefreshTimer);try{localStorage.removeItem(MEDIA_LEASE_PREFIX+MEDIA_LEASE_OWNER);}catch(_){}});
 function clearPendingDeleteUndo(clearVisible=true){
  const cancelledEntries=pendingDeleteUndos.slice();
- cancelledEntries.forEach(cleanupExpiredStorageMedia);
+ // Detach undo roots before cleanup: otherwise the cleanup guard sees the very
+ // entries being cancelled and permanently preserves their orphaned media.
  pendingDeleteUndos=[];
+ refreshCrossTabMediaLease();
+ cancelledEntries.forEach(cleanupExpiredStorageMedia);
  undoExpiryTimers.forEach(timer=>clearTimeout(timer));undoExpiryTimers.clear();
  if(undoProgressTimer){clearInterval(undoProgressTimer);undoProgressTimer=null;}
  try{sessionStorage.removeItem(UNDO_STORAGE_KEY);sessionStorage.removeItem(LEGACY_UNDO_STORAGE_KEY);}catch(_){}
@@ -209,9 +254,12 @@ function save(){
   setTimeout(()=>showToast(message),0);
   return false;
  }
- // A failed write must not discard pending delete-undo data or media.
- if(preserveUndoOnNextSave)preserveUndoOnNextSave=false;else clearPendingDeleteUndo();
+ // Notify sync first: cloud-media cleanup triggered while cancelling Undo entries
+ // must observe this new local revision and wait for it to reach Supabase.
+ const keepUndo=preserveUndoOnNextSave;
+ if(keepUndo)preserveUndoOnNextSave=false;
  notifyEmbeddedSyncLocalSave();
+ if(!keepUndo)clearPendingDeleteUndo();
  return true;
 }
 function totalRecordedMinutes(){return state.records.reduce((n,r)=>n+(Number(r.minutes)||0),0)}
@@ -242,8 +290,10 @@ function finishModalClose(root=document.getElementById('modal-root')){
  if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}
  modalClosing=false;
  if(root){root.innerHTML='';root.classList.remove('is-closing');}
+ refreshCrossTabMediaLease();
  const detachCallbacks=pendingRichEditorDetachCallbacks.splice(0);
  detachCallbacks.forEach(callback=>{try{callback();}catch(error){console.warn('Deferred rich-editor media cleanup failed:',error);}});
+ cleanupOrphanedLocalMedia().catch(error=>console.warn('[ZhixingWorkspace] Local media reconciliation after editor close was deferred.',error));
  document.body.classList.remove('modal-open');
  if(modalReturnFocus&&modalReturnFocus.isConnected){modalReturnFocus.focus({preventScroll:true});}
  modalReturnFocus=null;
@@ -337,7 +387,7 @@ function renderApp(){
   const avatar=document.getElementById('avatar-initial');if(avatar)avatar.textContent='!';
   const modalRoot=document.getElementById('modal-root');if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}
   modalClosing=false;modalReturnFocus=null;if(modalRoot){modalRoot.innerHTML='';modalRoot.classList.remove('is-closing');}
-  document.body.classList.remove('modal-open');stopUsageMonitor();finalizeRichEditorMediaSessions(previousRichEditorSessions);return;
+  document.body.classList.remove('modal-open');stopUsageMonitor();finalizeRichEditorMediaSessions(previousRichEditorSessions);refreshCrossTabMediaLease();return;
  }
  const main=document.getElementById('main');const pageChanged=lastRenderedPage!==ui.page;lastRenderedPage=ui.page;
  if(pageEnterTimer){clearTimeout(pageEnterTimer);pageEnterTimer=null;}
@@ -355,6 +405,7 @@ function renderApp(){
  else{if(modalCloseTimer){clearTimeout(modalCloseTimer);modalCloseTimer=null;}modalClosing=false;modalRoot.classList.remove('is-closing');modalRoot.innerHTML='';document.body.classList.remove('modal-open');}
  setMobileNav(false,false);
  finalizeRichEditorMediaSessions(previousRichEditorSessions);
+ refreshCrossTabMediaLease();
 }
 function renderDashboard(){
  const now=new Date();const monday=new Date(now.getFullYear(),now.getMonth(),now.getDate());monday.setDate(monday.getDate()-(monday.getDay()+6)%7);const mondayKey=`${monday.getFullYear()}-${String(monday.getMonth()+1).padStart(2,'0')}-${String(monday.getDate()).padStart(2,'0')}`;
@@ -870,19 +921,20 @@ function cleanupRichEditorMediaSession(session){
  const localReferences=references.filter(reference=>window.EmbeddedMediaStore?.isReference(reference));
  const storageReferences=references.filter(reference=>!window.EmbeddedMediaStore?.isReference(reference));
  const tasks=[];
- if(localReferences.length)tasks.push(cleanupRemovedLocalMedia(localReferences));
+ if(localReferences.length)tasks.push({references:localReferences,promise:cleanupRemovedLocalMedia(localReferences)});
  const syncApi=window.EmbeddedSync;
  if(storageReferences.length){
-  if(syncApi&&typeof syncApi.cleanupRemovedMedia==='function')tasks.push(syncApi.cleanupRemovedMedia(storageReferences));
-  else tasks.push(Promise.reject(new Error('Storage cleanup API unavailable')));
+  if(syncApi&&typeof syncApi.cleanupRemovedMedia==='function')tasks.push({references:storageReferences,promise:syncApi.cleanupRemovedMedia(storageReferences)});
+  else tasks.push({references:storageReferences,promise:Promise.reject(new Error('Storage cleanup API unavailable'))});
  }
- Promise.all(tasks).then(results=>{
-  const deleted=results.reduce((total,result)=>total+Math.max(0,Number(result&&result.deletedObjects)||Number(result)||0),0);
+ Promise.allSettled(tasks.map(task=>task.promise)).then(results=>{
+  let deleted=0;let failed=0;
+  results.forEach((result,index)=>{
+   if(result.status==='fulfilled')deleted+=Math.max(0,Number(result.value&&result.value.deletedObjects)||Number(result.value)||0);
+   else{failed++;tasks[index].references.forEach(reference=>session.cleanedRefs.delete(reference));console.warn('Rich-editor media cleanup was deferred:',result.reason);}
+  });
   if(deleted)showToast(`已清理 ${deleted} 个未保存的附件对象。`);
- }).catch(error=>{
-  references.forEach(reference=>session.cleanedRefs.delete(reference));
-  session.cleanupFailed=true;
-  console.warn('Uncommitted rich-editor media cleanup was deferred:',error);
+  if(failed)session.cleanupFailed=true;
  }).finally(()=>{
   session.cleanupInFlight=false;
   if(!session.cleanupFailed)cleanupRichEditorMediaSession(session);
@@ -919,6 +971,7 @@ function registerRichEditorUploadedMedia(wrap,reference){
  const session=getRichEditorMediaSession(wrap);
  if(!session||typeof reference!=='string'||!reference)return false;
  session.uploadedRefs.add(reference);
+ refreshCrossTabMediaLease();
  if(session.closed)cleanupRichEditorMediaSession(session);
  return !session.closed;
 }
@@ -1226,7 +1279,7 @@ function renderSettings(){
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、记账、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length+state.ledgerTransactions.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>完整 ZIP 备份包含工作区数据及知识卡片附件二进制；JSON 仅包含文本数据与附件引用。</p><div class="setting-actions"><button class="btn primary" data-action="export-package">${icon('download',15)} 导出完整备份 ZIP</button><button class="btn" data-action="export-data">导出 JSON（不含附件）</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入 ZIP / JSON</label><input id="import-file" type="file" accept="application/zip,.zip,application/json,.json" style="display:none" /></div><div class="notice"><strong>完整备份：</strong>会收集本机 IndexedDB 附件，以及当前账号可访问的 Supabase Storage 附件。若云端附件无法访问，完整备份会停止并提示，不会生成不完整的 ZIP。导入会替换当前本机工作区。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、记账数据、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}<details class="settings-advanced"><summary><span>容量监控与附件维护</span><small>项目用量 · 孤儿文件清理</small></summary><div class="settings-advanced-body">${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}</div></details><details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.2.1</strong><small>当前版本：完整备份一致性与 ZIP 内存优化</small></span></summary><div class="release-notes-body"><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
+ <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.2.2</strong><small>当前版本：附件去重、精确回收与孤儿清理</small></span></summary><div class="release-notes-body"><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1425,6 +1478,7 @@ function removePendingUndoEntry(id){
  const index=pendingDeleteUndos.findIndex(entry=>entry.id===id);
  if(index<0)return null;
  const [entry]=pendingDeleteUndos.splice(index,1);
+ refreshCrossTabMediaLease();
  const timer=undoExpiryTimers.get(id);if(timer)clearTimeout(timer);undoExpiryTimers.delete(id);
  return entry;
 }
@@ -1433,12 +1487,20 @@ function cleanupExpiredStorageMedia(entry){
  if(!references.length)return;
  const local=references.filter(reference=>window.EmbeddedMediaStore?.isReference(reference));
  const storage=references.filter(reference=>!window.EmbeddedMediaStore?.isReference(reference));
- const tasks=[];if(local.length)tasks.push(cleanupRemovedLocalMedia(local));
- const api=window.EmbeddedSync;if(storage.length&&api&&typeof api.cleanupRemovedMedia==='function')tasks.push(api.cleanupRemovedMedia(storage));
- Promise.all(tasks).then(results=>{
-  const deleted=results.reduce((total,result)=>total+Math.max(0,Number(result&&result.deletedObjects)||Number(result)||0),0);
-  if(deleted)showToast(`已释放 ${deleted} 个不再使用的附件对象。`);
- }).catch(error=>console.warn('[ZhixingWorkspace] Attachment cleanup deferred.',error));
+ const tasks=[];let unavailable=false;
+ if(local.length)tasks.push({kind:'local',promise:cleanupRemovedLocalMedia(local)});
+ const api=window.EmbeddedSync;
+ if(storage.length&&api&&typeof api.cleanupRemovedMedia==='function')tasks.push({kind:'cloud',promise:api.cleanupRemovedMedia(storage)});
+ else if(storage.length)unavailable=true;
+ Promise.allSettled(tasks.map(task=>task.promise)).then(results=>{
+  let deleted=0;let failed=unavailable?1:0;
+  results.forEach((result,index)=>{
+   if(result.status==='fulfilled')deleted+=Math.max(0,Number(result.value&&result.value.deletedObjects)||Number(result.value)||0);
+   else{failed++;console.warn('[ZhixingWorkspace] Attachment cleanup deferred.',tasks[index].kind,result.reason);}
+  });
+  if(deleted)showToast(`已释放 ${deleted} 个不再使用的附件对象。${failed?'部分附件暂未清理，可稍后在 Storage 清理中重试。':''}`);
+  else if(failed)showToast('部分附件暂未清理，可稍后在“设置与数据 → Storage 清理”中重试。');
+ });
 }
 function cleanupRemovedKnowledgeMedia(previousContent,nextContent){
  const previousReferences=collectWorkspaceStorageMediaReferences(previousContent);
@@ -1447,21 +1509,23 @@ function cleanupRemovedKnowledgeMedia(previousContent,nextContent){
  if(!removedReferences.length)return Promise.resolve({deletedObjects:0,skippedReferenced:0});
  const localReferences=removedReferences.filter(reference=>window.EmbeddedMediaStore?.isReference(reference));
  const storageReferences=removedReferences.filter(reference=>!window.EmbeddedMediaStore?.isReference(reference));
- const tasks=[];
- if(localReferences.length)tasks.push(cleanupRemovedLocalMedia(localReferences));
+ const tasks=[];let cleanupUnavailable=false;
+ if(localReferences.length)tasks.push({kind:'local',promise:cleanupRemovedLocalMedia(localReferences)});
  const api=window.EmbeddedSync;
- if(storageReferences.length&&api&&typeof api.cleanupRemovedMedia==='function')tasks.push(api.cleanupRemovedMedia(storageReferences));
+ if(storageReferences.length&&api&&typeof api.cleanupRemovedMedia==='function')tasks.push({kind:'cloud',promise:api.cleanupRemovedMedia(storageReferences)});
  if(storageReferences.length&&(!api||typeof api.cleanupRemovedMedia!=='function')){
+  cleanupUnavailable=true;
   console.warn('[ZhixingWorkspace] Removed Storage references were saved, but cloud cleanup is unavailable.');
  }
- return Promise.all(tasks).then(results=>{
-  const deleted=results.reduce((total,result)=>total+Math.max(0,Number(result&&result.deletedObjects)||Number(result)||0),0);
-  if(deleted)showToast(`已释放 ${deleted} 个不再使用的附件对象。`);
-  return {deletedObjects:deleted,skippedReferenced:0};
- }).catch(error=>{
-  console.warn('[ZhixingWorkspace] Removed attachment cleanup deferred.',error);
-  showToast('知识卡片已保存，但部分附件暂未清理。云端附件可在“设置与数据 → Storage 清理”中重试。');
-  return {deletedObjects:0,skippedReferenced:removedReferences.length,error};
+ return Promise.allSettled(tasks.map(task=>task.promise)).then(results=>{
+  let deleted=0;let failures=cleanupUnavailable?1:0;
+  results.forEach((result,index)=>{
+   if(result.status==='fulfilled')deleted+=Math.max(0,Number(result.value&&result.value.deletedObjects)||Number(result.value)||0);
+   else{failures++;console.warn('[ZhixingWorkspace] Removed attachment cleanup deferred.',tasks[index].kind,result.reason);}
+  });
+  if(deleted)showToast(`已释放 ${deleted} 个不再使用的附件对象。${failures?'部分附件暂未清理，可稍后在 Storage 清理中重试。':''}`);
+  else if(failures)showToast('知识卡片已保存，但部分附件暂未清理。云端附件可在“设置与数据 → Storage 清理”中重试。');
+  return {deletedObjects:deleted,skippedReferenced:Math.max(0,removedReferences.length-deleted),cleanupFailures:failures};
  });
 }
 
@@ -1518,6 +1582,7 @@ function renderUndoToasts(){
  persistPendingDeleteUndos();
  ensureUndoProgressTimer();
  stopUndoProgressTimerIfIdle();
+ refreshCrossTabMediaLease();
 }
 function showUndoToast(entry){
  if(!entry)return;
@@ -1592,14 +1657,92 @@ function collectWorkspaceStorageMediaReferences(value,result=new Set()){
  else if(value&&typeof value==='object')Object.keys(value).forEach(key=>collectWorkspaceStorageMediaReferences(value[key],result));
  return result;
 }
+function collectLiveLocalMediaReferences(){
+ const store=window.EmbeddedMediaStore;
+ const live=collectWorkspaceStorageMediaReferences(state);
+ // localStorage is shared across tabs; never sweep using a stale in-memory
+ // workspace snapshot if another tab has already committed newer references.
+ try{const persisted=localStorage.getItem(STORAGE_KEY);if(persisted)collectWorkspaceStorageMediaReferences(JSON.parse(persisted),live);}catch(_){}
+ pendingDeleteUndos.forEach(entry=>collectWorkspaceStorageMediaReferences(entry.patch,live));
+ collectCrossTabMediaLeaseReferences().forEach(reference=>live.add(reference));
+ stagedLocalMediaReferences.forEach(reference=>live.add(reference));
+ document.querySelectorAll('[data-rich-editor]').forEach(editor=>{
+  collectWorkspaceStorageMediaReferences(editor.innerHTML,live);
+  const session=editor.closest('.rich-editor-shell')?._richMediaSession;
+  session?.uploadedRefs?.forEach(reference=>live.add(reference));
+ });
+ return new Set(Array.from(live).filter(reference=>store?.isReference(reference)));
+}
+function scheduleLocalMediaGc(delay=LOCAL_MEDIA_REFERENCE_GRACE_MS+250){
+ const dueAt=Date.now()+Math.max(0,Number(delay)||0);
+ // Keep the earliest pending sweep; a later lease refresh must not postpone an
+ // already scheduled cleanup for a recently adopted or newly orphaned record.
+ if(localMediaGcTimer&&localMediaGcTimerAt<=dueAt)return;
+ if(localMediaGcTimer)clearTimeout(localMediaGcTimer);
+ localMediaGcTimerAt=dueAt;
+ localMediaGcTimer=setTimeout(()=>{
+  localMediaGcTimer=null;localMediaGcTimerAt=0;
+  cleanupOrphanedLocalMedia().catch(error=>console.warn('[ZhixingWorkspace] Delayed local media reconciliation was deferred.',error));
+ },Math.max(0,dueAt-Date.now()));
+}
+function isRecentlyReferencedLocalMedia(record){
+ const stamp=Number(record&&record.lastReferencedAt)||0;
+ return stamp>0&&Date.now()-stamp<LOCAL_MEDIA_REFERENCE_GRACE_MS;
+}
 function cleanupRemovedLocalMedia(references){
  const store=window.EmbeddedMediaStore;if(!store||typeof store.deleteMany!=='function')return Promise.resolve(0);
- const local=(references||[]).filter(reference=>store.isReference(reference));if(!local.length)return Promise.resolve(0);
- const live=collectWorkspaceStorageMediaReferences(state);
- pendingDeleteUndos.forEach(entry=>collectWorkspaceStorageMediaReferences(entry.patch,live));
- document.querySelectorAll('[data-rich-editor]').forEach(editor=>{collectWorkspaceStorageMediaReferences(editor.innerHTML,live);const session=editor.closest('.rich-editor-shell')?._richMediaSession;session?.uploadedRefs?.forEach(reference=>live.add(reference));});
- const safe=local.filter(reference=>!live.has(reference));
- return safe.length?store.deleteMany(safe):Promise.resolve(0);
+ const local=Array.from(new Set((references||[]).filter(reference=>store.isReference(reference))));if(!local.length)return Promise.resolve(0);
+ // The guard executes inside the IndexedDB readwrite transaction. A short
+ // reference grace protects a just-reused record during cross-tab state/lease
+ // propagation; the delayed sweep reclaims it once the grace has elapsed.
+ const guard=(reference,record)=>!isRecentlyReferencedLocalMedia(record)&&!collectLiveLocalMediaReferences().has(reference);
+ const task=typeof store.deleteManyIf==='function'
+  ?store.deleteManyIf(local,guard)
+  :Promise.resolve().then(async()=>{
+    const entries=await store.list();const byRef=new Map(entries.map(entry=>[entry.reference,entry]));
+    const safe=local.filter(reference=>!isRecentlyReferencedLocalMedia(byRef.get(reference))&&!collectLiveLocalMediaReferences().has(reference));
+    return safe.length?store.deleteMany(safe):0;
+   });
+ return Promise.resolve(task).finally(scheduleLocalMediaGc);
+}
+async function cleanupOrphanedLocalMedia(){
+ const store=window.EmbeddedMediaStore;if(!store||typeof store.list!=='function'||typeof store.deleteMany!=='function')return 0;
+ if(localMediaGcPromise)return localMediaGcPromise;
+ const task=(async()=>{
+  const entries=await store.list();
+  const live=collectLiveLocalMediaReferences();
+  const recentOrphans=entries.some(entry=>store.isReference(entry.reference)&&isRecentlyReferencedLocalMedia(entry)&&!live.has(entry.reference));
+  if(recentOrphans)scheduleLocalMediaGc();
+  const candidates=entries.filter(entry=>store.isReference(entry.reference)&&!isRecentlyReferencedLocalMedia(entry)&&!live.has(entry.reference)).map(entry=>entry.reference);
+  if(!candidates.length)return 0;
+  if(typeof store.deleteManyIf==='function')return store.deleteManyIf(candidates,(reference,record)=>!isRecentlyReferencedLocalMedia(record)&&!collectLiveLocalMediaReferences().has(reference));
+  const safe=candidates.filter(reference=>!collectLiveLocalMediaReferences().has(reference));
+  return safe.length?store.deleteMany(safe):0;
+ })();
+ localMediaGcPromise=task;
+ try{return await task;}finally{if(localMediaGcPromise===task)localMediaGcPromise=null;}
+}
+async function cleanupImportedPreviousMedia(references){
+ const list=Array.from(new Set(references||[]));
+ const local=list.filter(reference=>window.EmbeddedMediaStore?.isReference(reference));
+ const cloud=list.filter(reference=>/^supabase-storage:\/\/knowledge-media\//i.test(String(reference)));
+ const tasks=[];let cleanupFailures=0;
+ if(local.length)tasks.push({kind:'local',promise:cleanupRemovedLocalMedia(local)});
+ const api=window.EmbeddedSync;
+ if(cloud.length&&api&&typeof api.cleanupRemovedMedia==='function')tasks.push({kind:'cloud',promise:api.cleanupRemovedMedia(cloud)});
+ else if(cloud.length){cleanupFailures++;console.warn('[ZhixingWorkspace] Cloud media references were replaced, but the Storage cleanup API is unavailable; cleanup can be retried in Storage settings.');}
+ const results=await Promise.allSettled(tasks.map(task=>task.promise));
+ let released=0;
+ results.forEach((result,index)=>{
+  if(result.status==='fulfilled')released+=Math.max(0,Number(result.value&&result.value.deletedObjects)||Number(result.value)||0);
+  else{cleanupFailures++;console.warn('[ZhixingWorkspace] Imported media cleanup task failed and can be retried independently.',result.reason,tasks[index].kind);}
+ });
+ // Run local GC even if cloud Storage cleanup fails; one backend must not block
+ // reconciliation of the other. Both paths report only confirmed deletions.
+ try{released+=await cleanupOrphanedLocalMedia();}
+ catch(error){cleanupFailures++;console.warn('[ZhixingWorkspace] Local orphan reconciliation after import was deferred.',error);}
+ if(cleanupFailures)showToast('备份已恢复，但部分旧附件暂未清理；可稍后在“设置与数据 → Storage 清理”重试。');
+ return {deletedObjects:released,cleanupFailures};
 }
 function removeItem(type,id){
  const key={record:'records',resource:'resources',note:'notes'}[type];if(!key)return;
@@ -1645,7 +1788,7 @@ let legacyMediaMigrationPromise=null;
 async function migrateLegacyInlineMediaToIndexedDb(){
  if(legacyMediaMigrationPromise)return legacyMediaMigrationPromise;
  const task=(async()=>{
- const store=window.EmbeddedMediaStore;if(!store||typeof store.putMany!=='function')return {changed:false,skipped:true};
+ const store=window.EmbeddedMediaStore;if(!store||typeof store.putManyDeduplicated!=='function')return {changed:false,skipped:true};
  const original=state;const originalJson=JSON.stringify(original);const matches=new Set();
  const scan=value=>{
   if(typeof value==='string'){
@@ -1664,13 +1807,14 @@ async function migrateLegacyInlineMediaToIndexedDb(){
   if(['application/x-zip-compressed','application/x-zip','multipart/x-zip'].includes(mime))mime='application/zip';
   items.push({blob,mime,name:'legacy.'+String(mime.split('/')[1]||'bin').replace(/[^a-z0-9]/g,'')});
  }
- const references=await store.putMany(items);const map=new Map(sources.map((source,index)=>[source,references[index]]));
+ const staged=await store.putManyDeduplicated(items);const references=staged.references||[];const createdReferences=staged.createdReferences||[];references.forEach(reference=>stagedLocalMediaReferences.add(reference));refreshCrossTabMediaLease();const map=new Map(sources.map((source,index)=>[source,references[index]]));
  let committed=false;
  try{
   if(JSON.stringify(state)!==originalJson)throw new Error('迁移期间工作区发生变化，已取消旧附件迁移。');
   const migrated=replaceBackupMediaReferences(original,map);
   localStorage.setItem(STORAGE_KEY,JSON.stringify(migrated));state=migrated;committed=true;
- }catch(error){if(!committed)await store.deleteMany(references).catch(()=>{});throw error;}
+ }catch(error){if(!committed&&createdReferences.length)await store.deleteMany(createdReferences).catch(()=>{});throw error;}
+ finally{references.forEach(reference=>stagedLocalMediaReferences.delete(reference));refreshCrossTabMediaLease();}
  // Once the new workspace references are durable, never roll back the Blobs
  // because a best-effort UI refresh or sync notification happens to fail.
  notifyEmbeddedSyncLocalSave();
@@ -1729,7 +1873,7 @@ function applyImportedWorkspace(normalized,addedMediaReferences=[]){
  if(wasRecovery){
   try{localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));}
   catch(storageError){throw new Error('备份已通过结构校验，但浏览器无法写入本地存储；原始数据仍保留。'+String(storageError&&storageError.message||storageError));}
-  state=normalized;workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};clearPendingDeleteUndo();notifyEmbeddedSyncLocalSave();
+  state=normalized;workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};notifyEmbeddedSyncLocalSave();clearPendingDeleteUndo();
  }else{
   const previousState=state;state=normalized;
   if(!save()){state=previousState;throw new Error('浏览器无法保存导入后的工作区；原数据仍保留。');}
@@ -1740,6 +1884,7 @@ function applyImportedWorkspace(normalized,addedMediaReferences=[]){
 }
 async function importData(text){
  if(hasActiveWorkspaceDraft())throw new Error('检测到尚未保存的编辑草稿。请先保存或取消当前编辑，再导入备份。');
+ if(!workspaceRecovery.active)await migrateLegacyInlineMediaToIndexedDb();
  if(typeof text!=='string')throw new Error('备份文件格式不正确。');
  const parsed=JSON.parse(text);
  const incoming=window.EmbeddedWorkspaceSchema&&typeof window.EmbeddedWorkspaceSchema.unwrapBackup==='function'
@@ -1755,15 +1900,16 @@ async function importData(text){
  if(JSON.stringify(state)!==restoreBaseline)throw new Error('检查 JSON 附件期间工作区发生了变化，已取消导入。请重新选择备份文件。');
  if(hasActiveWorkspaceDraft())throw new Error('检查 JSON 附件期间出现了未保存的编辑草稿，已取消导入。请先保存或取消草稿后重试。');
  if(!confirm('导入备份会覆盖当前浏览器中的工作区数据。JSON 不包含附件二进制，云端附件仍需原 Supabase 账号访问。是否继续？'))return;
- const previousLocalRefs=Array.from(collectBackupMediaReferences(state)).filter(reference=>window.EmbeddedMediaStore?.isReference(reference));
+ const previousMediaRefs=Array.from(collectBackupMediaReferences(state));
  applyImportedWorkspace(normalized);
- await cleanupRemovedLocalMedia(previousLocalRefs).catch(error=>console.warn('[ZhixingWorkspace] Old local media cleanup after JSON import was deferred.',error));
+ await cleanupImportedPreviousMedia(previousMediaRefs).catch(error=>console.warn('[ZhixingWorkspace] Previous media cleanup after JSON import was deferred.',error));
  if(collectBackupMediaReferences(state).size)migrateLegacyInlineMediaToIndexedDb().catch(error=>console.warn('[ZhixingWorkspace] Legacy attachment conversion after JSON import was deferred.',error));
 }
 async function importBackupPackage(file){
  if(hasActiveWorkspaceDraft())throw new Error('检测到尚未保存的编辑草稿。请先保存或取消当前编辑，再导入完整备份。');
  if(workspaceRecovery.active&&typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported)throw new Error('请先下载原始本地数据，再导入备份。');
  if(!window.EmbeddedBackupArchive||!window.EmbeddedMediaStore)throw new Error('完整备份组件未加载，请刷新页面后重试。');
+ if(!workspaceRecovery.active)await migrateLegacyInlineMediaToIndexedDb();
  const files=await window.EmbeddedBackupArchive.readZip(file);
  const manifestBytes=files.get('manifest.json');if(!manifestBytes)throw new Error('完整备份缺少 manifest.json。');
  let manifest;try{manifest=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await manifestBytes.arrayBuffer()));}catch(_){throw new Error('完整备份清单损坏。');}
@@ -1788,13 +1934,19 @@ async function importBackupPackage(file){
   if(!seen.has(reference))throw new Error('备份清单未包含工作区引用的附件：'+reference.slice(0,120));
  }
  for(const reference of seen){if(!workspaceRefs.has(reference))throw new Error('备份清单包含未被工作区引用的附件，已拒绝导入：'+reference.slice(0,120));}
- // Capture the overwrite target before the confirmation and asynchronous IDB write.
- // If another save or cloud update lands while the binary batch is being committed,
- // abort and roll back the staged media rather than silently discarding that newer state.
+ // Capture the overwrite target before confirmation and asynchronous media staging.
+ // Content fingerprints make a repeated import reuse the same IndexedDB records.
  const restoreBaseline=JSON.stringify(state);
- const previousLocalRefs=Array.from(collectBackupMediaReferences(state)).filter(reference=>window.EmbeddedMediaStore.isReference(reference));
+ const previousMediaRefs=Array.from(collectBackupMediaReferences(state));
  if(!confirm(`将导入完整备份并替换当前工作区，包含 ${items.length} 个附件（${(total/1024/1024).toFixed(1)} MiB）。是否继续？`))return;
- const newReferences=items.length?await window.EmbeddedMediaStore.putMany(items):[];
+ const staged=items.length
+  ?await window.EmbeddedMediaStore.putManyDeduplicated(items)
+  :{references:[],createdReferences:[],reusedCount:0};
+ const newReferences=staged.references||[];
+ const createdReferences=staged.createdReferences||[];
+ newReferences.forEach(reference=>stagedLocalMediaReferences.add(reference));
+ refreshCrossTabMediaLease();
+ let committed=false;
  try{
   if(JSON.stringify(state)!==restoreBaseline)throw new Error('恢复准备期间工作区发生了变化，已取消导入并保留当前数据。请重新选择备份文件。');
   if(hasActiveWorkspaceDraft())throw new Error('恢复准备期间出现了未保存的编辑草稿，已取消导入。请先保存或取消草稿后重试。');
@@ -1802,9 +1954,17 @@ async function importBackupPackage(file){
   const rewritten=replaceBackupMediaReferences(manifest.state,referenceMap);
   const normalized=normalizeWorkspaceState(rewritten,true);
   applyImportedWorkspace(normalized,newReferences);
-  resolveRichStorageReferences(document);
- }catch(error){if(newReferences.length)await window.EmbeddedMediaStore.deleteMany(newReferences).catch(()=>{});throw error;}
- await cleanupRemovedLocalMedia(previousLocalRefs).catch(error=>console.warn('[ZhixingWorkspace] Old local media cleanup after ZIP import was deferred.',error));
+  committed=true;
+ }catch(error){
+  if(!committed&&createdReferences.length)await window.EmbeddedMediaStore.deleteMany(createdReferences).catch(()=>{});
+  throw error;
+ }finally{
+  newReferences.forEach(reference=>stagedLocalMediaReferences.delete(reference));
+  refreshCrossTabMediaLease();
+ }
+ try{resolveRichStorageReferences(document);}catch(error){console.warn('[ZhixingWorkspace] Restored media was committed, but preview refresh was deferred.',error);}
+ await cleanupImportedPreviousMedia(previousMediaRefs).catch(error=>console.warn('[ZhixingWorkspace] Previous media cleanup after ZIP import was deferred.',error));
+ if(staged.reusedCount)showToast(`已复用 ${staged.reusedCount} 个已有附件，避免重复占用存储空间。`);
 }
 async function importBackupFile(file){
  if(!file)throw new Error('没有选择备份文件。');
@@ -1820,10 +1980,9 @@ function resetWorkspaceFromRecovery(){
  const clean=defaultState();
  try{localStorage.setItem(STORAGE_KEY,JSON.stringify(clean));}
  catch(e){showToast('初始化失败：浏览器无法写入本地存储，原始数据未被覆盖。');return;}
- state=clean;workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};clearPendingDeleteUndo();
- notifyEmbeddedSyncLocalSave();
+ state=clean;workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};notifyEmbeddedSyncLocalSave();clearPendingDeleteUndo();
  ui={page:'dashboard',recordFilter:'全部',resourceFilter:'全部',resourceTagFilter:'',knowledgeCategory:'',query:'',modal:null,recordId:null,recordModalMode:'view',recordDraftDomain:'学习',recordDraftDate:'',recordMonth:todayStr().slice(0,7),recordSelectedDate:todayStr(),ledgerRange:'month',ledgerTypeFilter:'all',ledgerPersonFilter:'all'};
- renderApp();showToast('已创建全新的初始工作区。');
+ renderApp();showToast('已创建全新的初始工作区。');cleanupOrphanedLocalMedia().catch(error=>console.warn('[ZhixingWorkspace] Local media cleanup after recovery reset was deferred.',error));
 }
 
 let richEditorSavedRange=null;
@@ -2138,7 +2297,7 @@ document.addEventListener('click',function(e){
  if(a==='delete-item'){removeItem(el.dataset.type,el.dataset.id);return;}
  if(a==='export-data'){exportData().catch(error=>showToast('JSON 备份失败：'+String(error&&error.message||error)));return;}
  if(a==='export-package'){exportWorkspacePackage().catch(error=>showToast('完整备份失败：'+String(error&&error.message||error)));return;}
- if(a==='reset-data'){if(confirm('确定重置吗？当前工作区中的日常记录、记账数据、知识卡片、资源收藏和个人偏好都会从此浏览器删除。请先导出备份。')){const previous=state;state=defaultState();if(!save()){state=previous;return;}ui={page:'dashboard',recordFilter:'全部',resourceFilter:'全部',resourceTagFilter:'',knowledgeCategory:'',query:'',modal:null,recordId:null,recordModalMode:'view',recordDraftDomain:'学习',recordDraftDate:'',recordMonth:todayStr().slice(0,7),recordSelectedDate:todayStr(),ledgerRange:'month',ledgerTypeFilter:'all',ledgerPersonFilter:'all'};renderApp();showToast('工作区已重置');}return;}
+ if(a==='reset-data'){if(confirm('确定重置吗？当前工作区中的日常记录、记账数据、知识卡片、资源收藏和个人偏好都会从此浏览器删除。请先导出备份。')){const previous=state;const previousMediaReferences=Array.from(collectBackupMediaReferences(previous));state=defaultState();if(!save()){state=previous;return;}ui={page:'dashboard',recordFilter:'全部',resourceFilter:'全部',resourceTagFilter:'',knowledgeCategory:'',query:'',modal:null,recordId:null,recordModalMode:'view',recordDraftDomain:'学习',recordDraftDate:'',recordMonth:todayStr().slice(0,7),recordSelectedDate:todayStr(),ledgerRange:'month',ledgerTypeFilter:'all',ledgerPersonFilter:'all'};renderApp();showToast('工作区已重置');cleanupImportedPreviousMedia(previousMediaReferences).catch(error=>console.warn('[ZhixingWorkspace] Media cleanup after workspace reset was deferred.',error));}return;}
  if(a==='search-open'){const type=el.dataset.type,id=el.dataset.id;if(type==='note'){ui.noteId=id;ui.noteMode='view';ui.modal='knowledge-detail';renderApp();}else if(type==='resource'){ui.resourceId=id;ui.resourceMode='view';ui.modal='resource-detail';ui.resourceFilter='全部';renderApp();}else if(type==='record')openRecord(id);return;}
 });
 document.addEventListener('submit',function(e){
@@ -2251,13 +2410,29 @@ window.EmbeddedLearningApp={
  cleanupLocalMediaReferences:references=>cleanupRemovedLocalMedia(references),
  isRecoveryMode:()=>workspaceRecovery.active,
  hasActiveDraft:()=>hasActiveWorkspaceDraft(),
- applyRemoteState:(incoming,options={})=>{if(workspaceRecovery.active)throw new Error('本机工作区处于恢复保护模式，已拒绝云端覆盖。请先恢复本地数据。');if(!isPlainObject(incoming))throw new Error('云端数据结构不符合预期，已拒绝覆盖本机数据。');if(hasActiveWorkspaceDraft()&&options.discardDraft!==true)throw new Error('当前弹窗存在尚未保存的编辑草稿，已阻止自动应用云端数据。请先保存草稿或明确选择采用云端版本。');const normalized=normalizeWorkspaceState(incoming,true);const preservedUi={...ui};const scrollX=window.scrollX,scrollY=window.scrollY;if(options.preserveUndo!==true)clearPendingDeleteUndo();localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));state=normalized;ui=preservedUi;renderApp();requestAnimationFrame(()=>window.scrollTo({left:scrollX,top:scrollY,behavior:'auto'}));return true;},
+ applyRemoteState:(incoming,options={})=>{
+  if(workspaceRecovery.active)throw new Error('本机工作区处于恢复保护模式，已拒绝云端覆盖。请先恢复本地数据。');
+  if(!isPlainObject(incoming))throw new Error('云端数据结构不符合预期，已拒绝覆盖本机数据。');
+  if(hasActiveWorkspaceDraft()&&options.discardDraft!==true)throw new Error('当前弹窗存在尚未保存的编辑草稿，已阻止自动应用云端数据。请先保存草稿或明确选择采用云端版本。');
+  const normalized=normalizeWorkspaceState(incoming,true);
+  const previousReferences=collectBackupMediaReferences(state);
+  const nextReferences=collectBackupMediaReferences(normalized);
+  const removedReferences=Array.from(previousReferences).filter(reference=>!nextReferences.has(reference));
+  const preservedUi={...ui};const scrollX=window.scrollX,scrollY=window.scrollY;
+  if(options.preserveUndo!==true)clearPendingDeleteUndo();
+  localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));state=normalized;ui=preservedUi;renderApp();
+  requestAnimationFrame(()=>window.scrollTo({left:scrollX,top:scrollY,behavior:'auto'}));
+  // Let sync-client update its linked revision/state before cloud cleanup reads
+  // the remote workspace reference set. Cleanup is best-effort and independent.
+  if(removedReferences.length)setTimeout(()=>cleanupImportedPreviousMedia(removedReferences).catch(error=>console.warn('[ZhixingWorkspace] Media reconciliation after remote workspace replacement was deferred.',error)),0);
+  return true;
+ },
  notify:showToast,
  onSyncStatusChanged:(syncStatus)=>{if(syncStatus&&syncStatus.user)resolveRichStorageReferences(document);else clearResolvedRichStorageReferences();const line=document.querySelector('.cloud-sync-card .sync-status-panel strong');if(line)line.textContent=syncStatus.message||'同步状态已更新';const dot=document.querySelector('.cloud-sync-card .sync-status-dot');if(dot){dot.classList.toggle('is-online',syncStatus.mode==='linked');dot.classList.toggle('is-conflict',syncStatus.mode==='conflict');}const errorLine=document.querySelector('.cloud-sync-card .sync-status-panel .sync-error-text');if(errorLine&&syncStatus.error)errorLine.textContent=syncStatus.error;if(syncStatus.mode==='password-recovery'&&ui.page!=='settings'){ui.page='settings';renderApp();return;}const active=document.activeElement;const editing=active&&active.matches&&active.matches('input,textarea,select');if(ui.page==='settings'&&!editing)renderApp();}
 };
 // V20.11: rich-editor toolbars are compact from first render and remain in that mode.
 // Keeping one stable layout avoids scroll-state toggles, reflow and toolbar flicker.
-document.addEventListener('visibilitychange',function(){if(!document.hidden&&pendingDeleteUndos.length)updateUndoToastProgress();});
+document.addEventListener('visibilitychange',function(){if(!document.hidden){refreshCrossTabMediaLease();if(pendingDeleteUndos.length)updateUndoToastProgress();}});
 renderApp();
 if(!workspaceRecovery.active&&workspaceLoadedFromStorage&&restorePendingDeleteUndo())renderUndoToasts();
-if(!workspaceRecovery.active)migrateLegacyInlineMediaToIndexedDb().catch(error=>{console.warn('[ZhixingWorkspace] Legacy Data URL migration was deferred; original workspace data remains intact.',error);showToast('旧版内嵌附件迁移暂未完成，原始数据已保留。请确保 IndexedDB 可用后刷新重试。');});
+if(!workspaceRecovery.active)migrateLegacyInlineMediaToIndexedDb().then(()=>cleanupOrphanedLocalMedia()).catch(error=>{console.warn('[ZhixingWorkspace] Legacy Data URL migration or local media reconciliation was deferred; original workspace data remains intact.',error);showToast('旧版附件迁移或本地附件清理暂未完成，原始工作区数据已保留。请检查浏览器存储后重试。');});

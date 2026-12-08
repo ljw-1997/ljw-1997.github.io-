@@ -3,7 +3,7 @@
   'use strict';
 
   const DB_NAME = 'zhixing-workspace-media';
-  const DB_VERSION = 1;
+  const DB_VERSION = 3;
   const STORE_NAME = 'media';
   const MAX_FILE_BYTES = 50 * 1024 * 1024;
   const REF_PREFIX = 'indexeddb-media://';
@@ -43,10 +43,15 @@
       const request = root.indexedDB.open(DB_NAME, DB_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-          store.createIndex('createdAt', 'createdAt', { unique: false });
-        }
+        const transaction = request.transaction;
+        const store = db.objectStoreNames.contains(STORE_NAME)
+          ? transaction.objectStore(STORE_NAME)
+          : db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        if (!store.indexNames.contains('createdAt')) store.createIndex('createdAt', 'createdAt', { unique: false });
+        if (!store.indexNames.contains('contentHash')) store.createIndex('contentHash', 'contentHash', { unique: false });
+        // Cross-tab idempotency: one canonical key per fingerprint. Legacy rows
+        // without this property are backfilled by the next deduplicated write.
+        if (!store.indexNames.contains('dedupeKey')) store.createIndex('dedupeKey', 'dedupeKey', { unique: true });
       };
       request.onsuccess = () => {
         const db = request.result;
@@ -65,43 +70,194 @@
       request.onerror = () => reject(request.error || new Error('本地附件数据库操作失败。'));
     });
   }
-  async function putMany(items) {
-    if (!Array.isArray(items) || !items.length) return [];
-    const records = items.map(item => {
+  const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let index = 0; index < 256; index++) {
+      let value = index;
+      for (let bit = 0; bit < 8; bit++) value = (value & 1) ? (0xedb88320 ^ (value >>> 1)) : (value >>> 1);
+      table[index] = value >>> 0;
+    }
+    return table;
+  })();
+  let deduplicatedWriteQueue = Promise.resolve();
+
+  function normalizeMime(value, blob) {
+    return String(value || (blob && blob.type) || 'application/octet-stream').toLowerCase().split(';')[0].trim() || 'application/octet-stream';
+  }
+  function normalizeItems(items) {
+    if (!Array.isArray(items)) throw new Error('待保存附件列表无效。');
+    return items.map(item => {
       const blob = item && item.blob;
       if (!(blob instanceof Blob)) throw new Error('待保存附件不是有效的 Blob。');
       if (blob.size > MAX_FILE_BYTES) throw new Error('单个离线附件不能超过 50 MiB。');
-      const mime = String(item.mime || item.type || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
       return {
-        id: makeId(),
         blob,
         name: String(item.name || '附件').replace(/[\\/:*?"<>|]/g, '_').slice(0, 180) || '附件',
-        type: mime || 'application/octet-stream',
+        type: normalizeMime(item.mime || item.type, blob),
         size: blob.size,
         createdAt: Number(item.createdAt) || Date.now()
       };
     });
-    const db = await openDb();
-    try {
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        records.forEach(record => store.put(record));
-        tx.oncomplete = resolve;
-        tx.onerror = () => reject(tx.error || new Error('保存离线附件失败。'));
-        tx.onabort = () => reject(tx.error || new Error('保存离线附件事务已中止。'));
-      });
-    } catch (error) {
-      if (error && (error.name === 'QuotaExceededError' || error.code === 22 || error.code === 1014)) {
-        throw new Error('浏览器 IndexedDB 存储空间不足，附件尚未保存。请释放站点存储空间或导出完整备份后重试。');
+  }
+  // A deterministic, streaming fingerprint is used only as a lookup key. Every
+  // matching candidate is still byte-compared before reuse, so hash collisions
+  // can never cause two different attachments to share one record.
+  async function fingerprintBlob(blob) {
+    let crc = 0xffffffff;
+    let first = 2166136261;
+    let second = 0x9e3779b9;
+    for (let offset = 0; offset < blob.size; offset += 1024 * 1024) {
+      const bytes = new Uint8Array(await blob.slice(offset, Math.min(blob.size, offset + 1024 * 1024)).arrayBuffer());
+      for (let index = 0; index < bytes.length; index++) {
+        const byte = bytes[index];
+        crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+        first = Math.imul(first ^ byte, 16777619);
+        second = Math.imul(second ^ (byte + 0x9e3779b9), 2246822519);
       }
-      throw error;
     }
-    return records.map(record => toReference(record.id));
+    return [((crc ^ 0xffffffff) >>> 0), (first >>> 0), (second >>> 0)]
+      .map(value => value.toString(16).padStart(8, '0')).join('');
+  }
+  async function blobsEqual(left, right) {
+    if (!left || !right || left.size !== right.size) return false;
+    const chunkSize = 1024 * 1024;
+    for (let offset = 0; offset < left.size; offset += chunkSize) {
+      const end = Math.min(left.size, offset + chunkSize);
+      const [leftBytes, rightBytes] = await Promise.all([
+        left.slice(offset, end).arrayBuffer(), right.slice(offset, end).arrayBuffer()
+      ]);
+      const a = new Uint8Array(leftBytes), b = new Uint8Array(rightBytes);
+      if (a.length !== b.length) return false;
+      for (let index = 0; index < a.length; index++) if (a[index] !== b[index]) return false;
+    }
+    return true;
+  }
+  function dedupeKey(size, type, contentHash) {
+    return `${Number(size) || 0}\u0000${normalizeMime(type)}\u0000${String(contentHash || '')}`;
+  }
+  function handleQuotaError(error) {
+    if (error && (error.name === 'QuotaExceededError' || error.code === 22 || error.code === 1014)) {
+      throw new Error('浏览器 IndexedDB 存储空间不足，附件尚未保存。请释放站点存储空间或导出完整备份后重试。');
+    }
+    throw error;
+  }
+  async function putMany(items) {
+    // Keep the legacy array-returning API, but never allow callers to bypass
+    // content deduplication and the cross-tab unique-key constraint.
+    const result = await putManyDeduplicated(items);
+    return result.references;
+  }
+  async function putManyDeduplicatedInternal(items) {
+    if (!Array.isArray(items) || !items.length) return { references: [], createdReferences: [], reusedCount: 0 };
+    const normalized = normalizeItems(items);
+    const inputHashes = await Promise.all(normalized.map(item => fingerprintBlob(item.blob)));
+    const db = await openDb();
+    const existing = await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const request = tx.objectStore(STORE_NAME).getAll();
+      request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result : []);
+      request.onerror = () => reject(request.error || new Error('读取现有附件目录失败。'));
+      tx.onerror = () => reject(tx.error || new Error('读取现有附件目录失败。'));
+      tx.onabort = () => reject(tx.error || new Error('读取现有附件目录事务已中止。'));
+    });
+    const byFingerprint = new Map();
+    const occupiedKeys = new Set();
+    const hashUpdates = [];
+    const touchUpdates = new Map();
+    // Backfill old rows while also assigning a unique physical key to duplicate
+    // legacy blobs. The first row for a fingerprint gets the canonical key; the
+    // remaining rows retain unique suffixes and can still be byte-matched.
+    for (const record of existing) {
+      if (!record || !(record.blob instanceof Blob) || !record.id) continue;
+      const type = normalizeMime(record.type, record.blob);
+      const contentHash = typeof record.contentHash === 'string' && record.contentHash
+        ? record.contentHash : await fingerprintBlob(record.blob);
+      const key = dedupeKey(record.blob.size, type, contentHash);
+      let uniqueKey = record.dedupeKey;
+      if (!uniqueKey || occupiedKeys.has(uniqueKey)) uniqueKey = occupiedKeys.has(key) ? `${key}~${record.id}` : key;
+      if (occupiedKeys.has(uniqueKey)) uniqueKey = `${key}~${record.id}`;
+      occupiedKeys.add(uniqueKey);
+      if (record.contentHash !== contentHash || record.type !== type || record.size !== record.blob.size || record.dedupeKey !== uniqueKey) {
+        hashUpdates.push({ ...record, type, size: record.blob.size, contentHash, dedupeKey: uniqueKey });
+      }
+      const fingerprint = dedupeKey(record.blob.size, type, contentHash);
+      if (!byFingerprint.has(fingerprint)) byFingerprint.set(fingerprint, []);
+      byFingerprint.get(fingerprint).push({ id: record.id, blob: record.blob, record });
+    }
+    const references = new Array(normalized.length);
+    const createdRecords = [];
+    let reusedCount = 0;
+    for (let index = 0; index < normalized.length; index++) {
+      const item = normalized[index];
+      const key = dedupeKey(item.size, item.type, inputHashes[index]);
+      const candidates = byFingerprint.get(key) || [];
+      let match = null;
+      for (const candidate of candidates) {
+        if (await blobsEqual(item.blob, candidate.blob)) { match = candidate; break; }
+      }
+      if (match) {
+        references[index] = toReference(match.id);
+        reusedCount++;
+        // Touch reused records in the same write transaction as dedupe. This
+        // closes the small staging-to-lease race with a concurrent tab's GC: a
+        // record recently adopted by an import cannot be swept as stale.
+        const previousTouch = Number(match.record && match.record.lastReferencedAt) || 0;
+        if (!previousTouch || Date.now() - previousTouch > 60 * 1000) {
+          touchUpdates.set(match.id, { ...(match.record || {}), lastReferencedAt: Date.now() });
+        }
+        continue;
+      }
+      const id = makeId();
+      // If the fast fingerprint collides for different bytes, preserve both
+      // payloads under distinct unique keys; exact byte comparison always wins.
+      const uniqueKey = occupiedKeys.has(key) ? `${key}~${id}` : key;
+      occupiedKeys.add(uniqueKey);
+      const record = { id, ...item, contentHash: inputHashes[index], dedupeKey: uniqueKey, lastReferencedAt: Date.now() };
+      createdRecords.push(record);
+      candidates.push({ id: record.id, blob: record.blob, record });
+      byFingerprint.set(key, candidates);
+      references[index] = toReference(record.id);
+    }
+    try {
+      if (hashUpdates.length || touchUpdates.size || createdRecords.length) {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          const store = tx.objectStore(STORE_NAME);
+          const updates = new Map(hashUpdates.map(record => [record.id, record]));
+          touchUpdates.forEach((record, id) => updates.set(id, { ...(updates.get(id) || record), lastReferencedAt: record.lastReferencedAt }));
+          updates.forEach(record => store.put(record));
+          createdRecords.forEach(record => store.add(record));
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error || new Error('提交附件去重导入失败。'));
+          tx.onabort = () => reject(tx.error || new Error('附件去重导入事务已中止。'));
+        });
+      }
+    } catch (error) { handleQuotaError(error); }
+    return {
+      references,
+      createdReferences: createdRecords.map(record => toReference(record.id)),
+      reusedCount
+    };
+  }
+  function putManyDeduplicated(items) {
+    const run = async () => {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try { return await putManyDeduplicatedInternal(items); }
+        catch (error) {
+          // Another tab may have won the unique-key race after our read. Re-read
+          // its committed record and reuse it instead of creating a second copy.
+          if (!error || error.name !== 'ConstraintError' || attempt === 7) throw error;
+        }
+      }
+      throw new Error('附件去重并发冲突次数过多，请重新导入。');
+    };
+    const task = deduplicatedWriteQueue.then(run);
+    deduplicatedWriteQueue = task.catch(() => {});
+    return task;
   }
   async function put(blob, metadata = {}) {
-    const refs = await putMany([{ blob, ...metadata }]);
-    return refs[0];
+    const result = await putManyDeduplicated([{ blob, ...metadata }]);
+    return result.references[0];
   }
   async function get(reference) {
     const id = parseReference(reference);
@@ -123,25 +279,41 @@
     objectUrls.set(reference, url);
     return url;
   }
-  async function deleteMany(references) {
+  async function deleteManyIf(references, shouldDelete = () => true) {
     const ids = Array.from(new Set((references || []).map(parseReference).filter(Boolean)));
     if (!ids.length) return 0;
+    if (typeof shouldDelete !== 'function') throw new Error('附件删除条件无效。');
     const db = await openDb();
+    const deletedIds = [];
     await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      ids.forEach(id => store.delete(id));
+      ids.forEach(id => {
+        const request = store.get(id);
+        request.onsuccess = () => {
+          if (!request.result) return;
+          let allowed = false;
+          try { allowed = shouldDelete(toReference(id), request.result) === true; }
+          catch (error) { try { tx.abort(); } catch (_) {} reject(error); return; }
+          if (!allowed) return;
+          const deletion = store.delete(id);
+          deletion.onsuccess = () => deletedIds.push(id);
+        };
+      });
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error || new Error('删除本地附件失败。'));
       tx.onabort = () => reject(tx.error || new Error('删除本地附件事务已中止。'));
     });
-    ids.forEach(id => {
+    deletedIds.forEach(id => {
       const ref = toReference(id);
       const url = objectUrls.get(ref);
       if (url) URL.revokeObjectURL(url);
       objectUrls.delete(ref);
     });
-    return ids.length;
+    return deletedIds.length;
+  }
+  async function deleteMany(references) {
+    return deleteManyIf(references, () => true);
   }
   async function list() {
     const db = await openDb();
@@ -150,7 +322,8 @@
     return records.map(record => ({
       reference: toReference(record.id), name: record.name, type: record.type,
       size: Number(record.size) || (record.blob && record.blob.size) || 0,
-      createdAt: Number(record.createdAt) || 0
+      createdAt: Number(record.createdAt) || 0, lastReferencedAt: Number(record.lastReferencedAt) || 0,
+      contentHash: String(record.contentHash || '')
     }));
   }
   async function getMany(references) {
@@ -193,7 +366,7 @@
 
   const api = Object.freeze({
     DB_NAME, MAX_FILE_BYTES, REF_PREFIX, isReference: value => Boolean(parseReference(value)),
-    parseReference, put, putMany, get, getBlob, getObjectUrl, deleteMany, list, getMany, estimate, requestPersistence
+    parseReference, put, putMany, putManyDeduplicated, get, getBlob, getObjectUrl, deleteMany, deleteManyIf, list, getMany, estimate, requestPersistence
   });
   root.EmbeddedMediaStore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

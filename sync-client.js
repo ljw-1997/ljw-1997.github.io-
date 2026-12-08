@@ -19,6 +19,7 @@
   // Keep a per-user mapping while the local workspace is still being edited.
   // A later push can reuse the uploaded object instead of creating duplicates.
   const uploadedLocalMediaReferences = new Map();
+  const storageRemovalInFlight = new Set();
   const CONFIG_KEY = 'embedded-learning-hub-supabase-config-v1';
   const META_KEY = 'embedded-learning-hub-sync-meta-v1';
   const SDK = window.supabase;
@@ -147,18 +148,47 @@
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
     return 'f' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 18);
   }
-    async function uploadBlobToStorage(blob, mime, filename) {
+    async function uploadBlobToStorage(blob, mime, filename, stableMediaId = '') {
     assertStorageFileSize(blob);
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API，请检查 SDK 是否加载成功。');
     const safeMime = String(mime || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
-    const path = String(user.id).toLowerCase() + '/' + makeMediaId() + '.' + extensionForMime(safeMime, filename);
+    // Local IndexedDB media IDs are immutable UUIDs. Reuse that UUID as the
+    // Storage object name so a successful upload whose response was lost (tab
+    // closed/network interruption) is retried against the same path, not a new
+    // random object that doubles storage usage. The path protocol remains
+    // <user UUID>/<media UUID>.<extension>.
+    const stableId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(stableMediaId || ''))
+      ? String(stableMediaId).toLowerCase() : '';
+    const path = String(user.id).toLowerCase() + '/' + (stableId || makeMediaId()) + '.' + extensionForMime(safeMime, filename);
     const { data, error } = await client.storage.from(STORAGE_BUCKET).upload(path, blob, {
       cacheControl: '3600',
       contentType: safeMime,
       upsert: false
     });
-    if (error) throw error;
+    if (error) {
+      if (stableId) {
+        // A prior attempt may have committed the object even though the browser
+        // never received the upload response. Reuse only an exact object name
+        // with a compatible recorded size; otherwise preserve the original error.
+        try {
+          const separator = path.lastIndexOf('/');
+          const folder = path.slice(0, separator);
+          const filenamePart = path.slice(separator + 1);
+          const { data: listed, error: listError } = await client.storage.from(STORAGE_BUCKET).list(folder, {
+            limit: 100, offset: 0, search: filenamePart
+          });
+          const existing = !listError && Array.isArray(listed)
+            ? listed.find(entry => entry && entry.name === filenamePart && entry.id !== null)
+            : null;
+          const existingSize = existing && existing.metadata ? Number(existing.metadata.size) : NaN;
+          if (existing && (!Number.isFinite(existingSize) || existingSize === blob.size)) {
+            return 'supabase-storage://' + STORAGE_BUCKET + '/' + path;
+          }
+        } catch (_) {}
+      }
+      throw error;
+    }
     return 'supabase-storage://' + STORAGE_BUCKET + '/' + (data && data.path ? data.path : path);
   }
   async function uploadMediaFile(file, contentType, options = {}) {
@@ -348,18 +378,52 @@
   async function removeOwnedStoragePaths(paths) {
     const prefix = String(user && user.id || '').toLowerCase() + '/';
     const unique = Array.from(new Set((paths || []).filter(path => typeof path === 'string' && path.startsWith(prefix) && !path.includes('..'))));
-    let removed = 0;
-    for (let index = 0; index < unique.length; index += 1000) {
-      const batch = unique.slice(index, index + 1000);
-      if (!batch.length) continue;
-      const { data, error } = await client.storage.from(STORAGE_BUCKET).remove(batch);
-      if (error) throw error;
-      removed += Array.isArray(data) ? data.length : batch.length;
-      batch.forEach(path => {
-        for (const key of mediaUrlCache.keys()) if (key.startsWith(path + ':')) mediaUrlCache.delete(key);
-      });
+    // Coalesce overlapping cleanup requests in this tab. The initial inventory
+    // prevents counting objects that were already absent before this request.
+    const claimed = unique.filter(path => !storageRemovalInFlight.has(path));
+    if (!claimed.length) return { deletedObjects: 0, deletedPaths: [] };
+    claimed.forEach(path => storageRemovalInFlight.add(path));
+    try {
+      const beforeObjects = await listStorageObjectsRecursive(String(user.id).toLowerCase());
+      const beforePaths = new Set(beforeObjects.map(object => object.path));
+      const existing = claimed.filter(path => beforePaths.has(path));
+      let deletedObjects = 0;
+      const deletedPaths = [];
+      for (let index = 0; index < existing.length; index += 1000) {
+        const batch = existing.slice(index, index + 1000);
+        if (!batch.length) continue;
+        const { data, error } = await client.storage.from(STORAGE_BUCKET).remove(batch);
+        if (error) throw error;
+        let confirmed;
+        if (Array.isArray(data)) {
+          // Supabase returns the FileObject[] actually removed. Count only names
+          // matching this request and its preflight inventory; this also avoids
+          // a second inventory race with another device deleting the same path.
+          const returned = new Set();
+          data.forEach(item => {
+            const name = String(item && (item.name || item.path || item.fullPath) || '').replace(/^\/+/, '');
+            if (!name) return;
+            const match = batch.find(path => path === name || path.endsWith('/' + name));
+            if (match && beforePaths.has(match)) returned.add(match);
+          });
+          confirmed = batch.filter(path => returned.has(path));
+        } else {
+          // Defensive fallback for non-standard SDK responses: compare the
+          // inventory before and after, never assuming the whole batch worked.
+          const remaining = await listStorageObjectsRecursive(String(user.id).toLowerCase());
+          const remainingPaths = new Set(remaining.map(object => object.path));
+          confirmed = batch.filter(path => beforePaths.has(path) && !remainingPaths.has(path));
+        }
+        deletedObjects += confirmed.length;
+        deletedPaths.push(...confirmed);
+        confirmed.forEach(path => {
+          for (const key of mediaUrlCache.keys()) if (key.startsWith(path + ':')) mediaUrlCache.delete(key);
+        });
+      }
+      return { deletedObjects, deletedPaths };
+    } finally {
+      claimed.forEach(path => storageRemovalInFlight.delete(path));
     }
-    return removed;
   }
   async function scanStorageCleanup() {
     const { referencedPaths } = await getStorageCleanupContext();
@@ -390,9 +454,9 @@
       const { referencedPaths } = await getStorageCleanupContext();
       const safeBatch = batch.filter(path => !referencedPaths.has(path));
       if (!safeBatch.length) continue;
-      const removed = await removeOwnedStoragePaths(safeBatch);
-      deletedObjects += removed;
-      deletedBytes += safeBatch.reduce((sum, path) => sum + (details.get(path) || 0), 0);
+      const removal = await removeOwnedStoragePaths(safeBatch);
+      deletedObjects += removal.deletedObjects;
+      deletedBytes += removal.deletedPaths.reduce((sum, path) => sum + (details.get(path) || 0), 0);
     }
     const remaining = await scanStorageCleanup();
     return { ...remaining, deletedObjects, deletedBytes };
@@ -403,8 +467,8 @@
     if (!candidates.length) return { deletedObjects: 0 };
     const { referencedPaths } = await getStorageCleanupContext();
     const safePaths = candidates.filter(path => !referencedPaths.has(path));
-    const deletedObjects = await removeOwnedStoragePaths(safePaths);
-    return { deletedObjects, skippedReferenced: candidates.length - safePaths.length };
+    const removal = await removeOwnedStoragePaths(safePaths);
+    return { deletedObjects: removal.deletedObjects, skippedReferenced: candidates.length - safePaths.length };
   }
 
   function containsInlineMedia(value) {
@@ -457,7 +521,9 @@
           if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(mime)) mime = 'application/zip';
           filename = 'legacy.' + extensionForMime(mime);
         }
-        reference = await uploadBlobToStorage(blob, mime, filename);
+        const stableMediaId = /^indexeddb-media:\/\//i.test(source) && window.EmbeddedMediaStore && typeof window.EmbeddedMediaStore.parseReference === 'function'
+          ? window.EmbeddedMediaStore.parseReference(source) : '';
+        reference = await uploadBlobToStorage(blob, mime, filename, stableMediaId);
         cache.set(source, reference);
         if (localCacheKey) {
           uploadedLocalMediaReferences.set(localCacheKey, reference);

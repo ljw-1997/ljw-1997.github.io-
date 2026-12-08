@@ -141,5 +141,5 @@ test('pending delete undo state is cleared only after the localStorage write suc
   };
   vm.runInNewContext(`${saveSource}; globalThis.result = save();`,context);
   assert.equal(context.result,true);
-  assert.deepEqual(events,['write','clear-undo','notify-sync']);
+  assert.deepEqual(events,['write','notify-sync','clear-undo']);
 });

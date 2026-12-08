@@ -139,15 +139,15 @@ test('public site branding and navigation use the Zhixing work-study-life concep
 });
 
 
-test('V21.2.1 versions all local runtime assets to prevent mixed cached application scripts', () => {
+test('V21.2.2 versions all local runtime assets to prevent mixed cached application scripts', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(html, /workspace-schema\.js\?v=21\.2\.1/);
-  assert.match(html, /media-store\.js\?v=21\.2\.1/);
-  assert.match(html, /backup-archive\.js\?v=21\.2\.1/);
-  assert.match(html, /app\.js\?v=21\.2\.1/);
-  assert.match(html, /sync-client\.js\?v=21\.2\.1/);
-  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.1'/);
-  assert.match(app, /发布说明 · V21\.2\.1/);
+  assert.match(html, /workspace-schema\.js\?v=21\.2\.2/);
+  assert.match(html, /media-store\.js\?v=21\.2\.2/);
+  assert.match(html, /backup-archive\.js\?v=21\.2\.2/);
+  assert.match(html, /app\.js\?v=21\.2\.2/);
+  assert.match(html, /sync-client\.js\?v=21\.2\.2/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.2'/);
+  assert.match(app, /发布说明 · V21\.2\.2/);
 });
 
 
@@ -168,7 +168,7 @@ test('explicitly adopting the remote version warns about and discards an open dr
   assert.match(app, /hasActiveDraft:\(\)=>hasActiveWorkspaceDraft\(\)/);
   assert.match(app, /function hasActiveWorkspaceDraft\(\)/);
   assert.match(app, /options\.discardDraft!==true/);
-  assert.match(app, /renderApp\(\);requestAnimationFrame\(\(\)=>window\.scrollTo/);
+  assert.match(app, /renderApp\(\);\s*requestAnimationFrame\(\(\)=>window\.scrollTo/);
 });
 
 test('applyRemote converts an open unsaved draft into a conflict without mutating it', () => {

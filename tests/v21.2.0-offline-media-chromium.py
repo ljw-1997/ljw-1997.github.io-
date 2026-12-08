@@ -52,49 +52,47 @@ def boot_page(browser, state=None, undo_payload=None):
       // adapter; Blob, object URL, DOM, editor and persistence-call paths run in Chromium.
       const database = new Map();
       Object.defineProperty(window, '__mediaDatabase', { value: database });
+      const indexes = new Map();
+      let store = null;
+      const makeStore = () => ({
+        indexNames: { contains: name => indexes.has(name) },
+        createIndex: (name, keyPath, options = {}) => indexes.set(name, { keyPath, unique: !!options.unique }),
+        add: record => { database.set(record.id, record); },
+        put: record => { database.set(record.id, record); },
+        delete: id => request(txCurrent, () => database.delete(id)),
+        get: id => request(txCurrent, () => database.get(id)),
+        getAll: () => request(txCurrent, () => Array.from(database.values()))
+      });
+      let txCurrent = null;
+      const request = (tx, action) => {
+        tx.pending++;
+        const req = {};
+        setTimeout(() => {
+          req.result = action(); req.onsuccess?.(); tx.pending--;
+          if (!tx.pending) setTimeout(() => tx.oncomplete?.(), 0);
+        }, 0);
+        return req;
+      };
       Object.defineProperty(window, 'indexedDB', { configurable: true, value: {
         open: () => {
-          const request = {};
+          const openRequest = {};
           setTimeout(() => {
-            request.result = {
-              objectStoreNames: { contains: name => name === 'media' },
+            const db = {
+              objectStoreNames: { contains: name => name === 'media' && !!store },
+              createObjectStore: () => (store = makeStore()),
               transaction: () => {
-                let pending = 0;
-                let completionScheduled = false;
-                let tx;
-                const scheduleComplete = () => {
-                  if (pending || completionScheduled) return;
-                  completionScheduled = true;
-                  setTimeout(() => {
-                    completionScheduled = false;
-                    if (!pending) tx.oncomplete?.();
-                  }, 0);
-                };
-                const store = {
-                  put: record => { database.set(record.id, record); scheduleComplete(); },
-                  delete: id => { database.delete(id); scheduleComplete(); },
-                  get: id => {
-                    pending++;
-                    const req = {};
-                    setTimeout(() => { req.result = database.get(id); req.onsuccess?.(); pending--; scheduleComplete(); }, 0);
-                    return req;
-                  },
-                  getAll: () => {
-                    pending++;
-                    const req = {};
-                    setTimeout(() => { req.result = Array.from(database.values()); req.onsuccess?.(); pending--; scheduleComplete(); }, 0);
-                    return req;
-                  }
-                };
-                tx = { error: null, objectStore: () => store };
-                setTimeout(scheduleComplete, 0);
+                const tx = { pending: 0, error: null, objectStore: () => { txCurrent = tx; return store; } };
+                setTimeout(() => { if (!tx.pending) tx.oncomplete?.(); }, 0);
                 return tx;
               },
               close() {}
             };
-            request.onsuccess?.();
+            openRequest.result = db;
+            openRequest.transaction = { objectStore: () => store };
+            openRequest.onupgradeneeded?.();
+            openRequest.onsuccess?.();
           }, 0);
-          return request;
+          return openRequest;
         }
       }});
     }""", {'state': state or BASE_STATE, 'undoPayload': undo_payload})
