@@ -15,6 +15,7 @@ function section(source, start, end) {
 
 test('legacy Data URL migration writes Blob first and only then commits the smaller workspace JSON', () => {
   const migration = section(app, 'async function migrateLegacyInlineMediaToIndexedDb()', 'async function exportWorkspacePackage()');
+  assert.match(migration, /legacyMediaMigrationPromise/);
   assert.match(migration, /store\.putMany\(items\)/);
   assert.match(migration, /JSON\.stringify\(state\)!==originalJson/);
   assert.ok(migration.indexOf('store.putMany(items)') < migration.indexOf('localStorage.setItem(STORAGE_KEY'));
@@ -60,8 +61,8 @@ test('local IndexedDB attachments are loaded from IndexedDB and the new runtime 
   assert.match(app, /store\.getObjectUrl\(reference\)/);
   assert.match(app, /data-media-ref/);
   assert.match(media, /indexeddb-media:\/\//);
-  assert.match(html, /media-store\.js\?v=21\.2\.0/);
-  assert.match(html, /backup-archive\.js\?v=21\.2\.0/);
+  assert.match(html, /media-store\.js\?v=21\.2\.1/);
+  assert.match(html, /backup-archive\.js\?v=21\.2\.1/);
 });
 
 test('the Storage upload conversion preserves active undo entries when applying the migrated local references', () => {
@@ -92,4 +93,46 @@ test('workspace attachment remapping traverses values once rather than serializi
   assert.match(remapper, /const visit=input=>/);
   assert.match(remapper, /input\.replace\(pattern/);
   assert.doesNotMatch(remapper, /JSON\.stringify\(value\)/);
+});
+
+
+test('ZIP restore aborts and rolls back staged media if the live workspace changes during the IndexedDB write', () => {
+  const importer = section(app, 'async function importBackupPackage(file)', 'async function importBackupFile(file)');
+  assert.match(importer, /const restoreBaseline=JSON\.stringify\(state\)/);
+  assert.ok(importer.indexOf('await window.EmbeddedMediaStore.putMany(items)') < importer.indexOf('JSON.stringify(state)!==restoreBaseline'));
+  assert.ok(importer.indexOf('JSON.stringify(state)!==restoreBaseline') < importer.indexOf('applyImportedWorkspace(normalized,newReferences)'));
+  assert.match(importer, /if\(newReferences\.length\)await window\.EmbeddedMediaStore\.deleteMany\(newReferences\)/);
+  assert.match(importer, /hasActiveWorkspaceDraft\(\).*取消导入/);
+});
+
+test('JSON import and export refuse to silently discard open editor drafts', () => {
+  const importer = section(app, 'async function importData(text)', 'async function importBackupPackage(file)');
+  const exporter = section(app, 'async function exportData()', 'function applyImportedWorkspace(');
+  assert.match(importer, /hasActiveWorkspaceDraft\(\)/);
+  assert.match(exporter, /hasActiveWorkspaceDraft\(\)/);
+});
+
+ test('ZIP import consumes Blob slices without creating another attachment-sized byte array', () => {
+  const importer = section(app, 'async function importBackupPackage(file)', 'async function importBackupFile(file)');
+  assert.match(importer, /await manifestBytes\.arrayBuffer\(\)/);
+  assert.match(importer, /if\(Number\(entry\.size\)!==bytes\.size\)/);
+  assert.match(importer, /items\.push\(\{blob:bytes/);
+  assert.doesNotMatch(importer, /new Blob\(\[bytes\]/);
+});
+
+
+test('JSON backup waits for legacy media migration and rejects any leftover embedded binary', () => {
+  const exporter = section(app, 'async function exportData()', 'function applyImportedWorkspace(');
+  assert.match(exporter, /await migrateLegacyInlineMediaToIndexedDb\(\)/);
+  assert.match(exporter, /reference\.startsWith\('data:'\)/);
+  const clickHandler = section(app, "if(a==='export-data')", "if(a==='reset-data')");
+  assert.match(clickHandler, /exportData\(\)\.catch/);
+});
+
+test('JSON restore rechecks the live workspace after asynchronous IndexedDB attachment validation', () => {
+  const importer = section(app, 'async function importData(text)', 'async function importBackupPackage(file)');
+  assert.match(importer, /const restoreBaseline=JSON\.stringify\(state\)/);
+  assert.ok(importer.indexOf('await window.EmbeddedMediaStore.getBlob(reference)') < importer.indexOf('JSON.stringify(state)!==restoreBaseline'));
+  assert.ok(importer.indexOf('JSON.stringify(state)!==restoreBaseline') < importer.indexOf('applyImportedWorkspace(normalized)'));
+  assert.match(importer, /if\(hasActiveWorkspaceDraft\(\)\)throw new Error\('检查 JSON 附件期间/);
 });

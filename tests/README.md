@@ -106,6 +106,14 @@ python3 tests/phase1-editor-race-chromium.py
 该阶段增加记账人/类别/事项之间的引用完整性校验，并通过 Chromium 实测当前编辑草稿存在时拒绝自动应用远端工作区；只有显式选择云端版本并确认后才重载编辑表单。附件测试确认 `supabase-storage://` 稳定对象引用在 Schema 验证和工作区归一化后仍保留。真实 Supabase 双设备验收仍需在部署项目中单独执行。
 
 
+## V21.2.1 备份一致性与 ZIP 结构回归
+
+```bash
+node --test tests/backup-archive.test.cjs tests/backup-concurrency.test.cjs tests/phase2-media-backup.test.cjs
+```
+
+验证导出过程中的并发工作区变更不会污染 ZIP 清单；ZIP 使用 Blob 分片和分块 CRC32；并检查伪造 EOCD、条目重叠、文件头不一致、CRC 错误及路径穿越等输入。
+
 ## V21.2.0 IndexedDB 附件与完整备份回归
 
 ```bash
