@@ -125,6 +125,16 @@ python3 tests/v21.2.0-offline-media-chromium.py
 覆盖旧 Data URL 迁移、320 KiB 离线附件 Blob 写入、IndexedDB API 适配器下的 Blob 读写、对象 URL 渲染、完整 ZIP 导出/导入、CRC32 与附件引用重映射，并回归删除撤销恢复。当前浏览器执行沙箱禁止导航到 localhost/file origin，因此该脚本用异步内存适配器模拟 IndexedDB API；真实浏览器 IndexedDB 持久化需在正常 localhost/HTTPS 部署环境验收。真实 Supabase Storage 下载/上传仍需配置对应项目账号执行端到端验收。
 
 
+## V21.2.3 附件语义识别与导出数量回归
+
+```bash
+node --test tests/*.test.cjs
+python3 tests/phase2-media-backup-chromium.py
+```
+
+验证完整备份只统计知识卡片正文中的实际图片节点和可下载附件节点；记录正文、资源 URL/说明、记账备注中的纯文本媒体地址不被打包，也不会形成虚假活引用阻止孤儿回收。重复节点引用同一对象只计一个附件对象。导出前校验清单唯一引用数与 ZIP 媒体文件数严格一致；旧版 Data URL 仅在合法的图片/文件节点中计入并继续迁移。浏览器回归额外覆盖旧版 ZIP 中误计条目的忽略、新版 ZIP 误计条目的拒绝，以及导入后 href/data-media-ref 双属性一致。
+
+
 ## V21.2.2 附件去重与生命周期回归
 
 ```bash

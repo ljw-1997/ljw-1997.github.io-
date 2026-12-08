@@ -12,7 +12,8 @@ function sourceSection(start, end) {
   return appSource.slice(from, to);
 }
 
-const collectorSource = sourceSection('function collectBackupMediaReferences(value,result=new Set()){', 'function replaceBackupMediaReferences(value,referenceMap){');
+const mediaHelpersSource = sourceSection('const STABLE_MEDIA_REFERENCE_PATTERN=', 'function collectLiveLocalMediaReferences()');
+const collectorSource = sourceSection('function collectBackupMediaReferences(value,result=new Set()){', 'function replaceRichContentMediaReferences(');
 const exporterSource = sourceSection('async function exportWorkspacePackage(){', 'async function exportData(){');
 
 test('complete ZIP export uses one immutable workspace snapshot while media downloads are pending', async () => {
@@ -23,6 +24,9 @@ test('complete ZIP export uses one immutable workspace snapshot while media down
   const downloadGate = new Promise(resolve => { releaseDownload = resolve; });
   const context = {
     state: { version: 5, notes: [{ id: 'n1', title: 'snapshot', content: `<img src="${oldReference}">` }] },
+    DOMParser: undefined,
+    isRichKnowledgeHtml: value => /<\/?(?:img|a|p|div)\b/i.test(String(value || '')),
+    sanitizeKnowledgeHtml: value => String(value || ''),
     workspaceRecovery: { active: false },
     window: {
       EmbeddedBackupArchive: archive,
@@ -58,7 +62,7 @@ test('complete ZIP export uses one immutable workspace snapshot while media down
     RegExp,
   };
   vm.createContext(context);
-  vm.runInContext(`${collectorSource}\n${exporterSource}`, context);
+  vm.runInContext(`${mediaHelpersSource}\n${collectorSource}\n${exporterSource}`, context);
 
   const exportPromise = vm.runInContext('exportWorkspacePackage()', context);
   while (!downloadStarted) await new Promise(resolve => setImmediate(resolve));

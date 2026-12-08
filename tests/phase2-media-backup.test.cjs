@@ -37,7 +37,7 @@ test('complete ZIP export packages all stable media references and refuses activ
 
 test('complete ZIP import validates a closed reference set and rewrites every old reference', () => {
   const importer = section(app, 'async function importBackupPackage(file)', 'async function importBackupFile(file)');
-  assert.match(importer, /workspaceRefs\.has\(reference\)/);
+  assert.match(importer, /if\(!workspaceRefs\.has\(entry\.reference\)\)/);
   assert.match(importer, /seen\.has\(reference\)/);
   assert.match(importer, /files\.size!==manifest\.media\.length\+1/);
   assert.match(importer, /EmbeddedBackupArchive\.safePath\(entry\.archivePath\)/);
@@ -64,8 +64,8 @@ test('local IndexedDB attachments are loaded from IndexedDB and the new runtime 
   assert.match(app, /store\.getObjectUrl\(reference\)/);
   assert.match(app, /data-media-ref/);
   assert.match(media, /indexeddb-media:\/\//);
-  assert.match(html, /media-store\.js\?v=21\.2\.2/);
-  assert.match(html, /backup-archive\.js\?v=21\.2\.2/);
+  assert.match(html, /media-store\.js\?v=21\.2\.3/);
+  assert.match(html, /backup-archive\.js\?v=21\.2\.3/);
 });
 
 test('the Storage upload conversion preserves active undo entries when applying the migrated local references', () => {
@@ -94,11 +94,13 @@ test('JSON and ZIP replacement reconcile all old local and cloud media only afte
   assert.match(zipImport, /createdReferences/);
 });
 
-test('workspace attachment remapping traverses values once rather than serializing once per reference', () => {
-  const remapper = section(app, 'function replaceBackupMediaReferences(value,referenceMap)', 'async function migrateLegacyInlineMediaToIndexedDb()');
-  assert.match(remapper, /const visit=input=>/);
-  assert.match(remapper, /input\.replace\(pattern/);
-  assert.doesNotMatch(remapper, /JSON\.stringify\(value\)/);
+test('workspace attachment remapping only visits supported rich-media elements in note content', () => {
+  const remapper = section(app, 'function replaceRichContentMediaReferences(content,referenceMap)', 'let legacyMediaMigrationPromise');
+  assert.match(remapper, /querySelectorAll\('img\[src\]'\)/);
+  assert.match(remapper, /querySelectorAll\('a\.rich-attachment\[download\]\[href\]'\)/);
+  assert.match(remapper, /output\.notes=output\.notes\.map/);
+  assert.doesNotMatch(remapper, /const visit=input=>/);
+  assert.match(remapper, /replaceRichContentMediaReferences\(String\(note\.content\|\|''\),referenceMap\)/);
 });
 
 
@@ -208,9 +210,9 @@ test('cloud Storage sweep counts bytes only for paths confirmed absent after del
 });
 
 test('application release and all asset cache versions are bumped for media lifecycle fix', () => {
-  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.2'/);
-  assert.match(html, /media-store\.js\?v=21\.2\.2/);
-  assert.match(html, /app\.js\?v=21\.2\.2/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.3'/);
+  assert.match(html, /media-store\.js\?v=21\.2\.3/);
+  assert.match(html, /app\.js\?v=21\.2\.3/);
 });
 
 
