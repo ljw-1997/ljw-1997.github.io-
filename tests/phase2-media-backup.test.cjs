@@ -39,9 +39,9 @@ test('complete ZIP import validates a closed reference set and rewrites every ol
   assert.match(importer, /seen\.has\(reference\)/);
   assert.match(importer, /files\.size!==manifest\.media\.length\+1/);
   assert.match(importer, /EmbeddedBackupArchive\.safePath\(entry\.archivePath\)/);
-  assert.match(importer, /EmbeddedMediaStore\.restoreMany\(items\)/);
+  assert.match(importer, /EmbeddedMediaStore\.putMany\(items\)/);
   assert.match(importer, /replaceBackupMediaReferences\(manifest\.state,referenceMap\)/);
-  assert.match(importer, /deleteMany\(restored\.createdReferences\)/);
+  assert.match(importer, /deleteMany\(newReferences\)/);
 });
 
 test('cloud sync converts IndexedDB references into owned Supabase Storage references before writing', () => {
@@ -60,12 +60,12 @@ test('local IndexedDB attachments are loaded from IndexedDB and the new runtime 
   assert.match(app, /store\.getObjectUrl\(reference\)/);
   assert.match(app, /data-media-ref/);
   assert.match(media, /indexeddb-media:\/\//);
-  assert.match(html, /media-store\.js\?v=21\.2\.1/);
-  assert.match(html, /backup-archive\.js\?v=21\.2\.1/);
+  assert.match(html, /media-store\.js\?v=21\.2\.0/);
+  assert.match(html, /backup-archive\.js\?v=21\.2\.0/);
 });
 
 test('the Storage upload conversion preserves active undo entries when applying the migrated local references', () => {
-  assert.match(app, /if\(options\.preserveUndo!==true\)clearPendingDeleteUndo\(true,\{cleanup:false\}\)/);
+  assert.match(app, /if\(options\.preserveUndo!==true\)clearPendingDeleteUndo\(\)/);
 });
 
 
@@ -77,46 +77,14 @@ test('cloud media conversion reclaims old local Blobs only after applying cloud 
   assert.match(app, /session\?\.uploadedRefs\?\.forEach\(reference=>live\.add\(reference\)\)/);
 });
 
-test('JSON and ZIP replacement reconcile all local orphans only after a successful workspace commit', () => {
+test('JSON and ZIP replacement reclaim previous local media only after a successful workspace commit', () => {
   const jsonImport = section(app, 'async function importData(text)', 'async function importBackupPackage(file)');
+  assert.match(jsonImport, /previousLocalRefs/);
   assert.match(jsonImport, /applyImportedWorkspace\(normalized\)/);
-  assert.match(jsonImport, /cleanupOrphanedLocalMedia\(\)/);
+  assert.match(jsonImport, /cleanupRemovedLocalMedia\(previousLocalRefs\)/);
   const zipImport = section(app, 'async function importBackupPackage(file)', 'async function importBackupFile(file)');
-  assert.match(zipImport, /restoreMany\(items\)/);
-  assert.ok(zipImport.indexOf('applyImportedWorkspace(normalized)') < zipImport.indexOf('cleanupOrphanedLocalMedia()'));
-  assert.match(zipImport, /restored\.createdReferences/);
-});
-
-test('backup restore reuses an existing stable local ID or a prior archive source reference', () => {
-  assert.match(media, /async function restoreManyLocked\(items\)/);
-  assert.match(media, /function restoreMany\(items\)/);
-  assert.match(media, /const sourceId\s*=\s*parseReference\(item\.sourceReference\)/);
-  assert.match(media, /bySource\.get\(item\.sourceReference\)/);
-  assert.match(media, /blobsEqual\(candidate\.blob,\s*item\.blob\)/);
-  assert.match(media, /sourceReference/);
-  assert.match(media, /restoreQueue\.then\(run, run\)/);
-  assert.match(media, /locks\.request/);
-});
-
-test('undo entries are detached before cleanup so they do not protect themselves as live references', () => {
-  const clearUndo = section(app, 'function clearPendingDeleteUndo(clearVisible=true,options={})', 'function hasActiveWorkspaceDraft()');
-  assert.ok(clearUndo.indexOf('pendingDeleteUndos=[]') < clearUndo.indexOf('cancelledEntries.forEach(cleanupExpiredStorageMedia)'));
-  assert.match(app, /clearPendingDeleteUndo\(true,\{cleanup:false\}\)/);
-});
-
-test('local media cleanup sweeps unreferenced IndexedDB records and preserves workspace, undo and editor references', () => {
-  const cleanup = section(app, 'async function cleanupOrphanedLocalMedia()', 'function removeItem(type,id)');
-  assert.match(cleanup, /store\.list\(\)/);
-  assert.match(cleanup, /pendingDeleteUndos\.forEach/);
-  assert.match(cleanup, /data-rich-editor/);
-  assert.match(cleanup, /store\.deleteMany\(orphans\)/);
-});
-
-test('IndexedDB deletion reports only records that actually existed', () => {
-  const deletion = section(media, 'async function deleteMany(references)', 'async function list()');
-  assert.match(deletion, /store\.get\(id\)/);
-  assert.match(deletion, /if\s*\(!request\.result\)\s*return/);
-  assert.match(deletion, /return deletedIds\.length/);
+  assert.match(zipImport, /previousLocalRefs/);
+  assert.ok(zipImport.indexOf('applyImportedWorkspace(normalized,newReferences)') < zipImport.indexOf('cleanupRemovedLocalMedia(previousLocalRefs)'));
 });
 
 test('workspace attachment remapping traverses values once rather than serializing once per reference', () => {
@@ -124,10 +92,4 @@ test('workspace attachment remapping traverses values once rather than serializi
   assert.match(remapper, /const visit=input=>/);
   assert.match(remapper, /input\.replace\(pattern/);
   assert.doesNotMatch(remapper, /JSON\.stringify\(value\)/);
-});
-
-test('cloud workspace replacement reconciles local media after the replacement is committed', () => {
-  const apply = section(app, 'applyRemoteState:', 'onSyncStatusChanged:');
-  assert.match(apply, /clearPendingDeleteUndo\(true,\{cleanup:false\}\)/);
-  assert.ok(apply.indexOf('state=normalized') < apply.indexOf('cleanupOrphanedLocalMedia()'));
 });

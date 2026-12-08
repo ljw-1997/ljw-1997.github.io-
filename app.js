@@ -1,5 +1,5 @@
 'use strict';
-if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.2.1';
+if(typeof window!=='undefined')window.ZHIXING_APP_VERSION='21.2.0';
 const STORAGE_KEY = 'embedded-lab-workspace-v1';
 const UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v2';
 const LEGACY_UNDO_STORAGE_KEY = 'embedded-lab-delete-undo-v1';
@@ -176,17 +176,14 @@ let pendingDeleteUndos=[];
 let undoExpiryTimers=new Map();
 let undoProgressTimer=null;
 let preserveUndoOnNextSave=false;
-function clearPendingDeleteUndo(clearVisible=true,options={}){
- // Remove cancelled undo patches before starting media GC. The old order ran
- // cleanup while those same patches were still considered live references,
- // which permanently stranded their Blobs as IndexedDB orphans.
+function clearPendingDeleteUndo(clearVisible=true){
  const cancelledEntries=pendingDeleteUndos.slice();
+ cancelledEntries.forEach(cleanupExpiredStorageMedia);
  pendingDeleteUndos=[];
  undoExpiryTimers.forEach(timer=>clearTimeout(timer));undoExpiryTimers.clear();
  if(undoProgressTimer){clearInterval(undoProgressTimer);undoProgressTimer=null;}
  try{sessionStorage.removeItem(UNDO_STORAGE_KEY);sessionStorage.removeItem(LEGACY_UNDO_STORAGE_KEY);}catch(_){}
  if(clearVisible){const root=document.getElementById('toast-root');root?.querySelectorAll('.toast-undo').forEach(node=>node.remove());}
- if(options.cleanup!==false)cancelledEntries.forEach(cleanupExpiredStorageMedia);
 }
 function hasActiveWorkspaceDraft(){
  if(document.querySelector('#modal-root form[data-form]'))return true;
@@ -198,7 +195,7 @@ function notifyEmbeddedSyncLocalSave(){
  try{if(window.EmbeddedSync&&typeof window.EmbeddedSync.onLocalSave==='function')window.EmbeddedSync.onLocalSave(state);}
  catch(error){console.warn('[ZhixingWorkspace] Local data was saved, but the sync notification failed.',error);}
 }
-function save(options={}){
+function save(){
  if(workspaceRecovery.active){showToast('本地数据处于恢复保护模式，已阻止保存，避免覆盖原始数据。请先导入有效备份或明确重置。');return false;}
  let serialized;
  try{serialized=JSON.stringify(state);}
@@ -213,11 +210,7 @@ function save(options={}){
   return false;
  }
  // A failed write must not discard pending delete-undo data or media.
- // Workspace replacement is a stronger boundary than a one-shot delete flag:
- // old undo patches can never be applied safely to the imported workspace.
- if(options.replaceWorkspace===true){preserveUndoOnNextSave=false;clearPendingDeleteUndo(true,{cleanup:false});}
- else if(preserveUndoOnNextSave)preserveUndoOnNextSave=false;
- else clearPendingDeleteUndo();
+ if(preserveUndoOnNextSave)preserveUndoOnNextSave=false;else clearPendingDeleteUndo();
  notifyEmbeddedSyncLocalSave();
  return true;
 }
@@ -1233,7 +1226,7 @@ function renderSettings(){
  return `${pageHead('设置与数据','管理个人偏好、跨设备云同步与工作区数据。')}<div class="settings-grid"><section class="setting-card"><h3>个人偏好</h3><p>自定义显示称呼，让工作、学习与生活空间更贴合你的使用习惯。</p><form id="settings-form" data-form="settings"><div class="field"><label for="profile-name">显示称呼</label><input id="profile-name" name="profileName" maxlength="30" value="${esc(state.profileName||'朋友')}" placeholder="例如：小林" /></div><button class="btn primary" type="submit">保存偏好</button></form><div class="setting-row"><div><strong>当前本机数据</strong><span>日常记录、记账、知识卡片与资源收藏</span></div><span class="pill">${state.records.length+state.notes.length+state.resources.length+state.ledgerTransactions.length} 项</span></div><div class="setting-row"><div><strong>领域记录</strong><span>工作、学习与生活统一记录</span></div><span class="pill">3 个领域</span></div></section>
  <section class="setting-card"><h3>数据备份与迁移</h3><p>完整 ZIP 备份包含工作区数据及知识卡片附件二进制；JSON 仅包含文本数据与附件引用。</p><div class="setting-actions"><button class="btn primary" data-action="export-package">${icon('download',15)} 导出完整备份 ZIP</button><button class="btn" data-action="export-data">导出 JSON（不含附件）</button><label class="btn" for="import-file" style="cursor:pointer">${icon('upload',15)} 导入 ZIP / JSON</label><input id="import-file" type="file" accept="application/zip,.zip,application/json,.json" style="display:none" /></div><div class="notice"><strong>完整备份：</strong>会收集本机 IndexedDB 附件，以及当前账号可访问的 Supabase Storage 附件。若云端附件无法访问，完整备份会停止并提示，不会生成不完整的 ZIP。导入会替换当前本机工作区。</div><div class="setting-row" style="margin-top:12px"><div><strong>恢复初始数据</strong><span>清除此浏览器的记录、知识卡片与资源收藏</span></div><button class="btn danger small" data-action="reset-data">重置</button></div></section></div>
  <section class="setting-card cloud-sync-card"><div class="cloud-sync-head"><div><div class="cloud-sync-eyebrow">CLOUD WORKSPACE</div><h3>跨设备云同步</h3><p>在电脑、手机和平板登录同一账号，自动同步日常记录、记账数据、知识卡片、资源收藏和个人偏好。</p></div><span class="pill ${stateTone}">${esc(labels[ss.mode]||'同步状态')}</span></div><div class="sync-status-panel"><span class="sync-status-dot ${ss.mode==='linked'?'is-online':ss.mode==='conflict'?'is-conflict':''}"></span><div><strong>${esc(ss.message||'等待同步状态')}</strong>${ss.updatedAt?`<small>云端最近更新：${esc(new Date(ss.updatedAt).toLocaleString('zh-CN'))} · 版本 ${Number(ss.revision)||1}</small>`:''}${ss.error?`<small class="sync-error-text">${esc(ss.error)}</small>`:''}</div></div>${cloudActions}<details class="settings-advanced"><summary><span>容量监控与附件维护</span><small>项目用量 · 孤儿文件清理</small></summary><div class="settings-advanced-body">${renderUsageMonitor(ss)}${renderStorageCleanupPanel(ss)}</div></details><details class="sync-config-details" ${ss.configured?'':'open'}><summary>Supabase 连接配置</summary><form data-form="cloud-config" class="sync-config-form"><div class="field"><label for="sync-project-url">Project URL</label><input id="sync-project-url" name="url" type="url" required value="${esc(cfg.url||'')}" placeholder="https://your-project.supabase.co" autocomplete="url" /></div><div class="field"><label for="sync-publishable-key">Publishable key / anon key</label><input id="sync-publishable-key" name="publishableKey" type="text" required value="${esc(cfg.publishableKey||'')}" placeholder="sb_publishable_… 或旧版 eyJ… anon key" autocomplete="off" /></div><p class="sync-help">只能使用公开的 publishable/anon key。不要填写 secret 或 service_role 密钥。</p><div class="sync-auth-actions"><button class="btn primary" type="submit">${icon('check',14)} 保存并连接</button><button class="btn" type="button" data-action="sync-reconnect">重新初始化连接</button></div></form></details></section>
- <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.2.1</strong><small>当前版本：完整备份导入幂等性与附件回收修复</small></span></summary><div class="release-notes-body"><p>V21.2.1 修复完整 ZIP 备份重复导入产生重复附件、工作区替换后遗留孤儿对象，以及删除附件释放数量不准确的问题；相同来源附件会按稳定引用与内容校验复用，导入完成后统一核对本地附件引用。</p><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
+ <details class="setting-card release-notes-details" style="margin-top:14px"><summary><span><strong>发布说明 · V21.2.0</strong><small>当前版本：IndexedDB 本地附件与完整 ZIP 备份</small></span></summary><div class="release-notes-body"><p>知行台是无构建步骤的 HTML/CSS/JavaScript 页面，云同步采用 Supabase 认证、数据库和安全策略。</p><div class="task-list"><div class="task-row"><div class="step-index">01</div><div class="task-copy"><strong>上传网站文件</strong><div class="sub">上传 index.html、styles.css、workspace-schema.js、media-store.js、backup-archive.js、app.js、sync-client.js、sync-config.js 和 .nojekyll；新 Supabase 项目需运行 supabase/sql/workspace-schema.sql 和 supabase/sql/storage-media.sql，并将 Storage Global file size limit 设为 50 MB。</div></div></div><div class="task-row"><div class="step-index">02</div><div class="task-copy"><strong>配置 Supabase 认证</strong><div class="sub">允许 GitHub Pages 的实际站点地址，按需配置邮箱验证与回调地址。</div></div></div><div class="task-row"><div class="step-index">03</div><div class="task-copy"><strong>首次迁移并测试多设备</strong><div class="sub">首次登录明确迁移本机数据；其他设备可恢复云端工作区。</div></div></div></div><p style="margin-top:12px"><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--green);font-weight:700">查看 GitHub Pages 官方指南 ${icon('external',12)}</a></p></div></details>`;
 }
 function renderSearch(){
  const q=ui.query.trim().toLowerCase();const found=[];
@@ -1608,20 +1601,6 @@ function cleanupRemovedLocalMedia(references){
  const safe=local.filter(reference=>!live.has(reference));
  return safe.length?store.deleteMany(safe):Promise.resolve(0);
 }
-async function cleanupOrphanedLocalMedia(){
- const store=window.EmbeddedMediaStore;if(!store||typeof store.list!=='function'||typeof store.deleteMany!=='function')return {deletedObjects:0,orphanObjects:0};
- const live=collectBackupMediaReferences(state);
- pendingDeleteUndos.forEach(entry=>collectBackupMediaReferences(entry.patch,live));
- document.querySelectorAll('[data-rich-editor]').forEach(editor=>{
-  collectBackupMediaReferences(editor.innerHTML,live);
-  const session=editor.closest('.rich-editor-shell')?._richMediaSession;
-  session?.uploadedRefs?.forEach(reference=>live.add(reference));
- });
- const entries=await store.list();
- const orphans=entries.map(entry=>entry.reference).filter(reference=>store.isReference(reference)&&!live.has(reference));
- const deletedObjects=orphans.length?await store.deleteMany(orphans):0;
- return {deletedObjects,orphanObjects:orphans.length};
-}
 function removeItem(type,id){
  const key={record:'records',resource:'resources',note:'notes'}[type];if(!key)return;
  const target=(state[key]||[]).find(item=>item.id===id);if(!target)return;
@@ -1734,22 +1713,21 @@ async function exportWorkspacePackage(){
  showToast(`完整备份已生成，包含 ${mediaManifest.length} 个附件，共 ${(totalBytes/1024/1024).toFixed(1)} MiB。`);
 }
 function exportData(){if(workspaceRecovery.active){showToast('当前数据尚未恢复；请使用恢复页面中的“下载原始本地数据”。');return;}const payload={app:'zhixing-workspace',version:5,exportedAt:new Date().toISOString(),state:state};downloadText(JSON.stringify(payload,null,2),`zhixing-workspace-backup-${todayStr()}.json`,'application/json;charset=utf-8');showToast('JSON 备份已生成；该格式不包含附件二进制，请用完整 ZIP 保存全部附件。');}
-function applyImportedWorkspace(normalized){
+function applyImportedWorkspace(normalized,addedMediaReferences=[]){
  const wasRecovery=workspaceRecovery.active;
  if(wasRecovery){
   try{localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));}
   catch(storageError){throw new Error('备份已通过结构校验，但浏览器无法写入本地存储；原始数据仍保留。'+String(storageError&&storageError.message||storageError));}
-  state=normalized;workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};preserveUndoOnNextSave=false;clearPendingDeleteUndo(true,{cleanup:false});notifyEmbeddedSyncLocalSave();
+  state=normalized;workspaceRecovery={active:false,raw:null,reason:'',originalExported:false};clearPendingDeleteUndo();notifyEmbeddedSyncLocalSave();
  }else{
   const previousState=state;state=normalized;
-  if(!save({replaceWorkspace:true})){state=previousState;throw new Error('浏览器无法保存导入后的工作区；原数据仍保留。');}
+  if(!save()){state=previousState;throw new Error('浏览器无法保存导入后的工作区；原数据仍保留。');}
  }
  ui={...ui,page:'dashboard',modal:null};
  try{renderApp();showToast('数据导入成功');}
  catch(error){console.error('[ZhixingWorkspace] Imported data was saved, but the view could not be refreshed.',error);showToast('数据已成功写入；界面刷新未完成，请刷新页面查看。');}
 }
 async function importData(text){
- if(hasActiveWorkspaceDraft())throw new Error('当前存在尚未保存的编辑草稿。请先保存或取消编辑，再导入 JSON 备份。');
  if(typeof text!=='string')throw new Error('备份文件格式不正确。');
  const parsed=JSON.parse(text);
  const incoming=window.EmbeddedWorkspaceSchema&&typeof window.EmbeddedWorkspaceSchema.unwrapBackup==='function'
@@ -1762,13 +1740,13 @@ async function importData(text){
  if(refs.length&&!window.EmbeddedMediaStore)throw new Error('当前浏览器不支持 IndexedDB 附件库，请使用支持 IndexedDB 的现代浏览器导入。');
  for(const reference of refs){try{await window.EmbeddedMediaStore.getBlob(reference);}catch(_){throw new Error('此 JSON 引用了当前设备不存在的 IndexedDB 附件；请使用包含附件二进制的完整 ZIP 备份。');}}
  if(!confirm('导入备份会覆盖当前浏览器中的工作区数据。JSON 不包含附件二进制，云端附件仍需原 Supabase 账号访问。是否继续？'))return;
+ const previousLocalRefs=Array.from(collectBackupMediaReferences(state)).filter(reference=>window.EmbeddedMediaStore?.isReference(reference));
  applyImportedWorkspace(normalized);
- await cleanupOrphanedLocalMedia().catch(error=>console.warn('[ZhixingWorkspace] Local media reconciliation after JSON import was deferred.',error));
+ await cleanupRemovedLocalMedia(previousLocalRefs).catch(error=>console.warn('[ZhixingWorkspace] Old local media cleanup after JSON import was deferred.',error));
  if(collectBackupMediaReferences(state).size)migrateLegacyInlineMediaToIndexedDb().catch(error=>console.warn('[ZhixingWorkspace] Legacy attachment conversion after JSON import was deferred.',error));
 }
 async function importBackupPackage(file){
  if(workspaceRecovery.active&&typeof workspaceRecovery.raw==='string'&&!workspaceRecovery.originalExported)throw new Error('请先下载原始本地数据，再导入备份。');
- if(hasActiveWorkspaceDraft())throw new Error('当前存在尚未保存的编辑草稿。请先保存或取消编辑，再导入完整备份。');
  if(!window.EmbeddedBackupArchive||!window.EmbeddedMediaStore)throw new Error('完整备份组件未加载，请刷新页面后重试。');
  const files=await window.EmbeddedBackupArchive.readZip(file);
  const manifestBytes=files.get('manifest.json');if(!manifestBytes)throw new Error('完整备份缺少 manifest.json。');
@@ -1776,7 +1754,7 @@ async function importBackupPackage(file){
  if(!manifest||manifest.app!=='zhixing-workspace'||manifest.format!=='zhixing-workspace-full-backup'||manifest.formatVersion!==1||!isPlainObject(manifest.state)||!Array.isArray(manifest.media))throw new Error('不支持的知行台完整备份格式。');
  if(manifest.media.length>9999)throw new Error('备份附件数量超过安全上限。');
  if(files.size!==manifest.media.length+1)throw new Error('备份包包含清单之外的额外文件，已拒绝导入。');
- const seen=new Set();const archivePaths=new Set(['manifest.json']);const items=[];let total=0;
+ const seen=new Set();const archivePaths=new Set(['manifest.json']);const items=[];const oldReferences=[];let total=0;
  for(const entry of manifest.media){
   if(!entry||typeof entry.reference!=='string'||typeof entry.archivePath!=='string'||seen.has(entry.reference))throw new Error('备份清单中的附件记录无效或重复。');
   seen.add(entry.reference);
@@ -1786,27 +1764,25 @@ async function importBackupPackage(file){
   const bytes=files.get(archivePath);if(!bytes)throw new Error('备份缺少附件文件：'+entry.archivePath);
   if(Number(entry.size)!==bytes.byteLength)throw new Error('附件大小与清单不一致：'+entry.name);
   total+=bytes.byteLength;if(total>window.EmbeddedBackupArchive.MAX_ARCHIVE_BYTES)throw new Error('附件总量超过 512 MiB 安全上限。');
-  items.push({blob:new Blob([bytes],{type:String(entry.type||'application/octet-stream')}),name:String(entry.name||'附件'),mime:String(entry.type||'application/octet-stream'),sourceReference:entry.reference});
+  items.push({blob:new Blob([bytes],{type:String(entry.type||'application/octet-stream')}),name:String(entry.name||'附件'),mime:String(entry.type||'application/octet-stream')});
+  oldReferences.push(entry.reference);
  }
  const workspaceRefs=collectBackupMediaReferences(manifest.state);
- for(const reference of workspaceRefs){if(!seen.has(reference))throw new Error('备份清单未包含工作区引用的附件：'+reference.slice(0,120));}
+ for(const reference of workspaceRefs){
+  if(!seen.has(reference))throw new Error('备份清单未包含工作区引用的附件：'+reference.slice(0,120));
+ }
  for(const reference of seen){if(!workspaceRefs.has(reference))throw new Error('备份清单包含未被工作区引用的附件，已拒绝导入：'+reference.slice(0,120));}
  if(!confirm(`将导入完整备份并替换当前工作区，包含 ${items.length} 个附件（${(total/1024/1024).toFixed(1)} MiB）。是否继续？`))return;
- const restored=await window.EmbeddedMediaStore.restoreMany(items);
- let committed=false;
+ const previousLocalRefs=Array.from(collectBackupMediaReferences(state)).filter(reference=>window.EmbeddedMediaStore.isReference(reference));
+ const newReferences=items.length?await window.EmbeddedMediaStore.putMany(items):[];
  try{
-  const referenceMap=new Map(items.map((item,index)=>[item.sourceReference,restored.references[index]]));
+  const referenceMap=new Map(oldReferences.map((reference,index)=>[reference,newReferences[index]]));
   const rewritten=replaceBackupMediaReferences(manifest.state,referenceMap);
   const normalized=normalizeWorkspaceState(rewritten,true);
-  applyImportedWorkspace(normalized);
-  committed=true;
+  applyImportedWorkspace(normalized,newReferences);
   resolveRichStorageReferences(document);
- }catch(error){
-  if(!committed&&restored.createdReferences.length)await window.EmbeddedMediaStore.deleteMany(restored.createdReferences).catch(()=>{});
-  throw error;
- }
- const cleanup=await cleanupOrphanedLocalMedia().catch(error=>{console.warn('[ZhixingWorkspace] Local media reconciliation after ZIP import was deferred.',error);return {deletedObjects:0,orphanObjects:0};});
- if(cleanup.deletedObjects)showToast(`备份导入完成，已清理 ${cleanup.deletedObjects} 个不再引用的本地附件对象。`);
+ }catch(error){if(newReferences.length)await window.EmbeddedMediaStore.deleteMany(newReferences).catch(()=>{});throw error;}
+ await cleanupRemovedLocalMedia(previousLocalRefs).catch(error=>console.warn('[ZhixingWorkspace] Old local media cleanup after ZIP import was deferred.',error));
 }
 async function importBackupFile(file){
  if(!file)throw new Error('没有选择备份文件。');
@@ -2253,7 +2229,7 @@ window.EmbeddedLearningApp={
  cleanupLocalMediaReferences:references=>cleanupRemovedLocalMedia(references),
  isRecoveryMode:()=>workspaceRecovery.active,
  hasActiveDraft:()=>hasActiveWorkspaceDraft(),
- applyRemoteState:(incoming,options={})=>{if(workspaceRecovery.active)throw new Error('本机工作区处于恢复保护模式，已拒绝云端覆盖。请先恢复本地数据。');if(!isPlainObject(incoming))throw new Error('云端数据结构不符合预期，已拒绝覆盖本机数据。');if(hasActiveWorkspaceDraft()&&options.discardDraft!==true)throw new Error('当前弹窗存在尚未保存的编辑草稿，已阻止自动应用云端数据。请先保存草稿或明确选择采用云端版本。');const normalized=normalizeWorkspaceState(incoming,true);const preservedUi={...ui};const scrollX=window.scrollX,scrollY=window.scrollY;if(options.preserveUndo!==true)clearPendingDeleteUndo(true,{cleanup:false});localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));state=normalized;ui=preservedUi;renderApp();if(options.preserveUndo!==true)cleanupOrphanedLocalMedia().catch(error=>console.warn('[ZhixingWorkspace] Local media reconciliation after cloud replacement was deferred.',error));requestAnimationFrame(()=>window.scrollTo({left:scrollX,top:scrollY,behavior:'auto'}));return true;},
+ applyRemoteState:(incoming,options={})=>{if(workspaceRecovery.active)throw new Error('本机工作区处于恢复保护模式，已拒绝云端覆盖。请先恢复本地数据。');if(!isPlainObject(incoming))throw new Error('云端数据结构不符合预期，已拒绝覆盖本机数据。');if(hasActiveWorkspaceDraft()&&options.discardDraft!==true)throw new Error('当前弹窗存在尚未保存的编辑草稿，已阻止自动应用云端数据。请先保存草稿或明确选择采用云端版本。');const normalized=normalizeWorkspaceState(incoming,true);const preservedUi={...ui};const scrollX=window.scrollX,scrollY=window.scrollY;if(options.preserveUndo!==true)clearPendingDeleteUndo();localStorage.setItem(STORAGE_KEY,JSON.stringify(normalized));state=normalized;ui=preservedUi;renderApp();requestAnimationFrame(()=>window.scrollTo({left:scrollX,top:scrollY,behavior:'auto'}));return true;},
  notify:showToast,
  onSyncStatusChanged:(syncStatus)=>{if(syncStatus&&syncStatus.user)resolveRichStorageReferences(document);else clearResolvedRichStorageReferences();const line=document.querySelector('.cloud-sync-card .sync-status-panel strong');if(line)line.textContent=syncStatus.message||'同步状态已更新';const dot=document.querySelector('.cloud-sync-card .sync-status-dot');if(dot){dot.classList.toggle('is-online',syncStatus.mode==='linked');dot.classList.toggle('is-conflict',syncStatus.mode==='conflict');}const errorLine=document.querySelector('.cloud-sync-card .sync-status-panel .sync-error-text');if(errorLine&&syncStatus.error)errorLine.textContent=syncStatus.error;if(syncStatus.mode==='password-recovery'&&ui.page!=='settings'){ui.page='settings';renderApp();return;}const active=document.activeElement;const editing=active&&active.matches&&active.matches('input,textarea,select');if(ui.page==='settings'&&!editing)renderApp();}
 };

@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 html = (ROOT / 'index.html').read_text(encoding='utf-8')
 html = html.replace('<link rel="stylesheet" href="./styles.css" />', '')
-for src in ['./workspace-schema.js?v=21.2.1', './media-store.js?v=21.2.1', './backup-archive.js?v=21.2.1', './app.js?v=21.2.1', './sync-config.js?v=21.2.1', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js?v=21.2.1']:
+for src in ['./workspace-schema.js?v=21.2.0', './media-store.js?v=21.2.0', './backup-archive.js?v=21.2.0', './app.js?v=21.2.0', './sync-config.js?v=21.2.0', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js?v=21.2.0']:
     html = html.replace(f'<script src="{src}"></script>', '')
 
 legacy_text = '知行台 V21.1.1 旧版附件迁移测试'
@@ -68,7 +68,6 @@ with sync_playwright() as p:
                 let completionScheduled = false;
                 const tx = {{ error: null, objectStore: () => ({{
                   put: record => database.set(record.id, record),
-                  add: record => database.set(record.id, record),
                   delete: id => database.delete(id),
                   get: id => {{
                     pending++;

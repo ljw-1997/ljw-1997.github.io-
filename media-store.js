@@ -11,7 +11,6 @@
   let dbPromise = null;
   let persistencePromise = null;
   const objectUrls = new Map();
-  let restoreQueue = Promise.resolve();
 
   function makeId() {
     if (root.crypto && typeof root.crypto.randomUUID === 'function') return root.crypto.randomUUID();
@@ -124,147 +123,25 @@
     objectUrls.set(reference, url);
     return url;
   }
-  async function blobsEqual(left, right) {
-    if (!(left instanceof Blob) || !(right instanceof Blob) || left.size !== right.size) return false;
-    if (left === right) return true;
-    // Compare in bounded chunks so a 50 MiB attachment does not require two
-    // additional full-size ArrayBuffers during a repeated backup import.
-    const chunkSize = 1024 * 1024;
-    for (let offset = 0; offset < left.size; offset += chunkSize) {
-      const [a, b] = await Promise.all([
-        left.slice(offset, offset + chunkSize).arrayBuffer(),
-        right.slice(offset, offset + chunkSize).arrayBuffer()
-      ]);
-      const x = new Uint8Array(a);
-      const y = new Uint8Array(b);
-      if (x.length !== y.length) return false;
-      for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
-    }
-    return true;
-  }
-  /* Restore a ZIP backup idempotently. Existing local IDs are reused when the
-     archived bytes still match. For cloud-origin backups, sourceReference keeps
-     a durable mapping so importing the same archive again reuses the first
-     restored Blob instead of producing another IndexedDB object. */
-  async function restoreManyLocked(items) {
-    if (!Array.isArray(items) || !items.length) return { references: [], createdReferences: [] };
-    const normalized = items.map(item => {
-      const blob = item && item.blob;
-      if (!(blob instanceof Blob)) throw new Error('待恢复附件不是有效的 Blob。');
-      if (blob.size > MAX_FILE_BYTES) throw new Error('单个离线附件不能超过 50 MiB。');
-      const mime = String(item.mime || item.type || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim() || 'application/octet-stream';
-      const sourceReference = String(item.sourceReference || '');
-      return {
-        blob,
-        name: String(item.name || '附件').replace(/[\/:*?"<>|]/g, '_').slice(0, 180) || '附件',
-        type: mime,
-        size: blob.size,
-        sourceReference
-      };
-    });
-    const db = await openDb();
-    const existing = await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const request = tx.objectStore(STORE_NAME).getAll();
-      request.onsuccess = () => resolve(request.result || []);
-      request.onerror = () => reject(request.error || new Error('读取现有本地附件失败。'));
-      tx.onerror = () => reject(tx.error || new Error('读取现有本地附件失败。'));
-    });
-    const byId = new Map(existing.map(record => [record.id, record]));
-    const bySource = new Map();
-    existing.forEach(record => {
-      if (record.sourceReference && !bySource.has(record.sourceReference)) bySource.set(record.sourceReference, record);
-    });
-    const references = new Array(normalized.length);
-    const additions = [];
-    const createdReferences = [];
-    for (let index = 0; index < normalized.length; index++) {
-      const item = normalized[index];
-      let candidate = null;
-      const sourceId = parseReference(item.sourceReference);
-      if (sourceId) candidate = byId.get(sourceId) || null;
-      if (!candidate && item.sourceReference) candidate = bySource.get(item.sourceReference) || null;
-      if (candidate) {
-        if (String(candidate.type || candidate.blob?.type || 'application/octet-stream').toLowerCase() !== item.type) {
-          throw new Error('备份附件与现有稳定引用的文件类型不一致：' + item.name + '。为避免误复用文件，已取消导入。');
-        }
-        if (!await blobsEqual(candidate.blob, item.blob)) {
-          throw new Error('备份附件与现有稳定引用的内容不一致：' + item.name + '。为避免覆盖或误复用文件，已取消导入。');
-        }
-        references[index] = toReference(candidate.id);
-        continue;
-      }
-      const id = makeId();
-      const record = { id, ...item, createdAt: Date.now() };
-      additions.push(record);
-      const reference = toReference(id);
-      references[index] = reference;
-      createdReferences.push(reference);
-      if (item.sourceReference) bySource.set(item.sourceReference, record);
-      byId.set(id, record);
-    }
-    if (additions.length) {
-      try {
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE_NAME, 'readwrite');
-          const store = tx.objectStore(STORE_NAME);
-          additions.forEach(record => store.add(record));
-          tx.oncomplete = resolve;
-          tx.onerror = () => reject(tx.error || new Error('恢复本地附件失败。'));
-          tx.onabort = () => reject(tx.error || new Error('恢复本地附件事务已中止。'));
-        });
-      } catch (error) {
-        if (error && (error.name === 'QuotaExceededError' || error.code === 22 || error.code === 1014)) {
-          throw new Error('浏览器 IndexedDB 存储空间不足，完整备份尚未导入。请释放站点存储空间后重试。');
-        }
-        throw error;
-      }
-    }
-    return { references, createdReferences };
-  }
-  function restoreMany(items) {
-    // Serialize restores in this tab. Web Locks additionally coordinates tabs
-    // on browsers that implement it, preventing two simultaneous imports from
-    // both observing a missing sourceReference and creating duplicate Blobs.
-    const run = () => {
-      const locks = root.navigator && root.navigator.locks;
-      if (locks && typeof locks.request === 'function') {
-        return locks.request(`${DB_NAME}:backup-restore`, () => restoreManyLocked(items));
-      }
-      return restoreManyLocked(items);
-    };
-    const operation = restoreQueue.then(run, run);
-    restoreQueue = operation.then(() => undefined, () => undefined);
-    return operation;
-  }
   async function deleteMany(references) {
     const ids = Array.from(new Set((references || []).map(parseReference).filter(Boolean)));
     if (!ids.length) return 0;
     const db = await openDb();
-    const deletedIds = [];
     await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      ids.forEach(id => {
-        const request = store.get(id);
-        request.onsuccess = () => {
-          if (!request.result) return;
-          store.delete(id);
-          deletedIds.push(id);
-        };
-        request.onerror = () => reject(request.error || new Error('检查待删除附件失败。'));
-      });
+      ids.forEach(id => store.delete(id));
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error || new Error('删除本地附件失败。'));
       tx.onabort = () => reject(tx.error || new Error('删除本地附件事务已中止。'));
     });
-    deletedIds.forEach(id => {
+    ids.forEach(id => {
       const ref = toReference(id);
       const url = objectUrls.get(ref);
       if (url) URL.revokeObjectURL(url);
       objectUrls.delete(ref);
     });
-    return deletedIds.length;
+    return ids.length;
   }
   async function list() {
     const db = await openDb();
@@ -316,7 +193,7 @@
 
   const api = Object.freeze({
     DB_NAME, MAX_FILE_BYTES, REF_PREFIX, isReference: value => Boolean(parseReference(value)),
-    parseReference, put, putMany, restoreMany, get, getBlob, getObjectUrl, deleteMany, list, getMany, estimate, requestPersistence
+    parseReference, put, putMany, get, getBlob, getObjectUrl, deleteMany, list, getMany, estimate, requestPersistence
   });
   root.EmbeddedMediaStore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

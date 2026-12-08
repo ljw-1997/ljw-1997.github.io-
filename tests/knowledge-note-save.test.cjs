@@ -100,7 +100,7 @@ test('note edit commits current rich content when persistence succeeds', () => {
 
 test('failed localStorage writes do not clear pending delete undo state or notify cloud sync', () => {
   const vm = require('node:vm');
-  const start = app.indexOf('function save(options={}){');
+  const start = app.indexOf('function save(){');
   const end = app.indexOf('\n}', start) + 2;
   const saveSource = app.slice(start,end);
   assert.ok(start >= 0 && end > start);
@@ -125,7 +125,7 @@ test('failed localStorage writes do not clear pending delete undo state or notif
 
 test('pending delete undo state is cleared only after the localStorage write succeeds', () => {
   const vm = require('node:vm');
-  const start = app.indexOf('function save(options={}){');
+  const start = app.indexOf('function save(){');
   const end = app.indexOf('\n}', start) + 2;
   const saveSource = app.slice(start,end);
   const events = [];

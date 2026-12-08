@@ -80,10 +80,10 @@ python3 tests/ui-layout-chromium.py
 该测试验证六个主页面在桌面及 390px 手机视口下无横向溢出，记账页桌面采用双列、移动端自动单列，记账管理/设置高级区/发布说明默认折叠，知识库空状态只有一个创建入口，空记账趋势不渲染空柱图，并对关键空状态的页面内容高度设置回归阈值。
 
 
-## V21.2.0 IndexedDB 离线附件与删除撤销基线回归
+## V21.2.0 离线附件与删除撤销 Chromium 回归
 
 ```bash
-python3 tests/v21.2.1-offline-media-chromium.py
+python3 tests/v21.2.0-offline-media-chromium.py
 ```
 
 该测试验证删除撤销队列在同标签页重新初始化后仍可恢复，并在 Chromium 编辑器中插入 320 KiB 的 PDF 附件，确认二进制进入 IndexedDB API 存储、工作区只保存 `indexeddb-media://` 稳定引用，且 Schema 校验通过。当前执行沙箱使用异步 IndexedDB API 适配器；真实浏览器持久化仍需 localhost/HTTPS 验收。
@@ -106,20 +106,12 @@ python3 tests/phase1-editor-race-chromium.py
 该阶段增加记账人/类别/事项之间的引用完整性校验，并通过 Chromium 实测当前编辑草稿存在时拒绝自动应用远端工作区；只有显式选择云端版本并确认后才重载编辑表单。附件测试确认 `supabase-storage://` 稳定对象引用在 Schema 验证和工作区归一化后仍保留。真实 Supabase 双设备验收仍需在部署项目中单独执行。
 
 
-## V21.2.1 完整备份导入生命周期 Chromium 回归
-
-```bash
-python3 tests/backup-lifecycle-v21.2.1-chromium.py
-```
-
-该测试覆盖同一 ZIP 连续及并发导入的附件复用、旧版本重复导入遗留孤儿副本清理、含附件卡片删除后再导入并再次删除、备份附件在工作区内容修改后恢复、跨卡片共享附件、空备份清理、损坏 CRC、稳定来源 ID 的二进制冲突、重复引用、清单外文件，以及本地工作区写入失败时的附件回滚。测试使用异步 IndexedDB API 兼容适配器验证 DOM/Blob/ZIP 流程；真实 IndexedDB 磁盘持久化仍需在正常站点源验收。
-
-## V21.2.0 IndexedDB 附件与完整备份基线回归
+## V21.2.0 IndexedDB 附件与完整备份回归
 
 ```bash
 node --test tests/*.test.cjs
 python3 tests/phase2-media-backup-chromium.py
-python3 tests/v21.2.1-offline-media-chromium.py
+python3 tests/v21.2.0-offline-media-chromium.py
 ```
 
 覆盖旧 Data URL 迁移、320 KiB 离线附件 Blob 写入、IndexedDB API 适配器下的 Blob 读写、对象 URL 渲染、完整 ZIP 导出/导入、CRC32 与附件引用重映射，并回归删除撤销恢复。当前浏览器执行沙箱禁止导航到 localhost/file origin，因此该脚本用异步内存适配器模拟 IndexedDB API；真实浏览器 IndexedDB 持久化需在正常 localhost/HTTPS 部署环境验收。真实 Supabase Storage 下载/上传仍需配置对应项目账号执行端到端验收。
