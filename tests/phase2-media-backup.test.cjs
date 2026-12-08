@@ -23,7 +23,7 @@ test('legacy Data URL migration writes Blob first and only then commits the smal
   assert.match(migration, /store\.deleteMany\(createdReferences\)/, 'only records created by this migration are rolled back');
   assert.match(migration, /let committed=false/);
   assert.match(migration, /if\(!committed&&createdReferences\.length\)await store\.deleteMany/);
-  assert.match(app, /migrateLegacyInlineMediaToIndexedDb\(\)\.catch/);
+  assert.match(app, /migrateLegacyInlineMediaToIndexedDb\(\)\.then\(\(\)=>cleanupOrphanedLocalMedia\(\)\)\.catch/);
 });
 
 test('complete ZIP export packages all stable media references and refuses active editor drafts', () => {
@@ -48,24 +48,23 @@ test('complete ZIP import validates a closed reference set and rewrites every ol
   assert.match(importer, /deleteMany\(createdReferences\)/);
 });
 
-test('cloud sync converts IndexedDB references into owned Supabase Storage references before writing', () => {
-  const migrator = section(sync, 'async function migrateInlineMediaString', 'async function migrateStateInlineMedia');
-  assert.match(migrator, /includeIndexedDb !== true/);
-  assert.match(migrator, /window\.EmbeddedMediaStore/);
+test('cloud sync uses the same semantic media nodes as backup and rejects any remaining local-only refs', () => {
+  const migrator = section(sync, 'async function migrateStateInlineMedia(state, options = {})', 'async function prepareStateForStorage(snapshot)');
+  assert.match(migrator, /getWorkspaceBackupMediaReferences\(state\)/);
+  assert.match(migrator, /replaceWorkspaceMediaReferences\(state, referenceMap\)/);
   assert.match(migrator, /uploadBlobToStorage\(blob, mime, filename, stableMediaId\)/);
-  assert.match(migrator, /uploadedLocalMediaReferences\.get\(localCacheKey\)/);
-  assert.match(migrator, /uploadedLocalMediaReferences\.set\(localCacheKey, reference\)/);
-  const prepare = section(sync, 'async function prepareStateForStorage', 'async function migrateCloudRowMedia');
-  assert.match(prepare, /includeIndexedDb: true/);
-  assert.match(prepare, /preserveUndo: true/);
+  assert.match(migrator, /parseReference\(source\)/);
+  assert.match(migrator, /remainingLocalReferences/);
+  assert.match(migrator, /已停止写入 Supabase/);
+  assert.doesNotMatch(sync, /uploadedLocalMediaReferences/);
 });
 
 test('local IndexedDB attachments are loaded from IndexedDB and the new runtime scripts are cache-busted', () => {
   assert.match(app, /store\.getObjectUrl\(reference\)/);
   assert.match(app, /data-media-ref/);
   assert.match(media, /indexeddb-media:\/\//);
-  assert.match(html, /media-store\.js\?v=21\.2\.3/);
-  assert.match(html, /backup-archive\.js\?v=21\.2\.3/);
+  assert.match(html, /media-store\.js\?v=21\.2\.6/);
+  assert.match(html, /backup-archive\.js\?v=21\.2\.6/);
 });
 
 test('the Storage upload conversion preserves active undo entries when applying the migrated local references', () => {
@@ -73,12 +72,20 @@ test('the Storage upload conversion preserves active undo entries when applying 
 });
 
 
-test('cloud media conversion reclaims old local Blobs only after applying cloud refs through the app safe-GC gate', () => {
-  assert.match(sync, /collectIndexedDbMediaReferences\(snapshot\)/);
-  assert.match(sync, /a\.applyRemoteState\(result\.state, \{ preserveUndo: true \}\)/);
-  assert.match(sync, /a\.cleanupLocalMediaReferences\(localMediaReferences\)/);
-  assert.match(app, /cleanupLocalMediaReferences:references=>cleanupRemovedLocalMedia\(references\)/);
-  assert.match(app, /session\?\.uploadedRefs\?\.forEach\(reference=>live\.add\(reference\)\)/);
+test('local IndexedDB Blob cleanup occurs only after the Supabase workspace snapshot is acknowledged', () => {
+  const prepare = section(sync, 'async function prepareStateForStorage(snapshot)', 'function queuePreparedMediaForReconciliation');
+  const commit = section(sync, 'async function commitPreparedMediaAfterCloudAck(prepared)', 'async function migrateCloudRowMedia');
+  assert.match(prepare, /cloudMediaReferences/);
+  assert.doesNotMatch(prepare, /applyRemoteState|cleanupLocalMediaReferences/);
+  assert.match(commit, /adapter\.applyRemoteState\(prepared\.state, \{ preserveUndo: true \}\)/);
+  assert.match(commit, /fingerprint\(getAppStateOrThrow\(\)\) !== fingerprint\(prepared\.state\)/);
+  assert.match(commit, /adapter\.cleanupLocalMediaReferences\(prepared\.localMediaReferences\)/);
+  assert.match(app, /cleanupLocalMediaReferences:references=>cleanupRemovedLocalMedia\(references,\{forceIfUnreferenced:true\}\)/);
+  const ackAt = sync.indexOf("requireCloudAcknowledgement(data, snapshot, '首次迁移')");
+  const commitAt = sync.indexOf('commitPreparedMediaAfterCloudAck(prepared)', ackAt);
+  assert.ok(ackAt >= 0 && commitAt > ackAt);
+  assert.match(sync, /function requireCloudAcknowledgement\(rawRow, expectedState, operation\)/);
+  assert.match(sync, /queuePreparedMediaForReconciliation\(prepared\)/);
 });
 
 test('JSON and ZIP replacement reconcile all old local and cloud media only after a successful commit', () => {
@@ -210,9 +217,9 @@ test('cloud Storage sweep counts bytes only for paths confirmed absent after del
 });
 
 test('application release and all asset cache versions are bumped for media lifecycle fix', () => {
-  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.3'/);
-  assert.match(html, /media-store\.js\?v=21\.2\.3/);
-  assert.match(html, /app\.js\?v=21\.2\.3/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.6'/);
+  assert.match(html, /media-store\.js\?v=21\.2\.6/);
+  assert.match(html, /app\.js\?v=21\.2\.6/);
 });
 
 
@@ -332,7 +339,7 @@ test('Supabase Storage deletion uses a conservative before/after fallback only w
   const source = section(sync, 'async function removeOwnedStoragePaths(paths)', 'async function scanStorageCleanup()');
   let inventory = ['user-1/c.pdf', 'user-1/keep.pdf'];
   const context = {
-    user: { id: 'user-1' }, STORAGE_BUCKET: 'knowledge-media', storageRemovalInFlight: new Set(), mediaUrlCache: new Map(),
+    Blob, user: { id: 'user-1' }, STORAGE_BUCKET: 'knowledge-media', storageRemovalInFlight: new Set(), mediaUrlCache: new Map(),
     listStorageObjectsRecursive: async () => inventory.map(path => ({ path, size: 1 })),
     client: { storage: { from: () => ({ remove: async paths => {
       inventory = inventory.filter(path => path !== 'user-1/c.pdf');
@@ -352,29 +359,34 @@ test('local-to-cloud uploads use a stable object path and reuse a prior successf
   assert.match(upload, /stableId \|\| makeMediaId\(\)/);
   assert.match(upload, /upsert: false/);
   assert.match(upload, /storage\.from\(STORAGE_BUCKET\)\.list\(folder/);
-  assert.match(upload, /existingSize === blob\.size/);
-  const migration = section(sync, 'async function migrateInlineMediaString', 'async function migrateStateInlineMedia');
+  assert.match(upload, /download\(path\)/);
+  assert.match(upload, /blobsEqualChunked\(blob, existingBlob\)/);
+  assert.doesNotMatch(upload, /existingSize === blob\.size/);
+  const migration = section(sync, 'async function migrateStateInlineMedia(state, options = {})', 'async function prepareStateForStorage(snapshot)');
   assert.match(migration, /parseReference\(source\)/);
   assert.match(migration, /stableMediaId/);
 });
 
 test('IndexedDB-to-Supabase retry reuses the same object path when the first upload response was lost', async () => {
   const vm = require('node:vm');
-  const source = section(sync, "async function uploadBlobToStorage(blob, mime, filename, stableMediaId = '')", 'async function uploadMediaFile(');
+  const source = section(sync, "async function blobsEqualChunked(left, right, chunkBytes = 1024 * 1024)", 'async function uploadMediaFile(');
   const mediaId = '123e4567-e89b-42d3-a456-426614174000';
   let objectExists = false;
   const paths = [];
+  let uploadedBlob = null;
   const context = {
-    user: { id: 'user-1' }, STORAGE_BUCKET: 'knowledge-media',
+    Blob, user: { id: 'user-1' }, STORAGE_BUCKET: 'knowledge-media',
     assertStorageFileSize: () => {}, extensionForMime: () => 'png', makeMediaId: () => 'random-fallback',
     client: { storage: { from: () => ({
       upload: async path => {
         paths.push(path);
         if (objectExists) return { data: null, error: new Error('object already exists') };
         objectExists = true;
+        uploadedBlob = new Blob(['data'], { type: 'image/png' });
         return { data: { path }, error: null };
       },
-      list: async () => ({ data: [{ name: mediaId + '.png', id: 'object-id', metadata: { size: 4 } }], error: null })
+      list: async () => ({ data: [{ name: mediaId + '.png', id: 'object-id', metadata: { size: 4 } }], error: null }),
+      download: async () => ({ data: uploadedBlob, error: null })
     }) } }
   };
   vm.createContext(context);
@@ -382,6 +394,112 @@ test('IndexedDB-to-Supabase retry reuses the same object path when the first upl
   const blob = new Blob(['data'], { type: 'image/png' });
   const first = await context.uploadBlobToStorage(blob, 'image/png', 'photo.png', mediaId);
   const retry = await context.uploadBlobToStorage(blob, 'image/png', 'photo.png', mediaId);
-  assert.equal(first, retry);
+  assert.equal(first.reference, retry.reference);
+  assert.equal(first.reused, false);
+  assert.equal(retry.reused, true);
   assert.deepEqual(paths, [`user-1/${mediaId}.png`, `user-1/${mediaId}.png`]);
+});
+
+
+test('backup import sync distinguishes new uploads, cloud-object reuse and unresolved cloud conflicts', () => {
+  const imported = section(sync, 'async function syncImportedWorkspace(options = {})', 'async function syncNow()');
+  const ui = section(app, 'async function syncImportedWorkspaceToCloud()', 'async function importData(text)');
+  assert.match(imported, /status\.mode === 'linked'/);
+  assert.match(imported, /status\.mode === 'needs-upload'/);
+  assert.match(imported, /status\.mode === 'needs-restore' \|\| status\.mode === 'conflict'/);
+  assert.match(imported, /overwriteCloud !== true/);
+  assert.match(imported, /mediaStats: \{ \.\.\.lastMediaSyncStats \}/);
+  assert.match(ui, /stats\.uploadedObjects/);
+  assert.match(ui, /stats\.reusedObjects/);
+  assert.match(ui, /云端版本未覆盖/);
+  assert.match(ui, /refreshSupabaseUsage\(true\)/);
+});
+
+test('Supabase usage refresh queued during an in-flight query is replayed after import confirmation', () => {
+  const usage = section(app, 'async function refreshSupabaseUsage(silent=false)', 'function startUsageMonitor()');
+  assert.match(usage, /if\(usageMonitorBusy\)\{usageMonitorRefreshQueued=true;return;\}/);
+  assert.match(usage, /if\(usageMonitorRefreshQueued\)/);
+  assert.match(usage, /setTimeout\(\(\)=>refreshSupabaseUsage\(true\),0\)/);
+});
+
+test('Storage upload Promise rejections retain the candidate path for safe reconciliation', async () => {
+  const vm = require('node:vm');
+  const upload = section(sync, "async function uploadBlobToStorage(blob, mime, filename, stableMediaId = '')", 'async function uploadMediaFile(');
+  const mediaId = '123e4567-e89b-42d3-a456-426614174000';
+  const context = {
+    Blob,
+    user: { id: '11111111-1111-4111-8111-111111111111' },
+    STORAGE_BUCKET: 'knowledge-media',
+    assertStorageFileSize() {},
+    extensionForMime: () => 'png',
+    makeMediaId: () => 'random-fallback',
+    client: { storage: { from: () => ({ upload: async () => { throw new Error('network response lost'); } }) } }
+  };
+  vm.createContext(context);
+  vm.runInContext(`${upload}; globalThis.runUpload = uploadBlobToStorage;`, context);
+  await assert.rejects(
+    context.runUpload(new Blob(['image']), 'image/png', 'image.png', mediaId),
+    error => error.message === 'network response lost' && error.storageReference === `supabase-storage://knowledge-media/${context.user.id}/${mediaId}.png`
+  );
+});
+
+test('a later media upload failure queues both the failed path and prior successful uploads for reference-checked cleanup', async () => {
+  const vm = require('node:vm');
+  const migration = section(sync, 'async function migrateStateInlineMedia(state, options = {})', 'async function prepareStateForStorage(snapshot)');
+  const good = 'data:image/png;base64,YQ==';
+  const bad = 'data:image/png;base64,Yg==';
+  const queued = [];
+  let uploadCount = 0;
+  const context = {
+    Blob,
+    status: { mode: 'linked' },
+    app: () => ({
+      getWorkspaceBackupMediaReferences: () => [good, bad],
+      replaceWorkspaceMediaReferences: (state, map) => ({ refs: state.refs.map(ref => map.get(ref) || ref) })
+    }),
+    fetch: async source => ({ ok: true, blob: async () => new Blob([source]) }),
+    extensionForMime: () => 'png',
+    uploadBlobToStorage: async () => {
+      uploadCount++;
+      if (uploadCount === 1) return { reference: 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/uploaded.png', reused: false };
+      const error = new Error('second upload failed');
+      error.storageReference = 'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/failed.png';
+      throw error;
+    },
+    enqueuePendingStorageGc: refs => { queued.push(...refs); },
+    schedulePendingStorageGc() {}
+  };
+  vm.createContext(context);
+  vm.runInContext(`${migration}; globalThis.runMigration = migrateStateInlineMedia;`, context);
+  await assert.rejects(context.runMigration({ refs: [good, bad] }), /second upload failed/);
+  assert.deepEqual(queued.sort(), [
+    'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/failed.png',
+    'supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/uploaded.png'
+  ].sort());
+});
+
+test('sync push declares its prepared snapshot outside the try block so failure reconciliation cannot mask the original error', () => {
+  const push = section(sync, 'async function pushLocalNow()', 'async function getProjectUsage()');
+  assert.match(push, /let prepared = null;[\s\S]*?try\s*\{\s*prepared = await prepareStateForStorage/);
+  assert.match(push, /catch\s*\(error\)\s*\{\s*if\s*\(prepared\)\s*queuePreparedMediaForReconciliation\(prepared\);/);
+});
+
+test('prepared cloud media reconciliation is durable even if authentication is lost before the DB acknowledgement', () => {
+  const queue = section(sync, 'function queuePreparedMediaForReconciliation(prepared)', 'function requireCloudAcknowledgement(');
+  assert.match(queue, /if\s*\(!references\.length\)\s*return\s*0/);
+  assert.doesNotMatch(queue, /!user\)\s*return\s*0/);
+  assert.match(queue, /enqueuePendingStorageGc\(references\)/);
+});
+
+test('an optimistic-concurrency miss during cloud overwrite queues uploaded candidates before entering conflict', () => {
+  const overwrite = section(sync, 'async function overwriteCloudWithLocal(expectedRow)', 'async function forceUploadLocal()');
+  const miss = overwrite.indexOf('if (!data)');
+  assert.ok(miss >= 0);
+  assert.ok(overwrite.indexOf('queuePreparedMediaForReconciliation(prepared)', miss) < overwrite.indexOf('const newer = await fetchRow()', miss));
+});
+
+test('post-upload reference remapping failures queue uploaded objects for safe collection', () => {
+  const migration = section(sync, 'async function migrateStateInlineMedia(state, options = {})', 'async function prepareStateForStorage(snapshot)');
+  assert.match(migration, /A malformed\/unmappable workspace can fail after all bytes were uploaded/);
+  assert.match(migration, /enqueuePendingStorageGc\(uploadedReferences\)/);
 });

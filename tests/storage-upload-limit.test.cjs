@@ -56,12 +56,12 @@ test('setup documentation distinguishes global project cap, bucket cap, and tota
   assert.match(docs, /1 GB/);
 });
 
-test('release version and cache-busting references are V21.2.3', () => {
+test('release version and cache-busting references are V21.2.6', () => {
   const html = read('index.html');
-  assert.match(html, /app\.js\?v=21\.2\.3/);
-  assert.match(html, /sync-config\.js\?v=21\.2\.3/);
-  assert.match(html, /sync-client\.js\?v=21\.2\.3/);
-  assert.match(html, /media-store\.js\?v=21\.2\.3/);
-  assert.match(html, /backup-archive\.js\?v=21\.2\.3/);
-  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.3'/);
+  assert.match(html, /app\.js\?v=21\.2\.6/);
+  assert.match(html, /sync-config\.js\?v=21\.2\.6/);
+  assert.match(html, /sync-client\.js\?v=21\.2\.6/);
+  assert.match(html, /media-store\.js\?v=21\.2\.6/);
+  assert.match(html, /backup-archive\.js\?v=21\.2\.6/);
+  assert.match(app, /ZHIXING_APP_VERSION='21\.2\.6'/);
 });

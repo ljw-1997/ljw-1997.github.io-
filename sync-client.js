@@ -16,10 +16,14 @@
   const SIGNED_URL_TTL = 900;
   const mediaUrlCache = new Map();
   const mediaMigrationInFlight = new Map();
-  // Keep a per-user mapping while the local workspace is still being edited.
-  // A later push can reuse the uploaded object instead of creating duplicates.
-  const uploadedLocalMediaReferences = new Map();
+  // Local-to-cloud attachment mappings are intentionally not cached across pushes.
+  // Storage objects are checked through their deterministic local-media path on
+  // every migration attempt; a cached URL could outlive an object deleted remotely.
   const storageRemovalInFlight = new Set();
+  const PENDING_STORAGE_GC_PREFIX = 'embedded-learning-pending-storage-gc-v1:';
+  let pendingStorageGcTimer = null;
+  let pendingStorageGcPromise = null;
+  let pendingStorageGcAttempt = 0;
   const CONFIG_KEY = 'embedded-learning-hub-supabase-config-v1';
   const META_KEY = 'embedded-learning-hub-sync-meta-v1';
   const SDK = window.supabase;
@@ -43,6 +47,7 @@
   let passwordRecoveryMode = false;
   let applyingRemote = false;
   let lastRemoteNoticeKey = '';
+  let lastMediaSyncStats = { uploadedObjects: 0, reusedObjects: 0, uploadedBytes: 0, reusedBytes: 0 };
 
   const status = {
     configured: false,
@@ -148,29 +153,50 @@
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
     return 'f' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 18);
   }
-    async function uploadBlobToStorage(blob, mime, filename, stableMediaId = '') {
+  async function blobsEqualChunked(left, right, chunkBytes = 1024 * 1024) {
+    if (!(left instanceof Blob) || !(right instanceof Blob) || left.size !== right.size) return false;
+    for (let offset = 0; offset < left.size; offset += chunkBytes) {
+      const [a, b] = await Promise.all([
+        left.slice(offset, Math.min(left.size, offset + chunkBytes)).arrayBuffer(),
+        right.slice(offset, Math.min(right.size, offset + chunkBytes)).arrayBuffer()
+      ]);
+      const first = new Uint8Array(a);
+      const second = new Uint8Array(b);
+      if (first.length !== second.length) return false;
+      for (let index = 0; index < first.length; index++) if (first[index] !== second[index]) return false;
+    }
+    return true;
+  }
+  async function uploadBlobToStorage(blob, mime, filename, stableMediaId = '') {
     assertStorageFileSize(blob);
     if (!client || !user) throw new Error('请先登录 Supabase 账号，再将图片或附件上传到 Storage。');
     if (!client.storage || typeof client.storage.from !== 'function') throw new Error('当前 Supabase SDK 未提供 Storage API，请检查 SDK 是否加载成功。');
     const safeMime = String(mime || blob.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
-    // Local IndexedDB media IDs are immutable UUIDs. Reuse that UUID as the
-    // Storage object name so a successful upload whose response was lost (tab
-    // closed/network interruption) is retried against the same path, not a new
-    // random object that doubles storage usage. The path protocol remains
-    // <user UUID>/<media UUID>.<extension>.
+    // Local IndexedDB media IDs are immutable. Reusing the same ID makes an
+    // interrupted retry idempotent; an existing path is reused only after its
+    // bytes have been compared, not merely because its size matches.
     const stableId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(stableMediaId || ''))
       ? String(stableMediaId).toLowerCase() : '';
     const path = String(user.id).toLowerCase() + '/' + (stableId || makeMediaId()) + '.' + extensionForMime(safeMime, filename);
-    const { data, error } = await client.storage.from(STORAGE_BUCKET).upload(path, blob, {
-      cacheControl: '3600',
-      contentType: safeMime,
-      upsert: false
-    });
+    const storageReference = 'supabase-storage://' + STORAGE_BUCKET + '/' + path;
+    let data = null;
+    let error = null;
+    try {
+      ({ data, error } = await client.storage.from(STORAGE_BUCKET).upload(path, blob, {
+        cacheControl: '3600', contentType: safeMime, upsert: false
+      }));
+    } catch (uploadError) {
+      // Some SDK/network failures reject the Promise instead of returning
+      // { error }. Preserve the deterministic candidate path in either case:
+      // the server may have accepted the upload before the response was lost.
+      const failure = uploadError && typeof uploadError === 'object' && typeof uploadError.message === 'string'
+        ? uploadError
+        : new Error(String(uploadError || 'Supabase Storage 上传失败。'));
+      failure.storageReference = storageReference;
+      throw failure;
+    }
     if (error) {
       if (stableId) {
-        // A prior attempt may have committed the object even though the browser
-        // never received the upload response. Reuse only an exact object name
-        // with a compatible recorded size; otherwise preserve the original error.
         try {
           const separator = path.lastIndexOf('/');
           const folder = path.slice(0, separator);
@@ -181,15 +207,27 @@
           const existing = !listError && Array.isArray(listed)
             ? listed.find(entry => entry && entry.name === filenamePart && entry.id !== null)
             : null;
-          const existingSize = existing && existing.metadata ? Number(existing.metadata.size) : NaN;
-          if (existing && (!Number.isFinite(existingSize) || existingSize === blob.size)) {
-            return 'supabase-storage://' + STORAGE_BUCKET + '/' + path;
+          if (existing) {
+            const { data: existingBlob, error: downloadError } = await client.storage.from(STORAGE_BUCKET).download(path);
+            if (!downloadError && await blobsEqualChunked(blob, existingBlob)) {
+              return { reference: 'supabase-storage://' + STORAGE_BUCKET + '/' + path, reused: true };
+            }
+            const mismatch = new Error('Supabase Storage 中已存在同名附件，但二进制内容不一致；为避免错误复用或丢失附件，已停止同步。');
+            mismatch.storageReference = storageReference;
+            throw mismatch;
           }
-        } catch (_) {}
+        } catch (verifyError) {
+          if (verifyError && /二进制内容不一致/.test(String(verifyError.message || ''))) throw verifyError;
+        }
       }
-      throw error;
+      const failure = error instanceof Error ? error : new Error(String(error && error.message || error || 'Supabase Storage 上传失败。'));
+      failure.storageReference = storageReference;
+      throw failure;
     }
-    return 'supabase-storage://' + STORAGE_BUCKET + '/' + (data && data.path ? data.path : path);
+    return {
+      reference: 'supabase-storage://' + STORAGE_BUCKET + '/' + (data && data.path ? data.path : path),
+      reused: false
+    };
   }
   async function uploadMediaFile(file, contentType, options = {}) {
     if (!file || typeof file !== 'object') throw new Error('没有选择有效的附件文件。');
@@ -277,20 +315,31 @@
   }
 
   function collectStorageMediaReferences(value, result = new Set()) {
-    if (typeof value === 'string') {
-      const pattern = /supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/([a-z0-9][a-z0-9._-]{0,159})/ig;
-      let match;
-      while ((match = pattern.exec(value))) {
-        if (!user || match[1].toLowerCase() !== String(user.id).toLowerCase()) continue;
-        result.add(match[1].toLowerCase() + '/' + match[2]);
-      }
-    } else if (Array.isArray(value)) {
-      value.forEach(item => collectStorageMediaReferences(item, result));
-    } else if (value && typeof value === 'object') {
-      Object.keys(value).forEach(key => collectStorageMediaReferences(value[key], result));
+    if (!value || typeof value !== 'object' || !Array.isArray(value.notes)) return result;
+    const adapter = app();
+    if (adapter && typeof adapter.getWorkspaceStorageMediaReferences === 'function') {
+      const references = adapter.getWorkspaceStorageMediaReferences(value);
+      if (Array.isArray(references)) references.forEach(reference => {
+        const path = mediaReferenceToOwnedPath(reference);
+        if (path) result.add(path);
+      });
+      return result;
     }
+    // Fallback for startup/order edge cases: only actual supported rich-media
+    // elements inside knowledge-card content can own a binary Storage object.
+    if (typeof DOMParser !== 'undefined') value.notes.forEach(note => {
+      const content = note && typeof note.content === 'string' ? note.content : '';
+      if (!content) return;
+      const parsed = new DOMParser().parseFromString(content, 'text/html');
+      parsed.querySelectorAll('img[src],a.rich-attachment[download][href]').forEach(node => {
+        const reference = node.getAttribute('src') || node.getAttribute('href') || '';
+        const match = /^supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/([a-z0-9][a-z0-9._-]{0,159})$/i.exec(reference);
+        if (match && user && match[1].toLowerCase() === String(user.id).toLowerCase()) result.add(match[1].toLowerCase() + '/' + match[2]);
+      });
+    });
     return result;
   }
+
   function mediaReferenceToOwnedPath(reference) {
     const match = /^supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/([a-z0-9][a-z0-9._-]{0,159})$/i.exec(String(reference || ''));
     if (!match || !user || match[1].toLowerCase() !== String(user.id).toLowerCase()) return null;
@@ -425,6 +474,86 @@
       claimed.forEach(path => storageRemovalInFlight.delete(path));
     }
   }
+  function parseStorageReferenceOwner(reference) {
+    const match = /^supabase-storage:\/\/knowledge-media\/([0-9a-f-]{36})\/([a-z0-9][a-z0-9._-]{0,159})$/i.exec(String(reference || ''));
+    return match ? { ownerId: match[1].toLowerCase(), path: match[1].toLowerCase() + '/' + match[2] } : null;
+  }
+  function pendingStorageGcKey(ownerId = user && user.id) {
+    const owner = String(ownerId || '').toLowerCase();
+    return /^[0-9a-f-]{36}$/i.test(owner) ? PENDING_STORAGE_GC_PREFIX + owner : '';
+  }
+  function readPendingStorageGc(ownerId = user && user.id) {
+    const key = pendingStorageGcKey(ownerId);
+    if (!key) return [];
+    try {
+      const raw = JSON.parse(localGet(key) || '[]');
+      const prefix = String(ownerId).toLowerCase() + '/';
+      const paths = Array.isArray(raw) ? raw.map(item => typeof item === 'string' ? item : item && item.path).filter(path => typeof path === 'string' && path.startsWith(prefix) && !path.includes('..')) : [];
+      return Array.from(new Set(paths));
+    } catch (_) { return []; }
+  }
+  function writePendingStorageGc(paths, ownerId = user && user.id) {
+    const key = pendingStorageGcKey(ownerId);
+    if (!key) return false;
+    const prefix = String(ownerId).toLowerCase() + '/';
+    const unique = Array.from(new Set((paths || []).filter(path => typeof path === 'string' && path.startsWith(prefix) && !path.includes('..'))));
+    return localSet(key, JSON.stringify(unique.slice(0, 20000)));
+  }
+  function enqueuePendingStorageGc(references) {
+    // Queue by the owner encoded in each private Storage URI, even when the user
+    // is temporarily signed out. The queue is never executed until that same
+    // owner signs in and passes the live-workspace/RLS checks.
+    const grouped = new Map();
+    (references || []).forEach(reference => {
+      const parsed = parseStorageReferenceOwner(reference);
+      if (!parsed) return;
+      if (!grouped.has(parsed.ownerId)) grouped.set(parsed.ownerId, new Set(readPendingStorageGc(parsed.ownerId)));
+      grouped.get(parsed.ownerId).add(parsed.path);
+    });
+    let added = 0;
+    grouped.forEach((paths, ownerId) => {
+      added += paths.size - readPendingStorageGc(ownerId).length;
+      writePendingStorageGc(Array.from(paths), ownerId);
+    });
+    return added;
+  }
+  function schedulePendingStorageGc(delay = 1000) {
+    if (!user || status.mode !== 'linked' || !readPendingStorageGc().length) return;
+    if (pendingStorageGcTimer) clearTimeout(pendingStorageGcTimer);
+    pendingStorageGcTimer = setTimeout(() => {
+      pendingStorageGcTimer = null;
+      flushPendingStorageGc().catch(error => {
+        console.warn('[EmbeddedSync] Deferred Storage cleanup remains queued.', error);
+        pendingStorageGcAttempt++;
+        if (client && user && status.mode === 'linked') schedulePendingStorageGc(getPushRetryDelay(pendingStorageGcAttempt));
+      });
+    }, Math.max(0, Number(delay) || 0));
+  }
+  async function flushPendingStorageGc() {
+    if (pendingStorageGcPromise) return pendingStorageGcPromise;
+    if (!user || status.mode !== 'linked') return { deletedObjects: 0, skippedReferenced: 0, pending: readPendingStorageGc().length };
+    const task = (async () => {
+      const queued = readPendingStorageGc();
+      if (!queued.length) return { deletedObjects: 0, skippedReferenced: 0, pending: 0 };
+      // This call flushes any dirty workspace revision before looking at cloud refs.
+      const { referencedPaths } = await getStorageCleanupContext();
+      const safe = queued.filter(path => !referencedPaths.has(path));
+      const skippedReferenced = queued.length - safe.length;
+      const removal = await removeOwnedStoragePaths(safe);
+      // A queued path that is live again is no longer an orphan candidate; a later
+      // deletion will enqueue it again. Drop only after the reference check/removal
+      // completed successfully. Errors leave the queue durable for retry.
+      const current = new Set(readPendingStorageGc());
+      queued.forEach(path => current.delete(path));
+      writePendingStorageGc(Array.from(current));
+      pendingStorageGcAttempt = 0;
+      return { deletedObjects: removal.deletedObjects, skippedReferenced, pending: current.size };
+    })();
+    pendingStorageGcPromise = task;
+    try { return await task; }
+    finally { if (pendingStorageGcPromise === task) pendingStorageGcPromise = null; }
+  }
+
   async function scanStorageCleanup() {
     const { referencedPaths } = await getStorageCleanupContext();
     const objects = await listStorageObjectsRecursive(String(user.id).toLowerCase());
@@ -462,13 +591,22 @@
     return { ...remaining, deletedObjects, deletedBytes };
   }
   async function cleanupRemovedMedia(references) {
-    if (!Array.isArray(references) || !references.length) return { deletedObjects: 0 };
-    const candidates = Array.from(new Set(references.map(mediaReferenceToOwnedPath).filter(Boolean)));
-    if (!candidates.length) return { deletedObjects: 0 };
-    const { referencedPaths } = await getStorageCleanupContext();
-    const safePaths = candidates.filter(path => !referencedPaths.has(path));
-    const removal = await removeOwnedStoragePaths(safePaths);
-    return { deletedObjects: removal.deletedObjects, skippedReferenced: candidates.length - safePaths.length };
+    if (!Array.isArray(references) || !references.length) return { deletedObjects: 0, skippedReferenced: 0, pending: 0 };
+    const parsed = Array.from(new Map(references.map(parseStorageReferenceOwner).filter(Boolean).map(item => [item.path, item])).values());
+    if (!parsed.length) return { deletedObjects: 0, skippedReferenced: 0, pending: 0 };
+    enqueuePendingStorageGc(parsed.map(item => 'supabase-storage://' + STORAGE_BUCKET + '/' + item.path));
+    const ownedByCurrentUser = user ? parsed.some(item => item.ownerId === String(user.id).toLowerCase()) : false;
+    if (!ownedByCurrentUser || status.mode !== 'linked') {
+      return { deletedObjects: 0, skippedReferenced: 0, pending: parsed.length, queued: true };
+    }
+    try {
+      return await flushPendingStorageGc();
+    } catch (error) {
+      // Preserve the paths across reloads/sign-in and retry after the workspace
+      // is linked again or the network returns. Never discard them on auth loss.
+      schedulePendingStorageGc(getPushRetryDelay(pendingStorageGcAttempt++));
+      throw error;
+    }
   }
 
   function containsInlineMedia(value) {
@@ -477,31 +615,22 @@
     if (value && typeof value === 'object') return Object.keys(value).some(key => containsInlineMedia(value[key]));
     return false;
   }
-  function collectIndexedDbMediaReferences(value, result = new Set()) {
-    if (typeof value === 'string') {
-      const pattern = /indexeddb-media:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/ig;
-      let match;
-      while ((match = pattern.exec(value))) result.add(match[0]);
-    } else if (Array.isArray(value)) {
-      value.forEach(item => collectIndexedDbMediaReferences(item, result));
-    } else if (value && typeof value === 'object') {
-      Object.keys(value).forEach(key => collectIndexedDbMediaReferences(value[key], result));
+  async function migrateStateInlineMedia(state, options = {}) {
+    const adapter = app();
+    if (!adapter || typeof adapter.getWorkspaceBackupMediaReferences !== 'function' || typeof adapter.replaceWorkspaceMediaReferences !== 'function') {
+      throw new Error('附件识别适配器尚未就绪；为防止遗漏附件，已停止云端写入。');
     }
-    return result;
-  }
-  async function migrateInlineMediaString(value, cache, options = {}) {
-    const pattern = /((?:src|href)\s*=\s*)(["'])(data:[^"']+|indexeddb-media:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\2/gi;
-    const matches = Array.from(value.matchAll(pattern));
-    if (!matches.length) return { value, changed: false };
-    let output = value;
-    for (const match of matches) {
-      const source = match[3];
-      const localCacheKey = /^indexeddb-media:\/\//i.test(source) ? String(user && user.id || '') + ':' + source : '';
-      let reference = cache.get(source) || (localCacheKey ? uploadedLocalMediaReferences.get(localCacheKey) : '');
-      if (!reference) {
+    const references = adapter.getWorkspaceBackupMediaReferences(state);
+    const referenceMap = new Map();
+    const mediaStats = { referencedObjects: references.length, localObjects: 0, uploadedObjects: 0, reusedObjects: 0, uploadedBytes: 0, reusedBytes: 0 };
+    try {
+      for (const source of references) {
+        if (!/^data:|^indexeddb-media:\/\//i.test(String(source))) continue;
+        mediaStats.localObjects++;
         let blob;
         let mime = 'application/octet-stream';
         let filename = 'attachment.bin';
+        let stableMediaId = '';
         if (/^indexeddb-media:\/\//i.test(source)) {
           if (options.includeIndexedDb !== true) throw new Error('云端工作区包含本地 IndexedDB 附件引用，当前设备无法确认其二进制内容。为防止丢失，已停止云端写入。');
           const store = window.EmbeddedMediaStore;
@@ -511,6 +640,7 @@
           blob = record.blob;
           mime = String(record.type || blob.type || mime).toLowerCase().split(';')[0].trim();
           filename = String(record.name || filename);
+          stableMediaId = typeof store.parseReference === 'function' ? store.parseReference(source) : '';
         } else {
           const parts = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(source);
           if (!parts) throw new Error('发现无法识别的旧版 Base64 附件；为防止数据丢失，已停止本次云端写入。');
@@ -521,67 +651,117 @@
           if (['application/x-zip-compressed', 'application/x-zip', 'multipart/x-zip'].includes(mime)) mime = 'application/zip';
           filename = 'legacy.' + extensionForMime(mime);
         }
-        const stableMediaId = /^indexeddb-media:\/\//i.test(source) && window.EmbeddedMediaStore && typeof window.EmbeddedMediaStore.parseReference === 'function'
-          ? window.EmbeddedMediaStore.parseReference(source) : '';
-        reference = await uploadBlobToStorage(blob, mime, filename, stableMediaId);
-        cache.set(source, reference);
-        if (localCacheKey) {
-          uploadedLocalMediaReferences.set(localCacheKey, reference);
-          if (uploadedLocalMediaReferences.size > 10000) uploadedLocalMediaReferences.delete(uploadedLocalMediaReferences.keys().next().value);
+        let uploaded;
+        try {
+          uploaded = await uploadBlobToStorage(blob, mime, filename, stableMediaId);
+        } catch (error) {
+          if (error && error.storageReference) {
+            enqueuePendingStorageGc([error.storageReference]);
+            if (status.mode === 'linked') schedulePendingStorageGc(5000);
+          }
+          throw error;
+        }
+        referenceMap.set(source, uploaded.reference);
+        if (uploaded.reused) {
+          mediaStats.reusedObjects++;
+          mediaStats.reusedBytes += blob.size;
+        } else {
+          mediaStats.uploadedObjects++;
+          mediaStats.uploadedBytes += blob.size;
         }
       }
-      output = output.replace(match[0], match[1] + match[2] + reference + match[2]);
+    } catch (error) {
+      // One late upload can fail after earlier objects were already written.
+      // Queue those successful objects for a reference-checked sweep instead of
+      // leaking them permanently; the IndexedDB/Base64 source remains untouched.
+      const partialReferences = Array.from(referenceMap.values());
+      if (partialReferences.length) {
+        enqueuePendingStorageGc(partialReferences);
+        if (status.mode === 'linked') schedulePendingStorageGc(5000);
+      }
+      throw error;
     }
-    return { value: output, changed: true };
-  }
-  async function migrateStateInlineMedia(state, options = {}) {
-    const cache = new Map();
-    let changed = false;
-    async function visit(value) {
-      if (typeof value === 'string') {
-        const result = await migrateInlineMediaString(value, cache, options);
-        changed = changed || result.changed;
-        return result.value;
+    try {
+      const transformed = referenceMap.size ? adapter.replaceWorkspaceMediaReferences(state, referenceMap) : state;
+      const remainingLocalReferences = adapter.getWorkspaceBackupMediaReferences(transformed)
+        .filter(reference => /^data:|^indexeddb-media:\/\//i.test(String(reference)));
+      if (remainingLocalReferences.length) {
+        throw new Error('云端工作区仍包含本机专属附件引用；为避免其他设备无法访问，已停止写入 Supabase。');
       }
-      if (Array.isArray(value)) {
-        const result = [];
-        for (const item of value) result.push(await visit(item));
-        return result;
+      return { state: transformed, changed: referenceMap.size > 0, mediaStats, referenceMap };
+    } catch (error) {
+      // A malformed/unmappable workspace can fail after all bytes were uploaded.
+      // Queue every candidate and let the authoritative reference checker decide
+      // whether any of them can be reclaimed.
+      const uploadedReferences = Array.from(referenceMap.values());
+      if (uploadedReferences.length) {
+        enqueuePendingStorageGc(uploadedReferences);
+        if (status.mode === 'linked') schedulePendingStorageGc(5000);
       }
-      if (value && typeof value === 'object') {
-        const result = {};
-        for (const [key, item] of Object.entries(value)) result[key] = await visit(item);
-        return result;
-      }
-      return value;
+      throw error;
     }
-    return { state: await visit(state), changed };
   }
 
   async function prepareStateForStorage(snapshot) {
     const originalFingerprint = fingerprint(snapshot);
-    const localMediaReferences = Array.from(collectIndexedDbMediaReferences(snapshot));
+    const adapter = app();
+    const references = adapter && typeof adapter.getWorkspaceBackupMediaReferences === 'function'
+      ? adapter.getWorkspaceBackupMediaReferences(snapshot) : [];
+    const localMediaReferences = references.filter(reference => /^indexeddb-media:\/\//i.test(String(reference)));
     const result = await migrateStateInlineMedia(snapshot, { includeIndexedDb: true });
-    if (result.changed) {
-      // Persist the smaller state locally only when the live workspace has not
-      // changed while the binary uploads were in flight. Then reclaim local Blobs
-      // only after the app adapter has rechecked workspace, undo and editor refs.
-      try {
-        if (fingerprint(getAppStateOrThrow()) === originalFingerprint) {
-          const a = app();
-          if (a && typeof a.applyRemoteState === 'function') {
-            a.applyRemoteState(result.state, { preserveUndo: true });
-            if (localMediaReferences.length && typeof a.cleanupLocalMediaReferences === 'function') {
-              await a.cleanupLocalMediaReferences(localMediaReferences);
-            }
-          }
-        }
-      } catch (error) {
-        console.warn('[EmbeddedSync] Storage migration completed, but local reference update or safe cleanup was deferred.', error);
-      }
-    }
-    return result.state;
+    return {
+      state: result.state,
+      changed: result.changed,
+      originalFingerprint,
+      localMediaReferences,
+      cloudMediaReferences: Array.from(result.referenceMap.values()),
+      mediaStats: result.mediaStats
+    };
   }
+
+  function queuePreparedMediaForReconciliation(prepared) {
+    const references = prepared && Array.isArray(prepared.cloudMediaReferences) ? prepared.cloudMediaReferences : [];
+    if (!references.length) return 0;
+    // A failed/ambiguous workspace write may still have reached the server.
+    // Queue the objects, but never delete inline: the later collector checks the
+    // authoritative cloud row and local workspace before reclaiming anything.
+    const queued = enqueuePendingStorageGc(references);
+    if (status.mode === 'linked') schedulePendingStorageGc(5000);
+    return queued;
+  }
+  function requireCloudAcknowledgement(rawRow, expectedState, operation) {
+    const row = normaliseCloudRow(rawRow);
+    if (!row || fingerprint(row.state) !== fingerprint(expectedState)) {
+      throw new Error('Supabase ' + operation + '未返回与本次提交完全一致的工作区快照；本机附件副本已保留，云端资源将安全核验后再清理。');
+    }
+    return row;
+  }
+  async function commitPreparedMediaAfterCloudAck(prepared) {
+    if (!prepared) return false;
+    lastMediaSyncStats = { referencedObjects: 0, localObjects: 0, uploadedObjects: 0, reusedObjects: 0, uploadedBytes: 0, reusedBytes: 0, ...(prepared.mediaStats || {}) };
+    if (!prepared.changed) return false;
+    const adapter = app();
+    if (!adapter || typeof adapter.applyRemoteState !== 'function') return false;
+    // Never replace a newer local edit. Its IndexedDB blobs remain intact and
+    // the newer revision will be uploaded in the next CAS pass.
+    if (fingerprint(getAppStateOrThrow()) !== prepared.originalFingerprint) return false;
+    try {
+      applyingRemote = true;
+      adapter.applyRemoteState(prepared.state, { preserveUndo: true });
+    } finally {
+      applyingRemote = false;
+    }
+    if (fingerprint(getAppStateOrThrow()) !== fingerprint(prepared.state)) {
+      console.warn('[EmbeddedSync] Cloud acknowledged media, but local reference replacement was not durable; local blobs were retained.');
+      return false;
+    }
+    if (prepared.localMediaReferences.length && typeof adapter.cleanupLocalMediaReferences === 'function') {
+      try { await adapter.cleanupLocalMediaReferences(prepared.localMediaReferences); }
+      catch (error) { console.warn('[EmbeddedSync] Cloud media was acknowledged; local Blob cleanup will be retried safely.', error); }
+    }
+    return true;
+  }
+
   async function migrateCloudRowMedia(rawRow) {
     const row = normaliseCloudRow(rawRow);
     if (!row) return row;
@@ -597,12 +777,25 @@
     const task = (async () => {
       const result = await migrateStateInlineMedia(sourceState, { includeIndexedDb: false });
       if (!result.changed) return row;
-      const { data, error } = await client.from(TABLE)
-        .update({ state: result.state, revision: row.revision + 1, updated_at: new Date().toISOString() })
-        .eq('user_id', user.id).eq('revision', row.revision)
-        .select('user_id,state,revision,updated_at').maybeSingle();
-      if (error) throw error;
-      if (data) return normaliseCloudRow(data);
+      let updateResult;
+      try {
+        updateResult = await client.from(TABLE)
+          .update({ state: result.state, revision: row.revision + 1, updated_at: new Date().toISOString() })
+          .eq('user_id', user.id).eq('revision', row.revision)
+          .select('user_id,state,revision,updated_at').maybeSingle();
+      } catch (updateError) {
+        enqueuePendingStorageGc(Array.from(result.referenceMap.values()));
+        throw updateError;
+      }
+      const { data, error } = updateResult;
+      if (error) {
+        enqueuePendingStorageGc(Array.from(result.referenceMap.values()));
+        throw error;
+      }
+      if (data) {
+        try { return requireCloudAcknowledgement(data, result.state, '旧版云端附件迁移'); }
+        catch (ackError) { enqueuePendingStorageGc(Array.from(result.referenceMap.values())); throw ackError; }
+      }
       const latest = await fetchRow();
       if (latest && !containsInlineMedia(adapter && typeof adapter.normalizeWorkspaceState === 'function' ? adapter.normalizeWorkspaceState(latest.state) : latest.state)) return latest;
       throw new Error('云端附件迁移期间检测到并发修改；原始数据库内容未被覆盖，请重新同步。');
@@ -636,6 +829,7 @@
     writeMeta({ userId: user.id, revision: row.revision, fingerprint: acknowledgedFp, updatedAt: row.updated_at || new Date().toISOString() });
     setStatus('linked', hasNewerLocalChanges ? '云端已保存上一笔修改，正在继续同步最新变更…' : '已连接云端，修改将自动同步。');
     ensureRealtimeAndPolling();
+    schedulePendingStorageGc(250);
     if (hasNewerLocalChanges) schedulePush(150);
   }
   function applyRemote(row, message, options = {}) {
@@ -973,20 +1167,28 @@
   }
   async function uploadLocal() {
     if (!user || status.mode !== 'needs-upload') throw new Error('当前账号的云端工作区不是空白，不能走首次迁移流程。');
-    const snapshot = await prepareStateForStorage(getAppStateOrThrow());
-    setStatus('syncing', '正在将当前设备数据首次迁移到云端…');
+    const prepared = await prepareStateForStorage(getAppStateOrThrow());
+    const snapshot = prepared.state;
+    setStatus('syncing', '正在上传工作区和附件，并等待 Supabase 确认…');
     const now = new Date().toISOString();
-    const { data, error } = await client.from(TABLE).insert({ user_id: user.id, state: snapshot, revision: 1, updated_at: now }).select('user_id,state,revision,updated_at').single();
+    let data, error;
+    try { ({ data, error } = await client.from(TABLE).insert({ user_id: user.id, state: snapshot, revision: 1, updated_at: now }).select('user_id,state,revision,updated_at').single()); }
+    catch (insertError) { queuePreparedMediaForReconciliation(prepared); if (status.mode === 'syncing') setStatus('needs-upload', '首次迁移未确认；本机附件仍安全保留，可重试。', insertError); throw insertError; }
     if (error) {
+      queuePreparedMediaForReconciliation(prepared);
       if (error.code === '23505') {
         const row = await fetchRow();
         conflictRow = row;
         setStatus('needs-restore', '迁移时发现云端已出现数据。请先恢复云端版本，或明确选择覆盖。');
         return;
       }
+      if (status.mode === 'syncing') setStatus('needs-upload', '首次迁移未确认；本机附件仍安全保留，可重试。', error);
       throw error;
     }
-    const row = normaliseCloudRow(data);
+    let row;
+    try { row = requireCloudAcknowledgement(data, snapshot, '首次迁移'); }
+    catch (ackError) { queuePreparedMediaForReconciliation(prepared); if (status.mode === 'syncing') setStatus('needs-upload', 'Supabase 未确认完整工作区；本机附件仍安全保留，可重试。', ackError); throw ackError; }
+    await commitPreparedMediaAfterCloudAck(prepared);
     setLinked(row, snapshot);
     toast('本机工作区数据已迁移到云端。');
   }
@@ -1002,20 +1204,39 @@
     if (!user) throw new Error('请先登录。');
     const row = expectedRow || conflictRow || await fetchRow();
     if (!row) return uploadLocal();
-    const snapshot = await prepareStateForStorage(getAppStateOrThrow());
-    setStatus('syncing', '正在以本机数据更新云端版本…');
-    const { data, error } = await client.from(TABLE)
+    const prepared = await prepareStateForStorage(getAppStateOrThrow());
+    const snapshot = prepared.state;
+    const priorMode = status.mode;
+    setStatus('syncing', '正在上传工作区和附件，并等待 Supabase 确认…');
+    let data, error;
+    try { ({ data, error } = await client.from(TABLE)
       .update({ state: snapshot, revision: row.revision + 1, updated_at: new Date().toISOString() })
       .eq('user_id', user.id).eq('revision', row.revision)
-      .select('user_id,state,revision,updated_at').maybeSingle();
-    if (error) throw error;
+      .select('user_id,state,revision,updated_at').maybeSingle()); }
+    catch (updateError) {
+      queuePreparedMediaForReconciliation(prepared);
+      if (status.mode === 'syncing') { conflictRow = row; setStatus(priorMode === 'needs-restore' ? 'needs-restore' : 'conflict', '云端覆盖请求未能确认；本机附件仍保留，请检查连接后重试。', updateError); }
+      throw updateError;
+    }
+    if (error) {
+      queuePreparedMediaForReconciliation(prepared);
+      if (status.mode === 'syncing') { conflictRow = row; setStatus(priorMode === 'needs-restore' ? 'needs-restore' : 'conflict', '云端覆盖请求未能确认；本机附件仍保留，请检查连接后重试。', error); }
+      throw error;
+    }
     if (!data) {
+      // The CAS write did not take effect. Uploaded candidates may now be
+      // unreferenced; persist them before refreshing the competing cloud row.
+      queuePreparedMediaForReconciliation(prepared);
       const newer = await fetchRow();
       showConflict(newer, '覆盖操作期间云端又发生了变化。没有覆盖任何数据，请重新检查冲突。');
       return;
     }
-    setLinked(normaliseCloudRow(data), snapshot);
-    toast('云端已更新为此设备的数据。');
+    let acknowledgedRow;
+    try { acknowledgedRow = requireCloudAcknowledgement(data, snapshot, '云端覆盖'); }
+    catch (ackError) { queuePreparedMediaForReconciliation(prepared); if (status.mode === 'syncing') { conflictRow = row; setStatus(priorMode === 'needs-restore' ? 'needs-restore' : 'conflict', 'Supabase 未确认完整覆盖结果；本机附件仍安全保留。', ackError); } throw ackError; }
+    await commitPreparedMediaAfterCloudAck(prepared);
+    setLinked(acknowledgedRow, snapshot);
+    toast('云端已更新为此设备的数据。')
   }
   async function forceUploadLocal() {
     if (!user) throw new Error('请先登录。');
@@ -1067,12 +1288,15 @@
     pushInFlight = true;
     pendingPush = false;
     let uploadFailed = false;
+    let prepared = null;
     try {
-      const snapshot = await prepareStateForStorage(getAppStateOrThrow());
+      prepared = await prepareStateForStorage(getAppStateOrThrow());
+      const snapshot = prepared.state;
       const fp = fingerprint(snapshot);
       const expectedRevision = status.revision;
       inFlightUpload = { expectedRevision, fingerprint: fp };
       if (fp === lastSnapshotFingerprint) {
+        await commitPreparedMediaAfterCloudAck(prepared);
         dirty = false;
         status.hasLocalChanges = false;
         emit();
@@ -1085,11 +1309,15 @@
       if (error) throw error;
       if (!data) {
         const row = await fetchRow();
+        queuePreparedMediaForReconciliation(prepared);
         showConflict(row, '上传时发现云端已被其他设备修改。为避免覆盖，自动上传已暂停。');
         return;
       }
-      setLinked(normaliseCloudRow(data), snapshot);
+      const acknowledgedRow = requireCloudAcknowledgement(data, snapshot, '工作区同步');
+      await commitPreparedMediaAfterCloudAck(prepared);
+      setLinked(acknowledgedRow, snapshot);
     } catch (error) {
+      if (prepared) queuePreparedMediaForReconciliation(prepared);
       uploadFailed = true;
       throw error;
     } finally {
@@ -1120,6 +1348,62 @@
       throw new Error('容量监控函数返回的数据格式不正确。请检查 Edge Function 与 SQL 函数是否已部署。');
     }
     return data;
+  }
+
+  async function flushLinkedWorkspace(timeoutMs = 120000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!client || !user) throw new Error('Supabase 登录状态已失效；导入的数据仍保留在本机。');
+      if (status.mode !== 'linked') throw new Error('云端同步状态发生变化（' + status.mode + '）；导入数据仍保留在本机。');
+      if (pushInFlight) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        continue;
+      }
+      if (!dirty) return true;
+      if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
+      try { await pushLocalNow(); }
+      catch (error) {
+        status.hasLocalChanges = true;
+        schedulePush(getPushRetryDelay(pushRetryAttempt++));
+        throw error;
+      }
+    }
+    throw new Error('等待 Supabase 确认导入数据超时；本机数据仍保留，云端同步会继续重试。');
+  }
+  async function syncImportedWorkspace(options = {}) {
+    if (!user) return { synced: false, pending: true, reason: 'signed-out' };
+    const readinessDeadline = Date.now() + 120000;
+    while (['loading', 'syncing'].includes(status.mode) && Date.now() < readinessDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (!user) return { synced: false, pending: true, reason: 'signed-out' };
+    }
+    if (['loading', 'syncing'].includes(status.mode)) throw new Error('Supabase 登录初始化或上一笔同步尚未完成；导入数据仍安全保留在本机，请稍后重试。');
+    if (status.mode === 'linked') {
+      dirty = true;
+      status.hasLocalChanges = true;
+      setStatus('linked', '正在上传导入的工作区和附件到 Supabase…');
+      await flushLinkedWorkspace();
+      schedulePendingStorageGc(100);
+      return { synced: true, mode: status.mode, revision: status.revision, mediaStats: { ...lastMediaSyncStats } };
+    }
+    if (status.mode === 'needs-upload') {
+      await uploadLocal();
+      if (status.mode === 'needs-restore' || status.mode === 'conflict') return { synced: false, requiresOverwrite: true, mode: status.mode };
+      if (status.mode === 'linked') {
+        await flushLinkedWorkspace();
+        schedulePendingStorageGc(100);
+        return { synced: true, mode: status.mode, revision: status.revision, mediaStats: { ...lastMediaSyncStats } };
+      }
+    }
+    if (status.mode === 'needs-restore' || status.mode === 'conflict') {
+      if (options.overwriteCloud !== true) return { synced: false, requiresOverwrite: true, mode: status.mode };
+      await overwriteCloudWithLocal(conflictRow || await fetchRow());
+      if (status.mode !== 'linked') throw new Error('云端覆盖期间发生并发修改；未确认全部导入内容，请检查同步冲突。');
+      await flushLinkedWorkspace();
+      schedulePendingStorageGc(100);
+      return { synced: true, mode: status.mode, revision: status.revision, mediaStats: { ...lastMediaSyncStats } };
+    }
+    return { synced: false, pending: true, mode: status.mode };
   }
 
   async function syncNow() {
@@ -1179,6 +1463,7 @@
     forceUploadLocal,
     resolveConflict,
     syncNow,
+    syncImportedWorkspace,
     getProjectUsage,
     uploadMediaFile,
     maxUploadBytes: STORAGE_MAX_FILE_BYTES,
@@ -1200,11 +1485,13 @@
       pushRetryAttempt = 0;
       schedulePush(0);
     }
+    if (client && user && status.mode === 'linked') schedulePendingStorageGc(0);
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && client && user && dirty && status.mode === 'linked') {
       schedulePush(0);
     }
+    if (!document.hidden && client && user && status.mode === 'linked') schedulePendingStorageGc(0);
   });
 
   // If config is supplied in sync-config.js, it is picked up automatically on page load.

@@ -112,7 +112,7 @@ test('ZIP export asserts one manifest entry and one archive file per unique sema
   assert.match(exporter, /collectBackupMediaReferences\(backupState\)/);
   assert.match(exporter, /manifestReferences\.size!==references\.length/);
   assert.match(exporter, /files\.length!==references\.length/);
-  assert.match(exporter, /exporterVersion:'21\.2\.3'/);
+  assert.match(exporter, /exporterVersion:'21\.2\.6'/);
   assert.match(exporter, /包含 \$\{manifest\.media\.length\} 个附件对象/);
 });
 

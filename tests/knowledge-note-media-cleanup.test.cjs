@@ -93,9 +93,61 @@ test('Storage cleanup waits for any in-flight upload and pushes the latest state
   assert.ok(contextFunction.indexOf('await waitForWorkspacePushSettlement()') < contextFunction.indexOf('const row = await fetchRow()'));
 });
 
-test('Storage object deletion still rechecks all current workspace and active-editor references', () => {
+test('Storage object deletion persists a retryable GC candidate and rechecks all live references before removal', () => {
   const cleanup = extractFunction(sync, 'async function cleanupRemovedMedia(');
-  assert.match(cleanup, /getStorageCleanupContext\(\)/);
-  assert.match(cleanup, /candidates\.filter\(path => !referencedPaths\.has\(path\)\)/);
-  assert.match(cleanup, /removeOwnedStoragePaths\(safePaths\)/);
+  const flush = extractFunction(sync, 'async function flushPendingStorageGc(');
+  assert.match(cleanup, /enqueuePendingStorageGc\(parsed\.map/);
+  assert.match(cleanup, /parseStorageReferenceOwner/);
+  assert.match(cleanup, /status\.mode !== 'linked'/);
+  assert.match(cleanup, /flushPendingStorageGc\(\)/);
+  assert.match(flush, /getStorageCleanupContext\(\)/);
+  assert.match(flush, /queued\.filter\(path => !referencedPaths\.has\(path\)\)/);
+  assert.match(flush, /removeOwnedStoragePaths\(safe\)/);
+  assert.match(flush, /Errors leave the queue durable for retry/);
+});
+
+
+test('cloud media cleanup queues by Storage owner even while signed out and only drains for the matching user', () => {
+  const parser = extractFunction(sync, 'function parseStorageReferenceOwner(');
+  const enqueue = extractFunction(sync, 'function enqueuePendingStorageGc(');
+  const cleanup = extractFunction(sync, 'async function cleanupRemovedMedia(');
+  assert.match(parser, /knowledge-media/);
+  assert.match(enqueue, /grouped\.set\(parsed\.ownerId/);
+  assert.match(enqueue, /writePendingStorageGc\(Array\.from\(paths\), ownerId\)/);
+  assert.match(cleanup, /enqueuePendingStorageGc\(parsed\.map/);
+  assert.match(cleanup, /if \(!ownedByCurrentUser \|\| status\.mode !== 'linked'\)/);
+});
+
+test('signed-out cloud cleanup is durably queued under the Storage owner and becomes readable only for that owner', async () => {
+  const start = sync.indexOf('function parseStorageReferenceOwner(');
+  const end = sync.indexOf('function schedulePendingStorageGc(', start);
+  assert.ok(start >= 0 && end > start);
+  const queueSource = sync.slice(start, end);
+  const cleanupSource = extractFunction(sync, 'async function cleanupRemovedMedia(');
+  const stored = new Map();
+  const context = {
+    user: null,
+    status: { mode: 'signed-out' },
+    STORAGE_BUCKET: 'knowledge-media',
+    PENDING_STORAGE_GC_PREFIX: 'pending-gc:',
+    localGet: key => stored.get(key) ?? null,
+    localSet: (key, value) => { stored.set(key, String(value)); return true; },
+    setTimeout,
+    console,
+  };
+  const vm = require('node:vm');
+  vm.createContext(context);
+  vm.runInContext(`${queueSource}\n${cleanupSource}\nglobalThis.runCleanup = cleanupRemovedMedia; globalThis.readQueue = readPendingStorageGc;`, context);
+  const owner = '11111111-1111-4111-8111-111111111111';
+  const reference = `supabase-storage://knowledge-media/${owner}/removed.pdf`;
+  const result = await context.runCleanup([reference]);
+  assert.equal(result.queued, true);
+  assert.equal(result.pending, 1);
+  assert.deepEqual(Array.from(stored.keys()), [`pending-gc:${owner}`]);
+  assert.deepEqual(JSON.parse(stored.get(`pending-gc:${owner}`)), [`${owner}/removed.pdf`]);
+  assert.deepEqual(Array.from(context.readQueue()), []);
+  context.user = { id: owner };
+  assert.deepEqual(Array.from(context.readQueue()), [`${owner}/removed.pdf`]);
+  context.user = { id: '22222222-2222-4222-8222-222222222222' };
+  assert.deepEqual(Array.from(context.readQueue()), []);
 });

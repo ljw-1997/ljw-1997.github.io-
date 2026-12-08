@@ -12,6 +12,7 @@ const restoreSource = app.slice(start, end);
 function restoreFromSession(value) {
   const stored = new Map(value === null ? [] : [['embedded-lab-delete-undo-v2', value]]);
   const scheduled = [];
+  const finalized = [];
   const context = {
     UNDO_STORAGE_KEY: 'embedded-lab-delete-undo-v2',
     LEGACY_UNDO_STORAGE_KEY: 'embedded-lab-delete-undo-v1',
@@ -23,6 +24,9 @@ function restoreFromSession(value) {
     pendingDeleteUndos: [],
     scheduleUndoExpiry(entry) { scheduled.push(entry.id); },
     persistPendingDeleteUndos() {},
+    refreshCrossTabMediaLease() {},
+    collectUndoPatchMediaReferences: () => new Set(),
+    cleanupExpiredStorageMedia(entry) { finalized.push(entry.id); },
     uid: prefix => `${prefix}-generated`,
     Date,
     JSON,
@@ -32,7 +36,7 @@ function restoreFromSession(value) {
   };
   vm.createContext(context);
   vm.runInContext(restoreSource, context);
-  return { restored: context.restorePendingDeleteUndo(), queue: context.pendingDeleteUndos, scheduled, stored };
+  return { restored: context.restorePendingDeleteUndo(), queue: context.pendingDeleteUndos, scheduled, finalized, stored };
 }
 
 test('unexpired undo entries survive same-tab reload and are re-scheduled', () => {
@@ -46,10 +50,11 @@ test('unexpired undo entries survive same-tab reload and are re-scheduled', () =
   assert.equal(result.stored.get('embedded-lab-delete-undo-v2'), saved);
 });
 
-test('expired undo entries are not restored', () => {
-  const saved = JSON.stringify([{ id: 'undo-old', type: 'note', expiresAt: Date.now() - 1000, patch: { changes: [] } }]);
+test('expired undo entries are finalized and their attachment cleanup is resumed after reload', () => {
+  const saved = JSON.stringify([{ id: 'undo-old', type: 'note', expiresAt: Date.now() - 1000, patch: { changes: [] }, mediaCandidates: ['supabase-storage://knowledge-media/11111111-1111-4111-8111-111111111111/old.pdf'] }]);
   const result = restoreFromSession(saved);
   assert.equal(result.restored, false);
   assert.equal(result.queue.length, 0);
   assert.deepEqual(result.scheduled, []);
+  assert.deepEqual(result.finalized, ['undo-old']);
 });
