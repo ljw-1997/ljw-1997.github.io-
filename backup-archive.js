@@ -25,13 +25,81 @@
   function crc32(bytes) {
     return (updateCrc32(0xffffffff, bytes) ^ 0xffffffff) >>> 0;
   }
-  async function crc32Blob(blob) {
+  // Keep a single lazy Worker for ZIP CRC work. Worker failures always fall
+  // back to the byte-identical main-thread implementation so backup remains
+  // available in restricted/legacy browsers and static-hosting edge cases.
+  const backupArchiveScriptUrl = root.document && root.document.currentScript
+    ? root.document.currentScript.src
+    : '';
+  let crcWorker = null;
+  let crcWorkerSequence = 0;
+  const crcWorkerPending = new Map();
+
+  async function crc32BlobFallback(blob) {
     let crc = 0xffffffff;
     for (let offset = 0; offset < blob.size; offset += CRC_CHUNK_BYTES) {
       const chunk = new Uint8Array(await blob.slice(offset, Math.min(blob.size, offset + CRC_CHUNK_BYTES)).arrayBuffer());
       crc = updateCrc32(crc, chunk);
     }
     return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  function failCrcWorker(error) {
+    const worker = crcWorker;
+    crcWorker = null;
+    if (worker) {
+      worker.onmessage = null;
+      worker.onerror = null;
+      try { worker.terminate(); } catch (_) {}
+    }
+    for (const pending of crcWorkerPending.values()) pending.reject(error || new Error('ZIP CRC Worker 不可用。'));
+    crcWorkerPending.clear();
+  }
+
+  function getCrcWorker() {
+    if (crcWorker) return crcWorker;
+    if (typeof root.Worker !== 'function' || typeof root.URL !== 'function' || !backupArchiveScriptUrl) {
+      throw new Error('当前环境不支持 ZIP CRC Worker。');
+    }
+    const workerUrl = new root.URL('./backup-crc-worker.js', backupArchiveScriptUrl);
+    const scriptUrl = new root.URL(backupArchiveScriptUrl);
+    const version = scriptUrl.searchParams.get('v');
+    if (version) workerUrl.searchParams.set('v', version);
+    const worker = new root.Worker(workerUrl.href);
+    worker.onmessage = event => {
+      const message = event && event.data || {};
+      const pending = crcWorkerPending.get(message.id);
+      if (!pending) return;
+      crcWorkerPending.delete(message.id);
+      if (message.error) pending.reject(new Error(message.error));
+      else pending.resolve(message.crc >>> 0);
+    };
+    worker.onerror = event => failCrcWorker(event && (event.error || event.message) || new Error('ZIP CRC Worker 执行失败。'));
+    crcWorker = worker;
+    return worker;
+  }
+
+  function crc32BlobInWorker(blob) {
+    return new Promise((resolve, reject) => {
+      let worker;
+      try { worker = getCrcWorker(); }
+      catch (error) { reject(error); return; }
+      const id = ++crcWorkerSequence;
+      crcWorkerPending.set(id, { resolve, reject });
+      try { worker.postMessage({ id, operation: 'crc32', blob }); }
+      catch (error) {
+        crcWorkerPending.delete(id);
+        reject(error);
+      }
+    });
+  }
+
+  async function crc32Blob(blob) {
+    try {
+      return await crc32BlobInWorker(blob);
+    } catch (_) {
+      return crc32BlobFallback(blob);
+    }
   }
   function safePath(path) {
     const value = String(path || '').replace(/\\/g, '/');

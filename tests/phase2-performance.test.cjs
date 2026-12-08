@@ -7,7 +7,7 @@ const read = name => fs.readFileSync(require('node:path').join(root, name), 'utf
 
 test('phase 2 uses a non-unique IndexedDB fingerprint index while retaining exact byte comparison and unique physical keys', () => {
   const media = read('media-store.js');
-  assert.match(media, /const DB_VERSION = 4/);
+  assert.match(media, /const DB_VERSION = 5/);
   assert.match(media, /createIndex\('dedupeKey', 'dedupeKey', \{ unique: true \}\)/);
   assert.match(media, /createIndex\('fingerprintKey', 'fingerprintKey', \{ unique: false \}\)/);
   assert.match(media, /createIndex\('fingerprintPending', 'fingerprintPending', \{ unique: false \}\)/);
@@ -22,9 +22,9 @@ test('phase 2 uses a non-unique IndexedDB fingerprint index while retaining exac
 test('phase 2 lazily backfills pre-existing attachment hashes without removing byte-level collision checks', () => {
   const media = read('media-store.js');
   assert.match(media, /store\.openCursor\(\)/);
-  assert.match(media, /next\.fingerprintPending = true/);
+  assert.match(media, /next\.fingerprintPending = 'pending'/);
   assert.match(media, /async function backfillPendingFingerprintRecords\(db\)/);
-  assert.match(media, /index\('fingerprintPending'\)\.get\(true\)/);
+  assert.match(media, /index\('fingerprintPending'\)\.get\('pending'\)/);
   assert.match(media, /await persistLegacyFingerprint\(db, record, hash\)/);
   assert.match(media, /await blobsEqual\(item\.blob, candidate\.blob\)/);
 });
@@ -59,14 +59,14 @@ test('Supabase SDK is requested only when a saved cloud configuration exists or 
   assert.match(sync, /script\.src = SDK_URL/);
 });
 
-test('media hash Worker is a separate same-origin asset and app static resources are cache-busted to V21.2.8', () => {
+test('media hash Worker is a separate same-origin asset and app static resources are cache-busted to V21.2.10', () => {
   const html = read('index.html');
   const media = read('media-store.js');
   const worker = read('media-hash-worker.js');
   assert.match(media, /new root\.URL\('\.\/media-hash-worker\.js', MEDIA_STORE_SCRIPT_URL\)/);
   assert.match(media, /workerUrl\.searchParams\.set\('v', scriptVersion\)/);
   assert.match(worker, /self\.onmessage/);
-  assert.match(html, /media-store\.js\?v=21\.2\.8/);
-  assert.match(html, /sync-client\.js\?v=21\.2\.8/);
-  assert.match(read('app.js'), /ZHIXING_APP_VERSION='21\.2\.8'/);
+  assert.match(html, /media-store\.js\?v=21\.2\.10/);
+  assert.match(html, /sync-client\.js\?v=21\.2\.10/);
+  assert.match(read('app.js'), /ZHIXING_APP_VERSION='21\.2\.10'/);
 });

@@ -126,8 +126,8 @@ test('resource edit handler only switches to details after a successful save and
 });
 
 test('resource view and edit actions are connected to the resource detail renderer', () => {
-  assert.match(app, /if\(a==='view-resource'\)\{ui\.resourceId=el\.dataset\.id;ui\.resourceMode='view';ui\.modal='resource-detail';renderApp\(\);return;\}/);
-  assert.match(app, /if\(a==='edit-resource'\)\{ui\.resourceId=el\.dataset\.id\|\|ui\.resourceId;ui\.resourceMode='edit';ui\.modal='resource-detail';renderApp\(\);return;\}/);
+  assert.match(app, /if\(a==='view-resource'\)\{ui\.resourceId=el\.dataset\.id;ui\.resourceMode='view';ui\.modal='resource-detail';renderModalApp\(\);return;\}/);
+  assert.match(app, /if\(a==='edit-resource'\)\{ui\.resourceId=el\.dataset\.id\|\|ui\.resourceId;ui\.resourceMode='edit';ui\.modal='resource-detail';renderModalApp\(\);return;\}/);
   assert.match(app, /if\(type==='resource-detail'\)return renderResourceDetailModal\(\)/);
   assert.ok(resourceDetailSource.includes('function renderResourceDetailModal()'));
 });

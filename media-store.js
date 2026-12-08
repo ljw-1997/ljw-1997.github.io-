@@ -3,7 +3,7 @@
   'use strict';
 
   const DB_NAME = 'zhixing-workspace-media';
-  const DB_VERSION = 4;
+  const DB_VERSION = 5;
   const MEDIA_STORE_SCRIPT_URL = (root.document && root.document.currentScript && root.document.currentScript.src)
     || (root.location && root.location.href) || '';
   const STORE_NAME = 'media';
@@ -76,7 +76,7 @@
               delete next.fingerprintPending;
             } else {
               delete next.fingerprintKey;
-              next.fingerprintPending = true;
+              next.fingerprintPending = 'pending';
             }
             if (next.fingerprintKey !== record.fingerprintKey
               || next.fingerprintPending !== record.fingerprintPending
@@ -266,7 +266,7 @@
   async function readFirstPendingFingerprintRecord(db) {
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
-      const request = tx.objectStore(STORE_NAME).index('fingerprintPending').get(true);
+      const request = tx.objectStore(STORE_NAME).index('fingerprintPending').get('pending');
       request.onsuccess = () => resolve(request.result || null);
       request.onerror = () => reject(request.error || new Error('读取待迁移附件指纹失败。'));
       tx.onerror = () => reject(tx.error || new Error('读取待迁移附件指纹失败。'));
@@ -286,7 +286,7 @@
       let current = null;
       let occupied = null;
       const commit = () => {
-        if (!currentReady || !keyReady || !current || current.fingerprintPending !== true) return;
+        if (!currentReady || !keyReady || !current || current.fingerprintPending !== 'pending') return;
         let physicalKey = current.dedupeKey;
         if (!physicalKey || (occupied && occupied.id !== current.id && physicalKey === key)) {
           physicalKey = occupied && occupied.id !== current.id ? `${key}~${current.id}` : key;

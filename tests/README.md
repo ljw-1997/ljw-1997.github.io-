@@ -69,6 +69,14 @@ python3 tests/ui-layout-chromium.py
 
 覆盖桌面和窄屏布局、移动端导航、记账页列布局、设置区折叠、知识库空状态及横向溢出。
 
+### 阶段三渲染与后台任务
+
+```bash
+python3 tests/phase3-performance-chromium.py
+```
+
+验证弹窗开关不重建背景页面 DOM、页面导航及记录日历选中日期仍按原逻辑刷新，并在真实 Chromium Worker 中执行 ZIP CRC32 生成/校验。浏览器运行环境如果限制 HTTP/file 导航，测试会将已交付的 Worker 源码封装为 Blob URL 执行；这可以验证 Worker 算法和消息/二进制传递，但不替代部署后对静态 Worker URL 与缓存头的检查。
+
 ## 单项 Node 测试入口
 
 需要定位问题时，可仅运行相关测试文件，例如：

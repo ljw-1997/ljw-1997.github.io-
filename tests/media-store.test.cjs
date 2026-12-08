@@ -98,9 +98,21 @@ function createFakeIndexedDB() {
         index: name => {
           const definition = state.indexes.get(name);
           if (!definition) throw new Error('Missing index: ' + name);
+          const assertValidKey = key => {
+            if (key === undefined || key === null || typeof key === 'boolean'
+              || (typeof key === 'number' && !Number.isFinite(key))) {
+              throw Object.assign(new Error('The parameter is not a valid key.'), { name: 'DataError' });
+            }
+          };
           return {
-            get: key => this.request(() => Array.from(state.records.values()).find(record => record[definition.keyPath] === key)),
-            getAll: key => this.request(() => Array.from(state.records.values()).filter(record => record[definition.keyPath] === key))
+            get: key => {
+              assertValidKey(key);
+              return this.request(() => Array.from(state.records.values()).find(record => record[definition.keyPath] === key));
+            },
+            getAll: key => {
+              if (key !== undefined) assertValidKey(key);
+              return this.request(() => Array.from(state.records.values()).filter(record => key === undefined || record[definition.keyPath] === key));
+            }
           };
         },
         getAll: () => this.request(() => Array.from(state.records.values())),
@@ -182,6 +194,7 @@ function createFakeIndexedDB() {
   }
 
   return {
+    __getDatabase(name) { return databases.get(name) || null; },
     open(name, version) {
       const request = { result: null, transaction: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null };
       setTimeout(() => {
@@ -189,6 +202,7 @@ function createFakeIndexedDB() {
           let database = databases.get(name);
           if (!database) { database = new FakeDatabase(name); databases.set(name, database); }
           const oldVersion = database.version;
+          if (version < oldVersion) throw Object.assign(new Error('Requested version is lower than the current database version.'), { name: 'VersionError' });
           if (version > oldVersion) {
             const transaction = new FakeTransaction(database, 'versionchange');
             request.result = database;
@@ -207,6 +221,47 @@ function createFakeIndexedDB() {
     }
   };
 }
+
+test('v4 boolean pending markers are upgraded to valid IndexedDB string keys before backup deduplication', async () => {
+  const originalIndexedDB = global.indexedDB;
+  const indexedDB = createFakeIndexedDB();
+  global.indexedDB = indexedDB;
+  let testStore = loadFreshMediaStore();
+  try {
+    const payload = new Blob(['legacy backup attachment payload'], { type: 'application/octet-stream' });
+    const [legacyReference] = await testStore.putMany([{ blob: payload, name: 'legacy-backup.bin' }]);
+    const db = indexedDB.__getDatabase('zhixing-workspace-media');
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('media', 'readwrite');
+      const objectStore = tx.objectStore('media');
+      const request = objectStore.get(testStore.parseReference(legacyReference));
+      request.onsuccess = () => {
+        const legacy = { ...request.result };
+        delete legacy.contentHash;
+        delete legacy.dedupeKey;
+        delete legacy.fingerprintKey;
+        legacy.fingerprintPending = true;
+        objectStore.put(legacy);
+      };
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+
+    // Existing v4 deployments persisted boolean `true`. Reopening under v5
+    // must rewrite it to a valid string key before index.get() is called.
+    db.version = 4;
+    testStore = loadFreshMediaStore();
+    const imported = await testStore.putManyDeduplicated([{ blob: payload, name: 'restored.bin' }]);
+    assert.equal(imported.references[0], legacyReference);
+    assert.deepEqual(imported.createdReferences, []);
+    const row = (await testStore.list()).find(item => item.reference === legacyReference);
+    assert.ok(row.contentHash, 'legacy content fingerprint should be populated');
+  } finally {
+    delete require.cache[require.resolve('../media-store.js')];
+    global.indexedDB = originalIndexedDB;
+  }
+});
 
 test('attachment imports and ordinary uploads deduplicate identical bytes, but not different bytes', async () => {
   const originalIndexedDB = global.indexedDB;
@@ -240,11 +295,8 @@ test('dedupe adopts existing legacy random-ID records and deletion reports only 
   try {
     const [legacyReference] = await testStore.putMany([{ blob: new Blob(['legacy bytes'], { type: 'text/plain' }), name: 'legacy.txt' }]);
     // Simulate an IndexedDB row written by the pre-deduplication release.
-    const db = await new Promise((resolve, reject) => {
-      const request = global.indexedDB.open('zhixing-workspace-media', 3);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
+    const db = global.indexedDB.__getDatabase('zhixing-workspace-media');
+    assert.ok(db, 'the media database should exist');
     await new Promise((resolve, reject) => {
       const tx = db.transaction('media', 'readwrite');
       const objectStore = tx.objectStore('media');
@@ -262,7 +314,9 @@ test('dedupe adopts existing legacy random-ID records and deletion reports only 
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
     });
-    const adopted = await testStore.putManyDeduplicated([{ blob: new Blob(['legacy bytes'], { type: 'text/plain' }), name: 'from-backup.txt' }]);
+    db.version = 4; // Simulate the released v4 database, where the old boolean marker was stored.
+    const upgradedStore = loadFreshMediaStore();
+    const adopted = await upgradedStore.putManyDeduplicated([{ blob: new Blob(['legacy bytes'], { type: 'text/plain' }), name: 'from-backup.txt' }]);
     assert.equal(adopted.references[0], legacyReference);
     assert.deepEqual(adopted.createdReferences, []);
     assert.ok((await testStore.list())[0].lastReferencedAt > 0);
@@ -319,11 +373,8 @@ test('legacy fingerprint backfill does not refresh the retention timestamp of an
   const testStore = loadFreshMediaStore();
   try {
     const [legacyReference] = await testStore.putMany([{ blob: new Blob(['old orphan payload'], { type: 'text/plain' }), name: 'old-orphan.txt' }]);
-    const db = await new Promise((resolve, reject) => {
-      const request = global.indexedDB.open('zhixing-workspace-media', 3);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
+    const db = global.indexedDB.__getDatabase('zhixing-workspace-media');
+    assert.ok(db, 'the media database should exist');
     await new Promise((resolve, reject) => {
       const tx = db.transaction('media', 'readwrite');
       const store = tx.objectStore('media');
@@ -340,8 +391,10 @@ test('legacy fingerprint backfill does not refresh the retention timestamp of an
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
     });
-    await testStore.put(new Blob(['different new payload'], { type: 'text/plain' }), { name: 'new.txt' });
-    const rows = await testStore.list();
+    db.version = 4; // The v5 upgrade must normalize the boolean index marker before querying it.
+    const upgradedStore = loadFreshMediaStore();
+    await upgradedStore.put(new Blob(['different new payload'], { type: 'text/plain' }), { name: 'new.txt' });
+    const rows = await upgradedStore.list();
     const legacy = rows.find(row => row.reference === legacyReference);
     assert.ok(legacy, 'legacy media row should remain available');
     assert.equal(legacy.lastReferencedAt, 0, 'backfill alone must not make an unreferenced attachment appear recently used');

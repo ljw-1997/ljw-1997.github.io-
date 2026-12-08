@@ -31,7 +31,7 @@ def make_application_compatible_zip(path, entries):
 
 html = (ROOT / 'index.html').read_text(encoding='utf-8')
 html = html.replace('<link rel="stylesheet" href="./styles.css" />', '')
-for src in ['./workspace-schema.js?v=21.2.8', './media-store.js?v=21.2.8', './backup-archive.js?v=21.2.8', './app.js?v=21.2.8', './sync-config.js?v=21.2.8', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js?v=21.2.8']:
+for src in ['./workspace-schema.js?v=21.2.10', './media-store.js?v=21.2.10', './backup-archive.js?v=21.2.10', './app.js?v=21.2.10', './sync-config.js?v=21.2.10', 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0', './sync-client.js?v=21.2.10']:
     html = html.replace(f'<script src="{src}"></script>', '')
 
 legacy_text = '知行台 V21.1.1 旧版附件迁移测试'
@@ -100,9 +100,14 @@ with sync_playwright() as p:
         index: name => {{
           const definition = uniqueIndexes.get(name);
           if (!definition) throw new Error('Missing media index: ' + name);
+          const assertValidKey = key => {{
+            if (key === undefined || key === null || typeof key === 'boolean') {{
+              throw new DOMException('The parameter is not a valid key.', 'DataError');
+            }}
+          }};
           return {{
-            get: key => makeRequest(currentTx, () => Array.from(database.values()).find(record => record[definition.keyPath] === key)),
-            getAll: key => makeRequest(currentTx, () => Array.from(database.values()).filter(record => record[definition.keyPath] === key))
+            get: key => {{ assertValidKey(key); return makeRequest(currentTx, () => Array.from(database.values()).find(record => record[definition.keyPath] === key)); }},
+            getAll: key => {{ if (key !== undefined) assertValidKey(key); return makeRequest(currentTx, () => Array.from(database.values()).filter(record => key === undefined || record[definition.keyPath] === key)); }}
           }};
         }},
         add: record => {{ database.set(record.id, record); }},
@@ -316,7 +321,7 @@ with sync_playwright() as p:
     semantic_download.save_as(str(semantic_archive_path))
     with zipfile.ZipFile(semantic_archive_path, 'r') as zf:
         semantic_manifest = json.loads(zf.read('manifest.json').decode('utf-8'))
-        assert semantic_manifest['exporterVersion'] == '21.2.8', semantic_manifest
+        assert semantic_manifest['exporterVersion'] == '21.2.10', semantic_manifest
         assert len(semantic_manifest['media']) == 2, semantic_manifest['media']
         assert sorted(entry['reference'] for entry in semantic_manifest['media']) == sorted([semantic_fixture['imageRef'], semantic_fixture['fileRef']])
         assert len(zf.namelist()) == 3, zf.namelist()
@@ -357,7 +362,7 @@ with sync_playwright() as p:
     # The same unreferenced entry is corruption in a current strict manifest;
     # it must be rejected before staging or committing any attachment.
     strict_manifest = dict(legacy_manifest)
-    strict_manifest['exporterVersion'] = '21.2.8'
+    strict_manifest['exporterVersion'] = '21.2.10'
     strict_archive_path = Path('/tmp') / 'phase2-strict-unreferenced.zip'
     make_application_compatible_zip(strict_archive_path, [
         ('manifest.json', json.dumps(strict_manifest, ensure_ascii=False).encode('utf-8')),
