@@ -1,6 +1,6 @@
 # Supabase Storage 单文件上传上限
 
-知行台 V21.0.6 将图片和普通附件的单文件上限统一设置为 Supabase Free 套餐允许的最大值：
+知行台对图片和普通附件使用统一的单文件大小上限：
 
 - 产品限制：50 MB
 - 客户端/Storage Bucket 精确字节值：50 MiB = 52,428,800 bytes
